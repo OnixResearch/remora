@@ -1,5 +1,7 @@
+pub mod cargo;
 pub mod shell;
 
+pub use cargo::*;
 pub use shell::*;
 
 pub fn run() -> depbot_core::error::Result<String> {

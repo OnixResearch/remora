@@ -17,7 +17,7 @@
 - [x] Add neutral review domain types for diff observations, review policy, review findings, comment drafts, and review publication effects. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
 - [x] Add invalid-path tests for oversized diffs, unsupported inline-comment capabilities, and low-confidence findings. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
 - [x] Add Hermes review response validation and CI repair-attempt exhaustion tests. Covers `r[code-review.hermes-assisted]` and `r[code-review.ci-failure-triage]`.
-- [ ] Implement the first ecosystem discovery adapter behind the shell boundary.
+- [x] Implement the first ecosystem discovery adapter behind the shell boundary. Covers `r[dependency-updates.manifest-discovery]` with bounded Cargo manifest discovery, dependency extraction, lockfile relationship detection, and parser diagnostics.
 - [ ] Implement one forge adapter contract test using neutral `ChangeRequest` behavior rather than GitHub-only names.
 
 ## Phase 4: Hermes Orchestration
