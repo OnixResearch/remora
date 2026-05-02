@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{ForgeCapabilities, RepositoryRef};
-use crate::effect::{Effect, HermesPurpose, HermesRequest, ReviewCommentDraft, ReviewSummaryDraft};
+use crate::effect::{
+    Effect, HermesPurpose, HermesRequest, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft,
+};
 use crate::error::{Error, Result};
 use crate::planning::RunBounds;
 
@@ -162,6 +164,40 @@ pub struct CodeReviewPlan {
     pub effects: Vec<Effect>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HermesReviewResponse {
+    pub findings: Vec<ReviewFinding>,
+    pub summary: Option<String>,
+    pub suggested_patches: Vec<ReviewPatchDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckFailureObservation {
+    pub check_name: String,
+    pub exit_code: i32,
+    pub log_excerpt: String,
+    pub log_bytes: u32,
+    pub repair_attempts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiFailureTriageInput {
+    pub repository: RepositoryRef,
+    pub change_request: ChangeRequestRef,
+    pub failures: Vec<CheckFailureObservation>,
+    pub policy: ReviewPolicy,
+    pub bounds: RunBounds,
+    pub observed_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiFailureTriagePlan {
+    pub repository: RepositoryRef,
+    pub change_request: ChangeRequestRef,
+    pub workflow: WorkflowKind,
+    pub effects: Vec<Effect>,
+}
+
 pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
     input.bounds.validate()?;
     input
@@ -227,6 +263,163 @@ pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
         findings,
         effects,
     })
+}
+
+pub fn validate_hermes_review_response(
+    response: &HermesReviewResponse,
+    bounds: RunBounds,
+) -> Result<()> {
+    validate_finding_count(response.findings.len(), bounds.max_review_comments)?;
+    validate_count(
+        "review_suggested_patches",
+        response.suggested_patches.len(),
+        bounds.max_review_comments,
+    )?;
+
+    for finding in &response.findings {
+        finding.validate()?;
+        if finding.source != ReviewFindingSource::HermesAssisted {
+            return Err(Error::InvalidPolicy {
+                field: "hermes_response.finding.source",
+                reason: String::from(
+                    "Hermes review responses must mark findings as Hermes-assisted",
+                ),
+            });
+        }
+        if finding.message.is_empty() {
+            return Err(Error::InvalidPolicy {
+                field: "hermes_response.finding.message",
+                reason: String::from("finding message must not be empty"),
+            });
+        }
+    }
+
+    for patch in &response.suggested_patches {
+        validate_patch(patch, bounds)?;
+    }
+
+    Ok(())
+}
+
+pub fn plan_ci_failure_triage_run(input: CiFailureTriageInput) -> Result<CiFailureTriagePlan> {
+    input.bounds.validate()?;
+    input
+        .policy
+        .validate_against_capabilities(ForgeCapabilities {
+            inline_review_comments: false,
+            review_submission: true,
+            ..ForgeCapabilities::full_review_forge()
+        })?;
+    validate_count(
+        "ci_failures",
+        input.failures.len(),
+        input.bounds.max_review_comments,
+    )?;
+
+    let mut effects = Vec::new();
+    for failure in &input.failures {
+        validate_check_failure(failure, input.bounds)?;
+        if failure.repair_attempts >= input.policy.max_repair_attempts {
+            effects.push(Effect::EscalateReview {
+                reason: String::from("CI repair attempt limit reached"),
+                findings: alloc::vec![ci_failure_finding(failure)],
+            });
+            continue;
+        }
+        effects.push(Effect::AskHermes {
+            request: ci_failure_request(&input.change_request, failure, input.bounds),
+        });
+    }
+
+    Ok(CiFailureTriagePlan {
+        repository: input.repository,
+        change_request: input.change_request,
+        workflow: WorkflowKind::CiFailureTriage,
+        effects,
+    })
+}
+
+fn validate_patch(patch: &ReviewPatchDraft, bounds: RunBounds) -> Result<()> {
+    if patch.file_path.is_empty() {
+        return Err(Error::InvalidPolicy {
+            field: "hermes_response.patch.file_path",
+            reason: String::from("patch file path must not be empty"),
+        });
+    }
+    if patch.patch.is_empty() {
+        return Err(Error::InvalidPolicy {
+            field: "hermes_response.patch.patch",
+            reason: String::from("patch body must not be empty"),
+        });
+    }
+    validate_limit(
+        "hermes_response.patch_bytes",
+        bounded_u32(patch.patch.len()),
+        bounds.max_generated_diff_bytes,
+    )
+}
+
+fn validate_check_failure(failure: &CheckFailureObservation, bounds: RunBounds) -> Result<()> {
+    if failure.check_name.is_empty() {
+        return Err(Error::InvalidPolicy {
+            field: "ci_failure.check_name",
+            reason: String::from("check name must not be empty"),
+        });
+    }
+    validate_limit(
+        "ci_log_context_bytes",
+        failure.log_bytes,
+        bounds.max_ci_log_context_bytes,
+    )
+}
+
+fn ci_failure_request(
+    change_request: &ChangeRequestRef,
+    failure: &CheckFailureObservation,
+    bounds: RunBounds,
+) -> HermesRequest {
+    HermesRequest {
+        purpose: HermesPurpose::ExplainCheckFailure,
+        prompt: String::from("Explain this failing check and suggest a bounded repair."),
+        context: ci_failure_context(change_request, failure),
+        response_schema: String::from(
+            "{\"summary\":\"string\",\"likely_cause\":\"string\",\"suggested_patch\":\"string|null\"}",
+        ),
+        max_context_bytes: bounds.max_ci_log_context_bytes,
+        max_attempts: bounds.max_repair_attempts,
+    }
+}
+
+fn ci_failure_context(
+    change_request: &ChangeRequestRef,
+    failure: &CheckFailureObservation,
+) -> String {
+    let mut context = String::from("change_request:");
+    context.push(' ');
+    context.push_str(&change_request.id);
+    context.push_str(" check:");
+    context.push(' ');
+    context.push_str(&failure.check_name);
+    context.push_str(" exit=");
+    context.push_str(&failure.exit_code.to_string());
+    context.push(' ');
+    context.push_str(&failure.log_excerpt);
+    context
+}
+
+fn ci_failure_finding(failure: &CheckFailureObservation) -> ReviewFinding {
+    ReviewFinding {
+        source: ReviewFindingSource::HumanEscalation,
+        severity: ReviewSeverity::Blocking,
+        category: String::from("ci-failure"),
+        message: failure.check_name.clone(),
+        file_path: None,
+        line_range: None,
+        confidence: 100,
+        suggested_remediation: Some(String::from(
+            "Human review required after repair attempts were exhausted.",
+        )),
+    }
 }
 
 fn validate_diff_bounds(diff: &DiffObservation, bounds: RunBounds) -> Result<()> {

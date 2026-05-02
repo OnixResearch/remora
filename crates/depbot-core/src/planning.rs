@@ -25,6 +25,7 @@ pub struct RunBounds {
     pub max_review_hunks: u32,
     pub max_review_lines: u32,
     pub max_review_comments: u32,
+    pub max_ci_log_context_bytes: u32,
     pub max_queued_change_requests: u32,
 }
 
@@ -43,6 +44,7 @@ impl RunBounds {
             max_review_hunks: 256,
             max_review_lines: 4_096,
             max_review_comments: 32,
+            max_ci_log_context_bytes: 64 * 1024,
             max_queued_change_requests: 16,
         }
     }
@@ -63,6 +65,7 @@ impl RunBounds {
         validate_positive("max_review_hunks", self.max_review_hunks)?;
         validate_positive("max_review_lines", self.max_review_lines)?;
         validate_positive("max_review_comments", self.max_review_comments)?;
+        validate_positive("max_ci_log_context_bytes", self.max_ci_log_context_bytes)?;
         validate_positive(
             "max_queued_change_requests",
             self.max_queued_change_requests,

@@ -310,6 +310,149 @@ mod tests {
         );
     }
 
+    #[test]
+    fn malformed_hermes_review_response_is_rejected() {
+        let response = HermesReviewResponse {
+            findings: vec![ReviewFinding {
+                source: ReviewFindingSource::Deterministic,
+                ..hermes_review_finding()
+            }],
+            summary: Some(String::from("summary")),
+            suggested_patches: vec![],
+        };
+
+        let result = validate_hermes_review_response(&response, RunBounds::conservative_default());
+
+        assert!(matches!(
+            result,
+            Err(Error::InvalidPolicy {
+                field: "hermes_response.finding.source",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn hermes_review_response_rejects_oversized_patch() {
+        let response = HermesReviewResponse {
+            findings: vec![hermes_review_finding()],
+            summary: Some(String::from("summary")),
+            suggested_patches: vec![ReviewPatchDraft {
+                change_request_id: String::from("cr-1"),
+                file_path: String::from("src/lib.rs"),
+                patch: String::from("abcdef"),
+            }],
+        };
+
+        let result = validate_hermes_review_response(
+            &response,
+            RunBounds {
+                max_generated_diff_bytes: 5,
+                ..RunBounds::conservative_default()
+            },
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "hermes_response.patch_bytes",
+                actual: 6,
+                max: 5,
+            })
+        ));
+    }
+
+    #[test]
+    fn ci_failure_triage_requests_hermes_before_repair_limit() {
+        let input = CiFailureTriageInput {
+            repository: repository(),
+            change_request: change_request(),
+            failures: vec![check_failure(0)],
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_ci_failure_triage_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert_eq!(plan.workflow, WorkflowKind::CiFailureTriage);
+        assert!(plan.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AskHermes {
+                request: HermesRequest {
+                    purpose: HermesPurpose::ExplainCheckFailure,
+                    ..
+                }
+            }
+        )));
+    }
+
+    #[test]
+    fn ci_failure_triage_escalates_after_repair_limit() {
+        let input = CiFailureTriageInput {
+            repository: repository(),
+            change_request: change_request(),
+            failures: vec![check_failure(1)],
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_ci_failure_triage_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert!(
+            plan.effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::EscalateReview { .. }))
+        );
+        assert!(!plan.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AskHermes {
+                request: HermesRequest {
+                    purpose: HermesPurpose::ExplainCheckFailure,
+                    ..
+                }
+            }
+        )));
+    }
+
+    #[test]
+    fn ci_failure_triage_rejects_oversized_logs() {
+        let input = CiFailureTriageInput {
+            repository: repository(),
+            change_request: change_request(),
+            failures: vec![CheckFailureObservation {
+                log_bytes: 9,
+                ..check_failure(0)
+            }],
+            policy: review_policy(),
+            bounds: RunBounds {
+                max_ci_log_context_bytes: 8,
+                ..RunBounds::conservative_default()
+            },
+            observed_at_unix_ms: 1,
+        };
+
+        let result = plan_ci_failure_triage_run(input);
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "ci_log_context_bytes",
+                actual: 9,
+                max: 8,
+            })
+        ));
+    }
+
     fn repository() -> RepositoryRef {
         RepositoryRef {
             forge: ForgeKind::Forgejo,
@@ -420,6 +563,29 @@ mod tests {
             line_range: Some(LineRange { start: 10, end: 12 }),
             confidence,
             suggested_remediation: Some(String::from("Add a focused unit test.")),
+        }
+    }
+
+    fn hermes_review_finding() -> ReviewFinding {
+        ReviewFinding {
+            source: ReviewFindingSource::HermesAssisted,
+            severity: ReviewSeverity::Suggestion,
+            category: String::from("maintainability"),
+            message: String::from("Consider extracting a helper."),
+            file_path: Some(String::from("src/lib.rs")),
+            line_range: Some(LineRange { start: 4, end: 6 }),
+            confidence: 90,
+            suggested_remediation: Some(String::from("Extract a named helper function.")),
+        }
+    }
+
+    fn check_failure(repair_attempts: u32) -> CheckFailureObservation {
+        CheckFailureObservation {
+            check_name: String::from("cargo test"),
+            exit_code: 101,
+            log_excerpt: String::from("test failed"),
+            log_bytes: 11,
+            repair_attempts,
         }
     }
 }
