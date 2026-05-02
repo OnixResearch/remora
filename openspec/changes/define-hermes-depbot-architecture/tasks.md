@@ -6,8 +6,8 @@
 
 ## Phase 2: Core Domain Model
 
-- [ ] Add `depbot-core` neutral types for repositories, dependency manifests, update candidates, update plans, change requests, check policy, risk assessments, and effect descriptions. Covers `r[architecture.functional-core-boundary]`, `r[dependency-updates.update-planning]`, and `r[forge-integration.neutral-model]`.
-- [ ] Add invalid-path tests for bounds, unsupported capabilities, ambiguous policy, and malformed effect inputs. Covers `r[architecture.tigerstyle-bounds]`.
+- [x] Add `depbot-core` neutral types for repositories, dependency manifests, update candidates, update plans, change requests, check policy, risk assessments, and effect descriptions. Covers `r[architecture.functional-core-boundary]`, `r[dependency-updates.update-planning]`, and `r[forge-integration.neutral-model]`.
+- [x] Add invalid-path tests for bounds, unsupported capabilities, ambiguous policy, and malformed effect inputs. Covers `r[architecture.tigerstyle-bounds]`.
 - [ ] Add serialization or snapshot tests for effect descriptions that the shell will interpret.
 
 ## Phase 3: Shell and Adapter Boundaries
