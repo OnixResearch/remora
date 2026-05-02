@@ -1,0 +1,79 @@
+## Context
+
+The repository already has a Rust workspace split into `depbot-core`, `depbot-std`, and the root binary. This change records the intended product architecture before adding updater logic. The user explicitly wants a Dependabot clone powered by Hermes, not a GitHub-only bot, and wants FCIS and Tiger Style principles remembered in the design.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Make the default architecture CLI/service-first, with Hermes cron and skills as orchestration.
+- Keep `depbot-core` deterministic, bounded, and testable without side effects.
+- Support multiple forges through neutral interfaces and adapter conformance tests.
+- Use Hermes for reasoning-heavy update work rather than simple deterministic parsing.
+- Leave room for a later Hermes plugin without coupling the product to plugin APIs now.
+
+**Non-Goals:**
+
+- Build a hosted SaaS in the initial architecture.
+- Make GitHub the canonical domain model.
+- Put package-manager network access, Git operations, forge APIs, or Hermes requests in `depbot-core`.
+- Require a plugin before the CLI/service proves the workflow.
+
+## Decisions
+
+### 1. CLI/service first, plugin later
+
+**Choice:** `depbot` SHALL be implemented as a standalone Rust CLI/service first. Hermes cron and skills SHALL orchestrate it. A Hermes plugin MAY be added later for dashboard/UI/tool integration.
+
+**Rationale:** A CLI/service can run locally, in CI, in cron, or under any scheduler. It also keeps the product useful outside one Hermes deployment mode. Plugins are valuable for first-class UX, but premature plugin coupling would make core updater behavior harder to test and reuse.
+
+**Alternative:** Build a Hermes plugin first. Rejected because plugin APIs should not become the product's business-logic boundary.
+
+### 2. Functional core, imperative shell
+
+**Choice:** `depbot-core` owns pure domain types and planning functions. It returns decisions and effects as data. `depbot-std` interprets those effects and performs filesystem, Git, network, forge, package-manager, wall-clock, scheduler, and Hermes operations.
+
+**Rationale:** This follows FCIS and Tiger Style. It makes core behavior deterministic and enables exhaustive valid/invalid-path tests without mocks.
+
+**Alternative:** Let adapters call into business logic directly while performing I/O. Rejected because it would entangle package ecosystems, forges, and agent workflows.
+
+### 3. Forge-neutral domain model
+
+**Choice:** Core APIs SHALL use neutral names such as `Forge`, `RepositoryRef`, `BranchName`, `ChangeRequest`, `ChangeRequestId`, `ReviewThread`, and `PatchSeries`. GitHub-specific names such as pull request labels may appear only in adapter mapping layers.
+
+**Rationale:** GitHub, GitLab, Forgejo/Gitea, and patch/email workflows have overlapping but non-identical concepts. A neutral model prevents GitHub assumptions from leaking into planning.
+
+**Alternative:** Use GitHub's pull-request model as the universal API. Rejected because it would make non-GitHub behavior second-class.
+
+### 4. Hermes is an effect, not a core dependency
+
+**Choice:** The core MAY emit `AskHermes`-style effect descriptions containing explicit prompts, bounded context, and expected response schemas. The shell performs actual Hermes calls and validates responses before feeding results back to the core.
+
+**Rationale:** Hermes should help with release-note synthesis, risk assessment, failing-check repair, update grouping, and human-facing descriptions. The deterministic core should remain independent of model behavior.
+
+**Alternative:** Call Hermes directly from planning functions. Rejected because model calls are nondeterministic and effectful.
+
+### 5. Bounded batches and explicit policies
+
+**Choice:** Scheduling, repository count, manifest count, updates per run, retries, diff size, release-note context, and repair attempts SHALL have explicit configured bounds.
+
+**Rationale:** Dependency bots can create large amounts of work. Tiger Style requires bounded loops, queues, and retries with fail-fast errors when limits are exceeded.
+
+**Alternative:** Rely on package manager or forge defaults. Rejected because hidden defaults drift and can create noisy or unsafe automation.
+
+## Risks / Trade-offs
+
+**Neutral model underfits a forge** → Adapter-specific extensions can be carried in opaque metadata, but planning decisions must depend only on neutral capabilities.
+
+**Hermes output is nondeterministic** → Treat Hermes responses as untrusted shell inputs. Validate schemas, preserve transcripts/evidence, and fall back to human review on ambiguity.
+
+**CLI-first delays polished Hermes UX** → Keep plugin integration as an explicit future capability once workflow pain appears.
+
+**Multiple ecosystems expand scope** → Start with one ecosystem adapter, but require the core architecture to avoid ecosystem-specific coupling.
+
+## Validation Plan
+
+- OpenSpec helper verifies this change has proposal, delta specs, design, and tasks.
+- Future implementation must add unit tests for pure planning and invalid policy inputs.
+- Future adapters must add contract tests for forge capability mapping.
+- Future Hermes shell code must test malformed, missing, and over-limit responses.

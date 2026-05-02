@@ -1,0 +1,17 @@
+project:
+  name: depbot
+  description: Hermes-powered, forge-agnostic dependency update bot
+  language: rust
+  schema: spec-driven
+
+domains:
+  - architecture
+  - dependency-updates
+  - forge-integration
+  - hermes-orchestration
+
+context: |
+  depbot is a Dependabot-like updater implemented as a Rust CLI/service.
+  It follows functional-core / imperative-shell architecture and Tiger Style.
+  Core crates remain deterministic and forge-agnostic; shell crates perform Git,
+  network, filesystem, package-manager, forge, scheduler, and Hermes effects.

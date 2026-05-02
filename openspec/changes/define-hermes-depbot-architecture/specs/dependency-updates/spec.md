@@ -1,0 +1,59 @@
+## ADDED Requirements
+
+### Requirement: Manifest Discovery Observations [r[dependency-updates.manifest-discovery]]
+
+The system SHALL represent dependency manifests as neutral observations containing ecosystem, manifest path, dependency declarations, lockfile relationship, and parser diagnostics.
+
+#### Scenario: Discovery is separated from planning [r[dependency-updates.manifest-discovery.scenario.discovery-observations]]
+
+- GIVEN a shell adapter scans a repository filesystem
+- WHEN it finds supported manifests
+- THEN it returns manifest observations to the core
+- AND the core plans from those observations without reading files directly
+
+#### Scenario: Unsupported manifest is preserved [r[dependency-updates.manifest-discovery.scenario.unsupported-manifest]]
+
+- GIVEN a repository contains an unsupported manifest type
+- WHEN discovery reports it
+- THEN the core records the unsupported manifest as a diagnostic
+- AND it does not silently ignore the repository state
+
+### Requirement: Update Planning [r[dependency-updates.update-planning]]
+
+The core MUST plan dependency updates from observations, policy, and explicitly supplied release metadata. Plans SHALL include update candidates, grouping decisions, required checks, risk classification, and effect descriptions.
+
+#### Scenario: Minor update plan [r[dependency-updates.update-planning.scenario.minor-update]]
+
+- GIVEN a dependency with a newer compatible minor version and passing policy constraints
+- WHEN planning evaluates the candidate
+- THEN the plan includes a bounded update proposal
+- AND required checks are attached before any change request can be opened
+
+#### Scenario: Major update escalation [r[dependency-updates.update-planning.scenario.major-update-escalation]]
+
+- GIVEN a dependency with a major-version update
+- WHEN policy requires agent or human review for major updates
+- THEN the plan emits a Hermes review or escalation effect
+- AND it does not auto-apply the update until the review result is accepted
+
+### Requirement: Check Policy [r[dependency-updates.check-policy]]
+
+The system MUST select verification commands from explicit project policy and detected ecosystem capabilities rather than hidden defaults.
+
+#### Scenario: Checks are required before publication [r[dependency-updates.check-policy.scenario.required-before-change-request]]
+
+- GIVEN an update branch has been generated
+- WHEN the shell prepares to open or update a change request
+- THEN required checks from the plan have run or are recorded as intentionally unavailable
+- AND failed checks prevent automatic publication unless policy explicitly allows draft publication
+
+### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
+
+The core SHALL group updates according to explicit policy, ecosystem compatibility, risk level, and configured batch limits.
+
+#### Scenario: Security update isolation [r[dependency-updates.update-grouping.scenario.security-isolation]]
+
+- GIVEN a security update and several routine updates
+- WHEN grouping policy marks security updates as isolated
+- THEN the security update is planned in its own change request
+- AND routine updates are planned separately within configured batch limits
