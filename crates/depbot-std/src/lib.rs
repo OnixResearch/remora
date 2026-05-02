@@ -1,7 +1,12 @@
 pub mod cargo;
+pub mod forge_contract;
 pub mod shell;
 
+#[cfg(test)]
+mod test_support;
+
 pub use cargo::*;
+pub use forge_contract::*;
 pub use shell::*;
 
 pub fn run() -> depbot_core::error::Result<String> {
