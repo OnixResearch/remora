@@ -1,9 +1,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use serde::{Deserialize, Serialize};
+
 use crate::domain::{CheckCommand, PublicationMode, UpdateCandidate};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesPurpose {
     AssessUpdateRisk,
     SynthesizeReleaseNotes,
@@ -11,7 +13,7 @@ pub enum HermesPurpose {
     DraftChangeRequestDescription,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HermesRequest {
     pub purpose: HermesPurpose,
     pub prompt: String,
@@ -21,7 +23,7 @@ pub struct HermesRequest {
     pub max_attempts: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRequestDraft {
     pub title: String,
     pub body: String,
@@ -29,7 +31,7 @@ pub struct ChangeRequestDraft {
     pub mode: PublicationMode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     WriteUpdateBranch {
         branch_name: String,

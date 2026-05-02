@@ -159,6 +159,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn effect_descriptions_round_trip_through_json() {
+        let effect = Effect::AskHermes {
+            request: HermesRequest {
+                purpose: HermesPurpose::AssessUpdateRisk,
+                prompt: String::from("Assess this update."),
+                context: String::from("serde 1.0.0 -> 1.0.1"),
+                response_schema: String::from("{\"risk\":\"low|medium|high\"}"),
+                max_context_bytes: 4096,
+                max_attempts: 1,
+            },
+        };
+
+        let encoded = serde_json::to_string(&effect);
+        assert!(encoded.is_ok());
+        let Ok(encoded) = encoded else {
+            return;
+        };
+        assert!(encoded.contains("AskHermes"));
+        assert!(encoded.contains("AssessUpdateRisk"));
+        assert!(encoded.contains("max_context_bytes"));
+
+        let decoded = serde_json::from_str::<Effect>(&encoded);
+        assert!(decoded.is_ok());
+        let Ok(decoded) = decoded else {
+            return;
+        };
+        assert_eq!(decoded, effect);
+    }
+
     fn repository() -> RepositoryRef {
         RepositoryRef {
             forge: ForgeKind::Forgejo,

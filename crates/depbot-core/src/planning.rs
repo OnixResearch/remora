@@ -2,6 +2,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use serde::{Deserialize, Serialize};
+
 use crate::domain::{
     ForgeCapabilities, PublicationMode, RepositoryRef, RiskLevel, UpdateCandidate, UpdateKind,
     UpdatePolicy,
@@ -9,7 +11,7 @@ use crate::domain::{
 use crate::effect::{ChangeRequestDraft, Effect, HermesPurpose, HermesRequest};
 use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunBounds {
     pub max_repositories: u32,
     pub max_manifests: u32,
@@ -57,7 +59,7 @@ impl RunBounds {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanningInput {
     pub repository: RepositoryRef,
     pub candidates: Vec<UpdateCandidate>,
@@ -67,7 +69,7 @@ pub struct PlanningInput {
     pub observed_at_unix_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateGroup {
     pub branch_name: String,
     pub updates: Vec<UpdateCandidate>,
@@ -75,7 +77,7 @@ pub struct UpdateGroup {
     pub requires_human_review: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdatePlan {
     pub repository: RepositoryRef,
     pub groups: Vec<UpdateGroup>,

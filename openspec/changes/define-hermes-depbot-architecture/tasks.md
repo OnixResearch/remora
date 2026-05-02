@@ -8,11 +8,11 @@
 
 - [x] Add `depbot-core` neutral types for repositories, dependency manifests, update candidates, update plans, change requests, check policy, risk assessments, and effect descriptions. Covers `r[architecture.functional-core-boundary]`, `r[dependency-updates.update-planning]`, and `r[forge-integration.neutral-model]`.
 - [x] Add invalid-path tests for bounds, unsupported capabilities, ambiguous policy, and malformed effect inputs. Covers `r[architecture.tigerstyle-bounds]`.
-- [ ] Add serialization or snapshot tests for effect descriptions that the shell will interpret.
+- [x] Add serialization or snapshot tests for effect descriptions that the shell will interpret.
 
 ## Phase 3: Shell and Adapter Boundaries
 
-- [ ] Add `depbot-std` traits or modules for Git, package ecosystem, forge, scheduler, and Hermes clients without leaking those dependencies into `depbot-core`.
+- [x] Add `depbot-std` traits or modules for Git, package ecosystem, forge, scheduler, and Hermes clients without leaking those dependencies into `depbot-core`.
 - [ ] Implement the first ecosystem discovery adapter behind the shell boundary.
 - [ ] Implement one forge adapter contract test using neutral `ChangeRequest` behavior rather than GitHub-only names.
 
@@ -25,10 +25,10 @@
 
 ## Phase 5: Verification
 
-- [ ] Run `cargo fmt --all`.
-- [ ] Run `cargo test -p depbot-core`.
-- [ ] Run `cargo test -p depbot-std`.
-- [ ] Run `cargo check --workspace --all-targets`.
-- [ ] Run `cargo clippy --workspace --all-targets -- -D warnings`.
-- [ ] Run `cargo nextest run --workspace`.
-- [ ] Run `nix flake check`.
+- [x] Run `cargo fmt --all`.
+- [x] Run `cargo test -p depbot-core`.
+- [x] Run `cargo test -p depbot-std`.
+- [x] Run `cargo check --workspace --all-targets`.
+- [x] Run `cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] Run `cargo nextest run --workspace`.
+- [x] Run `nix flake check`.
