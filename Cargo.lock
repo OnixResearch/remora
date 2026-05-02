@@ -8,6 +8,8 @@ version = "0.1.0"
 dependencies = [
  "depbot-core",
  "depbot-std",
+ "serde",
+ "serde_json",
  "snafu",
 ]
 

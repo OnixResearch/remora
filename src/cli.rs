@@ -1,0 +1,433 @@
+use std::fs;
+use std::path::PathBuf;
+
+use depbot_core::{
+    BranchName, CheckCommand, Effect, ForgeCapabilities, ForgeKind, PlanningInput, PublicationMode,
+    RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
+};
+use depbot_std::{CargoDiscoveryLimits, CargoManifestDiscovery};
+use serde::{Deserialize, Serialize};
+
+const MAX_CLI_ARGS: usize = 32;
+const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliReport {
+    pub command: String,
+    pub status: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScanReport {
+    command: String,
+    root: String,
+    manifest_count: u32,
+    manifests: Vec<depbot_core::ManifestObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PlanInputFile {
+    repository: RepositoryRef,
+    candidates: Vec<UpdateCandidate>,
+    policy: Option<UpdatePolicy>,
+    forge_capabilities: Option<ForgeCapabilities>,
+    observed_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ApplyReport {
+    command: String,
+    mode: String,
+    effect_count: u32,
+    effects: Vec<Effect>,
+}
+
+pub fn run_cli(args: &[String]) -> Result<String> {
+    validate_arg_count(args)?;
+    let Some(command) = args.first().map(String::as_str) else {
+        return Ok(help_text());
+    };
+
+    match command {
+        "help" | "--help" | "-h" => Ok(help_text()),
+        "scan" => run_scan(rest_args(args)?),
+        "plan" => run_plan(rest_args(args)?),
+        "apply" => run_apply(rest_args(args)?),
+        "report" => run_report(rest_args(args)?),
+        unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
+    }
+}
+
+fn run_scan(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let root = options
+        .path_value("--root")?
+        .unwrap_or_else(|| PathBuf::from("."));
+    let limits = CargoDiscoveryLimits {
+        max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
+        max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
+    };
+    let discovery = CargoManifestDiscovery::new(root.clone(), limits)?;
+    let manifests = discovery.discover()?;
+    let manifest_count = bounded_u32(manifests.len())?;
+    let report = ScanReport {
+        command: "scan".to_owned(),
+        root: root.display().to_string(),
+        manifest_count,
+        manifests,
+    };
+    to_json(&report)
+}
+
+fn run_plan(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let input: PlanInputFile = read_json_file(&input_path)?;
+    let bounds = RunBounds::conservative_default();
+    let policy = input.policy.unwrap_or_else(default_update_policy);
+    let forge_capabilities = input
+        .forge_capabilities
+        .unwrap_or_else(default_forge_capabilities);
+    let plan = plan_update_run(PlanningInput {
+        repository: input.repository,
+        candidates: input.candidates,
+        policy,
+        bounds,
+        forge_capabilities,
+        observed_at_unix_ms: input.observed_at_unix_ms,
+    })?;
+    to_json(&plan)
+}
+
+fn run_apply(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    if !options.has_flag("--dry-run") {
+        return invalid_policy(
+            "--dry-run",
+            "apply requires --dry-run until concrete clients are configured",
+        );
+    }
+    let input_path = require_path(&options, "--plan")?;
+    let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
+    let effect_count = bounded_u32(plan.effects.len())?;
+    let report = ApplyReport {
+        command: "apply".to_owned(),
+        mode: "dry-run".to_owned(),
+        effect_count,
+        effects: plan.effects,
+    };
+    to_json(&report)
+}
+
+fn run_report(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--plan")?;
+    let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
+    let mut details = Vec::with_capacity(plan.groups.len().saturating_add(2));
+    details.push(format!(
+        "repository={}/{}",
+        plan.repository.owner, plan.repository.name
+    ));
+    details.push(format!("groups={}", plan.groups.len()));
+    for group in &plan.groups {
+        details.push(format!(
+            "branch={} updates={} risk={:?}",
+            group.branch_name,
+            group.updates.len(),
+            group.risk
+        ));
+    }
+    let report = CliReport {
+        command: "report".to_owned(),
+        status: "ok".to_owned(),
+        details,
+    };
+    to_json(&report)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedOptions<'a> {
+    pairs: Vec<(&'a str, &'a str)>,
+    flags: Vec<&'a str>,
+}
+
+impl ParsedOptions<'_> {
+    fn has_flag(&self, name: &str) -> bool {
+        self.flags.contains(&name)
+    }
+
+    fn path_value(&self, name: &'static str) -> Result<Option<PathBuf>> {
+        let Some(value) = self.string_value(name) else {
+            return Ok(None);
+        };
+        if value.is_empty() {
+            return invalid_policy(name, "path value must not be empty");
+        }
+        Ok(Some(PathBuf::from(value)))
+    }
+
+    fn u32_value(&self, name: &'static str) -> Result<Option<u32>> {
+        let Some(value) = self.string_value(name) else {
+            return Ok(None);
+        };
+        match value.parse::<u32>() {
+            Ok(parsed) if parsed > 0 => Ok(Some(parsed)),
+            Ok(_) => invalid_policy(name, "numeric value must be positive"),
+            Err(error) => invalid_policy(name, format!("invalid numeric value: {error}")),
+        }
+    }
+
+    fn string_value(&self, name: &str) -> Option<&str> {
+        self.pairs
+            .iter()
+            .find_map(|(key, value)| if *key == name { Some(*value) } else { None })
+    }
+}
+
+fn parse_options(args: &[String]) -> Result<ParsedOptions<'_>> {
+    validate_arg_count(args)?;
+    let mut pairs = Vec::new();
+    let mut flags = Vec::new();
+    let mut index = 0usize;
+    while index < args.len() {
+        let Some(arg) = args.get(index).map(String::as_str) else {
+            return invalid_policy("argument", "missing option");
+        };
+        if !arg.starts_with("--") {
+            return invalid_policy("argument", format!("expected option, got `{arg}`"));
+        }
+        let next_index = index.saturating_add(1);
+        let has_value = next_index < args.len()
+            && args
+                .get(next_index)
+                .is_some_and(|value| !value.starts_with("--"));
+        if has_value {
+            let Some(value) = args.get(next_index).map(String::as_str) else {
+                return invalid_policy("argument", "missing option value");
+            };
+            pairs.push((arg, value));
+            index = index.saturating_add(2);
+        } else {
+            flags.push(arg);
+            index = index.saturating_add(1);
+        }
+    }
+    Ok(ParsedOptions { pairs, flags })
+}
+
+fn read_json_file<T>(path: &PathBuf) -> Result<T>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let metadata = fs::metadata(path).map_err(|error| depbot_core::Error::InvalidPolicy {
+        field: "input_file",
+        reason: error.to_string(),
+    })?;
+    if metadata.len() > MAX_INPUT_FILE_BYTES {
+        return Err(depbot_core::Error::BoundExceeded {
+            field: "input_file_bytes",
+            actual: u32::MAX,
+            max: u32::try_from(MAX_INPUT_FILE_BYTES).unwrap_or(u32::MAX),
+        });
+    }
+    let content = fs::read_to_string(path).map_err(|error| depbot_core::Error::InvalidPolicy {
+        field: "input_file",
+        reason: error.to_string(),
+    })?;
+    serde_json::from_str(&content).map_err(|error| depbot_core::Error::InvalidPolicy {
+        field: "input_json",
+        reason: error.to_string(),
+    })
+}
+
+fn rest_args(args: &[String]) -> Result<&[String]> {
+    args.get(1..).ok_or(depbot_core::Error::InvalidPolicy {
+        field: "argument",
+        reason: "missing command arguments".to_owned(),
+    })
+}
+
+fn require_path(options: &ParsedOptions<'_>, name: &'static str) -> Result<PathBuf> {
+    match options.path_value(name)? {
+        Some(path) => Ok(path),
+        None => invalid_policy(name, "required path option is missing"),
+    }
+}
+
+fn default_update_policy() -> UpdatePolicy {
+    UpdatePolicy {
+        publication_mode: PublicationMode::PatchSeries,
+        require_hermes_for_major: true,
+        isolate_security_updates: true,
+        required_checks: vec![CheckCommand {
+            command: "cargo check --workspace --all-targets".to_owned(),
+        }],
+    }
+}
+
+fn default_forge_capabilities() -> ForgeCapabilities {
+    ForgeCapabilities::plain_git()
+}
+
+pub fn default_repository() -> RepositoryRef {
+    RepositoryRef {
+        forge: ForgeKind::PlainGit,
+        owner: "local".to_owned(),
+        name: "repository".to_owned(),
+        default_branch: BranchName {
+            value: "main".to_owned(),
+        },
+    }
+}
+
+fn validate_arg_count(args: &[String]) -> Result<()> {
+    if args.len() > MAX_CLI_ARGS {
+        return Err(depbot_core::Error::BoundExceeded {
+            field: "cli_args",
+            actual: bounded_u32(args.len())?,
+            max: u32::try_from(MAX_CLI_ARGS).unwrap_or(u32::MAX),
+        });
+    }
+    Ok(())
+}
+
+fn bounded_u32(value: usize) -> Result<u32> {
+    u32::try_from(value).map_err(|_error| depbot_core::Error::BoundExceeded {
+        field: "usize_to_u32",
+        actual: u32::MAX,
+        max: u32::MAX,
+    })
+}
+
+fn to_json<T>(value: &T) -> Result<String>
+where
+    T: Serialize,
+{
+    serde_json::to_string_pretty(value).map_err(|error| depbot_core::Error::InvalidPolicy {
+        field: "json_output",
+        reason: error.to_string(),
+    })
+}
+
+fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T> {
+    Err(depbot_core::Error::InvalidPolicy {
+        field,
+        reason: reason.into(),
+    })
+}
+
+fn help_text() -> String {
+    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json>\n  apply --plan <plan.json> --dry-run\n  report --plan <plan.json>"
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use depbot_core::{DependencyName, Ecosystem, RiskLevel, UpdateKind, VersionText};
+
+    fn string_args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn sample_candidate() -> UpdateCandidate {
+        UpdateCandidate {
+            dependency: DependencyName {
+                value: "serde".to_owned(),
+            },
+            ecosystem: Ecosystem::Cargo,
+            manifest_path: "Cargo.toml".to_owned(),
+            current_version: VersionText {
+                value: "1.0.0".to_owned(),
+            },
+            target_version: VersionText {
+                value: "1.0.1".to_owned(),
+            },
+            update_kind: UpdateKind::Patch,
+            risk: RiskLevel::Low,
+        }
+    }
+
+    #[test]
+    fn help_lists_cron_safe_commands() -> Result<()> {
+        let output = run_cli(&string_args(&["help"]))?;
+        assert!(output.contains("scan --root"));
+        assert!(output.contains("apply --plan"));
+        Ok(())
+    }
+
+    #[test]
+    fn scan_discovers_cargo_manifest() -> Result<()> {
+        let root = std::env::temp_dir().join("depbot-cli-scan");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = \"1\"\n",
+        )
+        .map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["scan", "--root", &root.display().to_string()]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_dir_all(&root);
+        assert!(output.contains("manifest_count"));
+        assert!(output.contains("serde"));
+        Ok(())
+    }
+
+    #[test]
+    fn plan_rejects_missing_input() {
+        let error = run_cli(&string_args(&["plan"]));
+        assert!(error.is_err());
+    }
+
+    #[test]
+    fn apply_requires_dry_run_until_clients_exist() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("depbot-cli-apply-plan.json");
+        let input = depbot_core::UpdatePlan {
+            repository: default_repository(),
+            groups: Vec::new(),
+            effects: Vec::new(),
+        };
+        let json = to_json(&input)?;
+        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["apply", "--plan", &temp_path.display().to_string()]);
+        let error = run_cli(&args);
+        let _ = fs::remove_file(&temp_path);
+        assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn report_summarizes_plan() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("depbot-cli-report-plan.json");
+        let plan = plan_update_run(PlanningInput {
+            repository: default_repository(),
+            candidates: vec![sample_candidate()],
+            policy: default_update_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::plain_git(),
+            observed_at_unix_ms: 1,
+        })?;
+        let json = to_json(&plan)?;
+        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["report", "--plan", &temp_path.display().to_string()]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&temp_path);
+        assert!(output.contains("repository=local/repository"));
+        assert!(output.contains("groups=1"));
+        Ok(())
+    }
+}
