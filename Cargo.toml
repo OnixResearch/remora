@@ -1,0 +1,30 @@
+[workspace]
+members = ["crates/*", "."]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+panic = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+
+[package]
+name = "depbot"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+depbot-core = { path = "crates/depbot-core" }
+depbot-std = { path = "crates/depbot-std" }
+snafu = "0.8"
+
+[lints]
+workspace = true

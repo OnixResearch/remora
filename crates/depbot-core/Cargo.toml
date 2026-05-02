@@ -1,0 +1,11 @@
+[package]
+name = "depbot-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+snafu = { version = "0.8", default-features = false }
+
+[lints]
+workspace = true
