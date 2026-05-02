@@ -13,6 +13,9 @@
 ## Phase 3: Shell and Adapter Boundaries
 
 - [x] Add `depbot-std` traits or modules for Git, package ecosystem, forge, scheduler, and Hermes clients without leaking those dependencies into `depbot-core`.
+- [ ] Add `depbot-core` workflow types for dependency updates, code review, CI failure triage, and security patching. Covers `r[architecture.workflow-model]`.
+- [ ] Add neutral review domain types for diff observations, review policy, review findings, comment drafts, and review publication effects. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
+- [ ] Add invalid-path tests for oversized diffs, unsupported inline-comment capabilities, low-confidence findings, malformed Hermes review responses, and repair-attempt exhaustion. Covers `r[code-review.hermes-assisted]` and `r[code-review.ci-failure-triage]`.
 - [ ] Implement the first ecosystem discovery adapter behind the shell boundary.
 - [ ] Implement one forge adapter contract test using neutral `ChangeRequest` behavior rather than GitHub-only names.
 
@@ -20,7 +23,7 @@
 
 - [ ] Add CLI commands for scan/plan/apply/report that can be run by Hermes cron.
 - [ ] Add a depbot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules.
-- [ ] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, failing-check repair, and PR/change-request descriptions.
+- [ ] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, diff review, failing-check repair, suggested patches, and change-request descriptions.
 - [ ] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap.
 
 ## Phase 5: Verification

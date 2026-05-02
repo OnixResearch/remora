@@ -24,7 +24,7 @@ The system MUST support a Hermes skill or project policy artifact that describes
 
 ### Requirement: Hermes Calls as Validated Effects [r[hermes-orchestration.validated-effects]]
 
-Hermes interactions MUST be represented as shell-executed effects with bounded context, explicit purpose, and validated response schemas.
+Hermes interactions MUST be represented as shell-executed effects with bounded context, explicit purpose, and validated response schemas for dependency updates, code review, CI failure triage, and patch suggestions.
 
 #### Scenario: Release note synthesis [r[hermes-orchestration.validated-effects.scenario.release-note-synthesis]]
 
@@ -32,6 +32,13 @@ Hermes interactions MUST be represented as shell-executed effects with bounded c
 - WHEN the core requests release-note synthesis
 - THEN the shell calls Hermes with an explicit schema
 - AND malformed or missing fields become structured shell observations instead of trusted decisions
+
+#### Scenario: Diff review synthesis [r[hermes-orchestration.validated-effects.scenario.diff-review-synthesis]]
+
+- GIVEN diff observations, deterministic findings, and repository policy within configured context limits
+- WHEN the core requests Hermes-assisted review
+- THEN the shell calls Hermes with an explicit review schema
+- AND only validated findings can become review comments, summaries, or patch-series observations
 
 #### Scenario: Failing-check repair [r[hermes-orchestration.validated-effects.scenario.failing-check-repair]]
 

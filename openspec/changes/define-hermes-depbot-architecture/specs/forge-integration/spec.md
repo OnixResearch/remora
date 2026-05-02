@@ -2,7 +2,7 @@
 
 ### Requirement: Forge-Neutral Model [r[forge-integration.neutral-model]]
 
-Core types MUST model repositories, branches, commits, reviews, comments, labels, and change requests with forge-neutral names and capability flags. Forge-specific names SHALL be confined to adapter mapping layers.
+Core types MUST model repositories, branches, commits, diffs, reviews, comments, labels, statuses, and change requests with forge-neutral names and capability flags. Forge-specific names SHALL be confined to adapter mapping layers.
 
 #### Scenario: GitHub pull request maps to neutral change request [r[forge-integration.neutral-model.scenario.github-mapping]]
 
@@ -38,7 +38,7 @@ The shell SHALL support replaceable forge adapters and MUST NOT require GitHub t
 
 ### Requirement: Capability Negotiation [r[forge-integration.capability-negotiation]]
 
-Adapters MUST declare supported capabilities such as draft change requests, labels, reviewers, assignees, status checks, comments, branch protection discovery, and auto-merge.
+Adapters MUST declare supported capabilities such as draft change requests, labels, reviewers, assignees, status checks, inline review comments, review submission, comment resolution, branch protection discovery, and auto-merge.
 
 #### Scenario: Unsupported capability is rejected [r[forge-integration.capability-negotiation.scenario.unsupported-capability]]
 
@@ -47,3 +47,11 @@ Adapters MUST declare supported capabilities such as draft change requests, labe
 - WHEN the core validates adapter capabilities against policy
 - THEN it returns a structured capability mismatch
 - AND the shell does not publish a non-draft change request silently
+
+#### Scenario: Inline review comments fall back safely [r[forge-integration.capability-negotiation.scenario.inline-review-fallback]]
+
+- GIVEN policy allows automated code review
+- AND the selected adapter does not support inline review comments
+- WHEN a review plan contains file-and-line findings
+- THEN the plan uses summary-only publication or human escalation
+- AND the shell does not assume GitHub-style review APIs exist

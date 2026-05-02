@@ -31,7 +31,7 @@
 
 ### Requirement: Tiger Style Bounds [r[architecture.tigerstyle-bounds]]
 
-Every run MUST apply explicit bounds for repositories, manifests, dependency candidates, update batches, retries, repair attempts, release-note context, generated diff size, and queued change requests.
+Every run MUST apply explicit bounds for repositories, manifests, dependency candidates, update batches, review files, review hunks, review comments, retries, repair attempts, release-note context, CI log context, generated diff size, and queued change requests.
 
 #### Scenario: Bound violation fails closed [r[architecture.tigerstyle-bounds.scenario.bound-violation]]
 
@@ -46,6 +46,24 @@ Every run MUST apply explicit bounds for repositories, manifests, dependency can
 - WHEN retry policy is evaluated
 - THEN the maximum attempts and backoff policy are explicit inputs
 - AND the plan escalates instead of retrying indefinitely
+
+### Requirement: Workflow Model [r[architecture.workflow-model]]
+
+The core MUST model dependency updates, code review, CI failure triage, and security patching as explicit workflow kinds that share neutral planning, policy, and effect-description infrastructure.
+
+#### Scenario: Dependency update can request review [r[architecture.workflow-model.scenario.update-requests-review]]
+
+- GIVEN a dependency update plan has produced a change request
+- WHEN policy requires automated review before human notification
+- THEN the next workflow can consume the neutral change request and diff observations as code review input
+- AND no workflow depends on GitHub-specific pull-request terminology
+
+#### Scenario: Workflow kind selects bounded policy [r[architecture.workflow-model.scenario.workflow-policy]]
+
+- GIVEN a run policy containing dependency-update and code-review limits
+- WHEN a workflow is planned
+- THEN the core applies the bounds for that workflow kind explicitly
+- AND unsupported workflow kinds return structured errors instead of falling through to defaults
 
 ### Requirement: Explicit Error Surface [r[architecture.explicit-error-surface]]
 
