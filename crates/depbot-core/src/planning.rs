@@ -21,6 +21,10 @@ pub struct RunBounds {
     pub max_repair_attempts: u32,
     pub max_release_note_context_bytes: u32,
     pub max_generated_diff_bytes: u32,
+    pub max_review_files: u32,
+    pub max_review_hunks: u32,
+    pub max_review_lines: u32,
+    pub max_review_comments: u32,
     pub max_queued_change_requests: u32,
 }
 
@@ -35,6 +39,10 @@ impl RunBounds {
             max_repair_attempts: 1,
             max_release_note_context_bytes: 64 * 1024,
             max_generated_diff_bytes: 512 * 1024,
+            max_review_files: 64,
+            max_review_hunks: 256,
+            max_review_lines: 4_096,
+            max_review_comments: 32,
             max_queued_change_requests: 16,
         }
     }
@@ -51,6 +59,10 @@ impl RunBounds {
             self.max_release_note_context_bytes,
         )?;
         validate_positive("max_generated_diff_bytes", self.max_generated_diff_bytes)?;
+        validate_positive("max_review_files", self.max_review_files)?;
+        validate_positive("max_review_hunks", self.max_review_hunks)?;
+        validate_positive("max_review_lines", self.max_review_lines)?;
+        validate_positive("max_review_comments", self.max_review_comments)?;
         validate_positive(
             "max_queued_change_requests",
             self.max_queued_change_requests,

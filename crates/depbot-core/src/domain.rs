@@ -17,6 +17,8 @@ pub enum ForgeKind {
     Other,
 }
 
+pub use crate::review::WorkflowKind;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchName {
     pub value: String,
@@ -37,6 +39,8 @@ pub struct ForgeCapabilities {
     pub reviewers: bool,
     pub status_checks: bool,
     pub comments: bool,
+    pub inline_review_comments: bool,
+    pub review_submission: bool,
     pub auto_merge: bool,
     pub patch_series: bool,
 }
@@ -49,6 +53,8 @@ impl ForgeCapabilities {
             reviewers: false,
             status_checks: false,
             comments: false,
+            inline_review_comments: false,
+            review_submission: false,
             auto_merge: false,
             patch_series: true,
         }
@@ -61,6 +67,8 @@ impl ForgeCapabilities {
             reviewers: true,
             status_checks: true,
             comments: true,
+            inline_review_comments: true,
+            review_submission: true,
             auto_merge: true,
             patch_series: false,
         }

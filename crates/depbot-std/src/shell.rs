@@ -1,6 +1,7 @@
 use depbot_core::{
     ChangeRequestDraft, Effect, ForgeCapabilities, HermesRequest, ManifestObservation,
-    RepositoryRef, Result, UpdateCandidate,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewFinding, ReviewPatchDraft, ReviewSummaryDraft,
+    UpdateCandidate,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +29,19 @@ pub struct ChangeRequestResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchSeriesResult {
     pub artifact_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewCommentResult {
+    pub id: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSubmissionResult {
+    pub id: String,
+    pub url: String,
+    pub finding_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +74,24 @@ pub trait ForgeClient {
         branch_name: &str,
         updates: &[UpdateCandidate],
     ) -> Result<PatchSeriesResult>;
+
+    fn post_review_comment(
+        &self,
+        repository: &RepositoryRef,
+        comment: &ReviewCommentDraft,
+    ) -> Result<ReviewCommentResult>;
+
+    fn submit_review(
+        &self,
+        repository: &RepositoryRef,
+        summary: &ReviewSummaryDraft,
+    ) -> Result<ReviewSubmissionResult>;
+
+    fn publish_review_patch(
+        &self,
+        repository: &RepositoryRef,
+        patch: &ReviewPatchDraft,
+    ) -> Result<PatchSeriesResult>;
 }
 
 pub trait PackageDiscoveryClient {
@@ -84,6 +116,13 @@ pub trait HumanEscalationSink {
         repository: &RepositoryRef,
         reason: &str,
         updates: &[UpdateCandidate],
+    ) -> Result<()>;
+
+    fn escalate_review(
+        &self,
+        repository: &RepositoryRef,
+        reason: &str,
+        findings: &[ReviewFinding],
     ) -> Result<()>;
 }
 
@@ -115,8 +154,11 @@ pub enum ShellObservation {
     ChecksRun(Vec<CheckRunResult>),
     ChangeRequestOpened(ChangeRequestResult),
     PatchSeriesProduced(PatchSeriesResult),
+    ReviewCommentPosted(ReviewCommentResult),
+    ReviewSubmitted(ReviewSubmissionResult),
     HermesAnswered(HermesResponse),
     HumanEscalated,
+    ReviewEscalated,
 }
 
 fn interpret_effect(
@@ -161,6 +203,24 @@ fn interpret_effect(
         Effect::EscalateForHumanReview { reason, updates } => {
             clients.escalation.escalate(repository, reason, updates)?;
             Ok(ShellObservation::HumanEscalated)
+        }
+        Effect::PostReviewComment { comment } => {
+            let result = clients.forge.post_review_comment(repository, comment)?;
+            Ok(ShellObservation::ReviewCommentPosted(result))
+        }
+        Effect::SubmitReview { summary } => {
+            let result = clients.forge.submit_review(repository, summary)?;
+            Ok(ShellObservation::ReviewSubmitted(result))
+        }
+        Effect::ProduceReviewPatch { patch } => {
+            let result = clients.forge.publish_review_patch(repository, patch)?;
+            Ok(ShellObservation::PatchSeriesProduced(result))
+        }
+        Effect::EscalateReview { reason, findings } => {
+            clients
+                .escalation
+                .escalate_review(repository, reason, findings)?;
+            Ok(ShellObservation::ReviewEscalated)
         }
     }
 }

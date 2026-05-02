@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{CheckCommand, PublicationMode, UpdateCandidate};
+use crate::review::{LineRange, ReviewFinding, ReviewSeverity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesPurpose {
@@ -11,6 +12,9 @@ pub enum HermesPurpose {
     SynthesizeReleaseNotes,
     RepairFailingChecks,
     DraftChangeRequestDescription,
+    ReviewDiff,
+    ExplainCheckFailure,
+    SuggestPatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +33,29 @@ pub struct ChangeRequestDraft {
     pub body: String,
     pub branch_name: String,
     pub mode: PublicationMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewCommentDraft {
+    pub change_request_id: String,
+    pub file_path: String,
+    pub line_range: Option<LineRange>,
+    pub body: String,
+    pub severity: ReviewSeverity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSummaryDraft {
+    pub change_request_id: String,
+    pub body: String,
+    pub finding_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPatchDraft {
+    pub change_request_id: String,
+    pub file_path: String,
+    pub patch: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,5 +81,18 @@ pub enum Effect {
     EscalateForHumanReview {
         reason: String,
         updates: Vec<UpdateCandidate>,
+    },
+    PostReviewComment {
+        comment: ReviewCommentDraft,
+    },
+    SubmitReview {
+        summary: ReviewSummaryDraft,
+    },
+    ProduceReviewPatch {
+        patch: ReviewPatchDraft,
+    },
+    EscalateReview {
+        reason: String,
+        findings: Vec<ReviewFinding>,
     },
 }

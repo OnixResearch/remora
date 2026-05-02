@@ -6,11 +6,13 @@ pub mod domain;
 pub mod effect;
 pub mod error;
 pub mod planning;
+pub mod review;
 
 pub use domain::*;
 pub use effect::*;
 pub use error::{Error, Result};
 pub use planning::*;
+pub use review::*;
 
 pub const PROGRAM_NAME: &str = "depbot";
 
@@ -189,6 +191,125 @@ mod tests {
         assert_eq!(decoded, effect);
     }
 
+    #[test]
+    fn review_plan_posts_comment_and_requests_hermes_for_complex_diff() {
+        let input = CodeReviewInput {
+            repository: repository(),
+            change_request: change_request(),
+            diff: complex_diff(),
+            deterministic_findings: vec![review_finding(90)],
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_code_review_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert_eq!(plan.workflow, WorkflowKind::CodeReview);
+        assert_eq!(plan.findings.len(), 1);
+        assert!(plan.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AskHermes {
+                request: HermesRequest {
+                    purpose: HermesPurpose::ReviewDiff,
+                    ..
+                }
+            }
+        )));
+        assert!(
+            plan.effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::PostReviewComment { .. }))
+        );
+    }
+
+    #[test]
+    fn oversized_review_diff_fails_closed() {
+        let input = CodeReviewInput {
+            repository: repository(),
+            change_request: change_request(),
+            diff: DiffObservation {
+                total_bytes: 65,
+                ..complex_diff()
+            },
+            deterministic_findings: vec![review_finding(90)],
+            policy: review_policy(),
+            bounds: RunBounds {
+                max_generated_diff_bytes: 64,
+                ..RunBounds::conservative_default()
+            },
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        };
+
+        let result = plan_code_review_run(input);
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "review_bytes",
+                actual: 65,
+                max: 64,
+            })
+        ));
+    }
+
+    #[test]
+    fn unsupported_inline_comments_require_summary_fallback() {
+        let mut capabilities = ForgeCapabilities::plain_git();
+        capabilities.review_submission = true;
+        let policy = ReviewPolicy {
+            allow_summary_fallback: false,
+            ..review_policy()
+        };
+
+        let result = policy.validate_against_capabilities(capabilities);
+
+        assert!(matches!(
+            result,
+            Err(Error::CapabilityMismatch {
+                capability: "inline_review_comments",
+            })
+        ));
+    }
+
+    #[test]
+    fn low_confidence_review_finding_escalates_without_comment() {
+        let input = CodeReviewInput {
+            repository: repository(),
+            change_request: change_request(),
+            diff: simple_diff(),
+            deterministic_findings: vec![review_finding(40)],
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_code_review_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert!(
+            plan.effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::EscalateReview { .. }))
+        );
+        assert!(
+            !plan
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::PostReviewComment { .. }))
+        );
+    }
+
     fn repository() -> RepositoryRef {
         RepositoryRef {
             forge: ForgeKind::Forgejo,
@@ -226,6 +347,79 @@ mod tests {
             },
             update_kind,
             risk: RiskLevel::Medium,
+        }
+    }
+
+    fn change_request() -> ChangeRequestRef {
+        ChangeRequestRef {
+            id: String::from("cr-1"),
+            title: String::from("Update serde"),
+            source_branch: String::from("depbot/update-1"),
+            target_branch: String::from("main"),
+        }
+    }
+
+    fn review_policy() -> ReviewPolicy {
+        ReviewPolicy {
+            publish_inline_comments: true,
+            allow_summary_fallback: true,
+            request_hermes_for_complex_diff: true,
+            min_comment_confidence: 80,
+            max_repair_attempts: 1,
+        }
+    }
+
+    fn simple_diff() -> DiffObservation {
+        DiffObservation {
+            files: vec![DiffFileObservation {
+                path: String::from("src/lib.rs"),
+                hunks: 1,
+                added_lines: 4,
+                deleted_lines: 1,
+                bytes: 128,
+            }],
+            total_hunks: 1,
+            total_added_lines: 4,
+            total_deleted_lines: 1,
+            total_bytes: 128,
+        }
+    }
+
+    fn complex_diff() -> DiffObservation {
+        DiffObservation {
+            files: vec![
+                DiffFileObservation {
+                    path: String::from("src/lib.rs"),
+                    hunks: 1,
+                    added_lines: 4,
+                    deleted_lines: 1,
+                    bytes: 128,
+                },
+                DiffFileObservation {
+                    path: String::from("src/main.rs"),
+                    hunks: 1,
+                    added_lines: 3,
+                    deleted_lines: 0,
+                    bytes: 96,
+                },
+            ],
+            total_hunks: 2,
+            total_added_lines: 7,
+            total_deleted_lines: 1,
+            total_bytes: 224,
+        }
+    }
+
+    fn review_finding(confidence: u8) -> ReviewFinding {
+        ReviewFinding {
+            source: ReviewFindingSource::Deterministic,
+            severity: ReviewSeverity::Warning,
+            category: String::from("test-gap"),
+            message: String::from("Add a regression test for the changed branch."),
+            file_path: Some(String::from("src/lib.rs")),
+            line_range: Some(LineRange { start: 10, end: 12 }),
+            confidence,
+            suggested_remediation: Some(String::from("Add a focused unit test.")),
         }
     }
 }
