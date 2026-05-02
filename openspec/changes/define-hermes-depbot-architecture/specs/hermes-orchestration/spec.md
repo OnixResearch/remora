@@ -47,6 +47,24 @@ Hermes interactions MUST be represented as shell-executed effects with bounded c
 - THEN the plan includes a bounded repair effect with maximum attempts and allowed files
 - AND the shell records the repair transcript and check evidence
 
+### Requirement: Nickel Operator Policy [r[hermes-orchestration.nickel-policy]]
+
+The system MUST support repo-local Nickel policy for external operator configuration while preserving Rust validation for core invariants and untrusted Hermes outputs.
+
+#### Scenario: Nickel exports runtime policy [r[hermes-orchestration.nickel-policy.scenario.export-runtime-policy]]
+
+- GIVEN a repo-local Nickel policy file with bounds, grouping, forge capabilities, verification gates, and review tone
+- WHEN the operator exports it to JSON
+- THEN the CLI validates the exported policy before using it for planning
+- AND invalid or overbroad policy fails closed before any shell effect is executed
+
+#### Scenario: Core invariants remain Rust-owned [r[hermes-orchestration.nickel-policy.scenario.core-validation]]
+
+- GIVEN Hermes responses, planning invariants, and forge capability checks
+- WHEN external policy is loaded from Nickel-exported JSON
+- THEN core validation still occurs in Rust before publication or effect execution
+- AND Nickel does not become a dependency of the deterministic `depbot-core` hot path
+
 ### Requirement: Plugin Deferred Until UX Gap [r[hermes-orchestration.plugin-deferred]]
 
 A Hermes plugin MUST remain optional until CLI + cron + skill workflows reveal a concrete first-class UX or tool integration gap.

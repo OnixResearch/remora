@@ -43,6 +43,28 @@ struct ApplyReport {
     effects: Vec<Effect>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorConfig {
+    bounds: RunBounds,
+    update_policy: UpdatePolicy,
+    forge_capabilities: ForgeCapabilities,
+    review: ReviewOperatorPolicy,
+    grouping: GroupingPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewOperatorPolicy {
+    tone: String,
+    min_confidence_to_comment: u8,
+    escalate_on_low_confidence: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GroupingPolicy {
+    separate_security_updates: bool,
+    max_updates_per_change_request: u32,
+}
+
 pub fn run_cli(args: &[String]) -> Result<String> {
     validate_arg_count(args)?;
     let Some(command) = args.first().map(String::as_str) else {
@@ -54,6 +76,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "scan" => run_scan(rest_args(args)?),
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
+        "config" => run_config(rest_args(args)?),
         "report" => run_report(rest_args(args)?),
         unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
     }
@@ -84,11 +107,20 @@ fn run_plan(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let input_path = require_path(&options, "--input")?;
     let input: PlanInputFile = read_json_file(&input_path)?;
-    let bounds = RunBounds::conservative_default();
-    let policy = input.policy.unwrap_or_else(default_update_policy);
-    let forge_capabilities = input
-        .forge_capabilities
-        .unwrap_or_else(default_forge_capabilities);
+    let config = read_optional_operator_config(&options)?;
+    let bounds = config
+        .as_ref()
+        .map_or_else(RunBounds::conservative_default, |value| value.bounds);
+    let policy = input.policy.unwrap_or_else(|| {
+        config
+            .as_ref()
+            .map_or_else(default_update_policy, |value| value.update_policy.clone())
+    });
+    let forge_capabilities = input.forge_capabilities.unwrap_or_else(|| {
+        config
+            .as_ref()
+            .map_or_else(default_forge_capabilities, |value| value.forge_capabilities)
+    });
     let plan = plan_update_run(PlanningInput {
         repository: input.repository,
         candidates: input.candidates,
@@ -118,6 +150,14 @@ fn run_apply(args: &[String]) -> Result<String> {
         effects: plan.effects,
     };
     to_json(&report)
+}
+
+fn run_config(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let config: OperatorConfig = read_json_file(&input_path)?;
+    validate_operator_config(&config)?;
+    to_json(&config)
 }
 
 fn run_report(args: &[String]) -> Result<String> {
@@ -255,6 +295,56 @@ fn require_path(options: &ParsedOptions<'_>, name: &'static str) -> Result<PathB
     }
 }
 
+fn read_optional_operator_config(options: &ParsedOptions<'_>) -> Result<Option<OperatorConfig>> {
+    let Some(path) = options.path_value("--config")? else {
+        return Ok(None);
+    };
+    let config: OperatorConfig = read_json_file(&path)?;
+    validate_operator_config(&config)?;
+    Ok(Some(config))
+}
+
+fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
+    config.bounds.validate()?;
+    config
+        .update_policy
+        .validate_against_capabilities(config.forge_capabilities)?;
+    if config.update_policy.required_checks.is_empty() {
+        return invalid_policy(
+            "required_checks",
+            "at least one verification command is required",
+        );
+    }
+    if config.review.tone.is_empty() {
+        return invalid_policy("review.tone", "review tone must not be empty");
+    }
+    if config.review.min_confidence_to_comment > 100 {
+        return invalid_policy(
+            "review.min_confidence_to_comment",
+            "confidence threshold must be between 0 and 100",
+        );
+    }
+    if config.grouping.max_updates_per_change_request == 0 {
+        return invalid_policy(
+            "grouping.max_updates_per_change_request",
+            "max updates per change request must be positive",
+        );
+    }
+    if config.grouping.max_updates_per_change_request > config.bounds.max_update_batch_size {
+        return invalid_policy(
+            "grouping.max_updates_per_change_request",
+            "grouping limit must not exceed max_update_batch_size",
+        );
+    }
+    if config.grouping.separate_security_updates != config.update_policy.isolate_security_updates {
+        return invalid_policy(
+            "grouping.separate_security_updates",
+            "grouping and update policy must agree on security update isolation",
+        );
+    }
+    Ok(())
+}
+
 fn default_update_policy() -> UpdatePolicy {
     UpdatePolicy {
         publication_mode: PublicationMode::PatchSeries,
@@ -318,7 +408,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json>\n  apply --plan <plan.json> --dry-run\n  report --plan <plan.json>"
+    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -329,6 +419,23 @@ mod tests {
 
     fn string_args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn sample_operator_config() -> OperatorConfig {
+        OperatorConfig {
+            bounds: RunBounds::conservative_default(),
+            update_policy: default_update_policy(),
+            forge_capabilities: ForgeCapabilities::plain_git(),
+            review: ReviewOperatorPolicy {
+                tone: "concise, evidence-backed, forge-neutral".to_owned(),
+                min_confidence_to_comment: 80,
+                escalate_on_low_confidence: true,
+            },
+            grouping: GroupingPolicy {
+                separate_security_updates: true,
+                max_updates_per_change_request: 4,
+            },
+        }
     }
 
     fn sample_candidate() -> UpdateCandidate {
@@ -401,6 +508,39 @@ mod tests {
             reason: error.to_string(),
         })?;
         let args = string_args(&["apply", "--plan", &temp_path.display().to_string()]);
+        let error = run_cli(&args);
+        let _ = fs::remove_file(&temp_path);
+        assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn config_validates_exported_operator_policy() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("depbot-cli-config.json");
+        let json = to_json(&sample_operator_config())?;
+        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["config", "--input", &temp_path.display().to_string()]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&temp_path);
+        assert!(output.contains("min_confidence_to_comment"));
+        assert!(output.contains("max_updates_per_change_request"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_unbounded_review_confidence() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("depbot-cli-bad-config.json");
+        let mut config = sample_operator_config();
+        config.review.min_confidence_to_comment = 101;
+        let json = to_json(&config)?;
+        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["config", "--input", &temp_path.display().to_string()]);
         let error = run_cli(&args);
         let _ = fs::remove_file(&temp_path);
         assert!(error.is_err());

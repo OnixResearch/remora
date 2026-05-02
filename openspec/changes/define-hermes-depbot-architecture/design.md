@@ -71,6 +71,14 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 **Alternative:** Rely on package manager or forge defaults. Rejected because hidden defaults drift and can create noisy or unsafe automation.
 
+### 7. Nickel only for external operator policy
+
+**Choice:** Repo-local Nickel files SHALL define typed, mergeable operator policy for bounds presets, grouping, forge capability assumptions, review tone, escalation thresholds, and verification gates. The CLI SHALL consume exported JSON and validate it again in Rust before planning.
+
+**Rationale:** Nickel is a good fit for environment/project configuration, defaults, and policy composition. Keeping `depbot-core` independent preserves `no_std`, deterministic planning, and fail-closed typed validation for untrusted Hermes or shell data.
+
+**Alternative:** Use Nickel for core planning invariants or Hermes response schemas. Rejected because those checks must remain close to the FCIS boundary in Rust and be covered by core invalid-path tests.
+
 ## Risks / Trade-offs
 
 **Neutral model underfits a forge** → Adapter-specific extensions can be carried in opaque metadata, but planning decisions must depend only on neutral capabilities.

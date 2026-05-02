@@ -1,0 +1,85 @@
+# Nickel schema for depbot operator policy.
+# Export this to JSON and pass it to `depbot config --input` or
+# `depbot plan --config`.
+let Positive =
+  std.contract.from_validator (fun value =>
+    if std.is_number value && std.number.is_integer value && value > 0 then
+      'Ok
+    else
+      'Error { message = "expected a positive integer" }
+  )
+in
+let Confidence =
+  std.contract.from_validator (fun value =>
+    if std.is_number value && std.number.is_integer value && value >= 0 && value <= 100 then
+      'Ok
+    else
+      'Error { message = "expected an integer confidence between 0 and 100" }
+  )
+in
+let NonEmptyString =
+  std.contract.from_validator (fun value =>
+    if std.is_string value && std.string.length value > 0 then
+      'Ok
+    else
+      'Error { message = "expected a non-empty string" }
+  )
+in
+let PublicationMode =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == "DraftChangeRequest")),
+    (std.contract.from_predicate (fun value => value == "ReadyChangeRequest")),
+    (std.contract.from_predicate (fun value => value == "PatchSeries")),
+  ]
+in
+{
+  OperatorConfig = {
+    bounds
+      | {
+        max_repositories | Positive,
+        max_manifests | Positive,
+        max_candidates | Positive,
+        max_update_batch_size | Positive,
+        max_retry_attempts | Positive,
+        max_repair_attempts | Positive,
+        max_release_note_context_bytes | Positive,
+        max_generated_diff_bytes | Positive,
+        max_review_files | Positive,
+        max_review_hunks | Positive,
+        max_review_lines | Positive,
+        max_review_comments | Positive,
+        max_ci_log_context_bytes | Positive,
+        max_queued_change_requests | Positive,
+      },
+    update_policy
+      | {
+        publication_mode | PublicationMode,
+        require_hermes_for_major | Bool,
+        isolate_security_updates | Bool,
+        required_checks | Array { command | NonEmptyString },
+      },
+    forge_capabilities
+      | {
+        draft_change_requests | Bool,
+        labels | Bool,
+        reviewers | Bool,
+        status_checks | Bool,
+        comments | Bool,
+        inline_review_comments | Bool,
+        review_submission | Bool,
+        auto_merge | Bool,
+        patch_series | Bool,
+      },
+    review
+      | {
+        tone | NonEmptyString,
+        min_confidence_to_comment | Confidence,
+        escalate_on_low_confidence | Bool,
+      },
+    grouping
+      | {
+        separate_security_updates | Bool,
+        max_updates_per_change_request | Positive,
+      },
+  },
+}

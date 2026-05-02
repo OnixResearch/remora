@@ -25,6 +25,7 @@
 - [x] Add CLI commands for scan/plan/apply/report that can be run by Hermes cron. Covers `r[hermes-orchestration.cli-service-first]` with bounded root CLI command parsing, Cargo scan JSON output, plan JSON input/output, dry-run apply reports, and plan summaries.
 - [x] Add a depbot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules. Covers `r[hermes-orchestration.skill-policy]` with `docs/operator-policy.md` and README guidance for Hermes cron usage.
 - [x] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, diff review, failing-check repair, suggested patches, and change-request descriptions. Covers `r[hermes-orchestration.validated-effects]` with typed core response models, purpose/variant checks, bounds validation, and invalid-path tests.
+- [x] Add Nickel-backed operator/runtime policy export and Rust CLI validation. Covers `r[hermes-orchestration.nickel-policy]` with typed Nickel contracts for bounds, grouping, forge capabilities, and review policy, plus `depbot config --input` and `plan --config` validation.
 - [ ] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap.
 
 ## Phase 5: Verification
