@@ -5,12 +5,14 @@ extern crate alloc;
 pub mod domain;
 pub mod effect;
 pub mod error;
+pub mod hermes;
 pub mod planning;
 pub mod review;
 
 pub use domain::*;
 pub use effect::*;
 pub use error::{Error, Result};
+pub use hermes::*;
 pub use planning::*;
 pub use review::*;
 
