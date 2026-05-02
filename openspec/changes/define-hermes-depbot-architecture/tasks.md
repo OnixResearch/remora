@@ -23,7 +23,7 @@
 ## Phase 4: Hermes Orchestration
 
 - [x] Add CLI commands for scan/plan/apply/report that can be run by Hermes cron. Covers `r[hermes-orchestration.cli-service-first]` with bounded root CLI command parsing, Cargo scan JSON output, plan JSON input/output, dry-run apply reports, and plan summaries.
-- [ ] Add a depbot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules.
+- [x] Add a depbot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules. Covers `r[hermes-orchestration.skill-policy]` with `docs/operator-policy.md` and README guidance for Hermes cron usage.
 - [ ] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, diff review, failing-check repair, suggested patches, and change-request descriptions.
 - [ ] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap.
 

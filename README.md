@@ -1,5 +1,15 @@
 # depbot
 
+Forge-agnostic dependency update and code review automation powered by a Rust
+functional core and Hermes-assisted shell orchestration.
+
+## Operator policy
+
+Hermes cron and other schedulers should load the repo-local operator policy in
+[`docs/operator-policy.md`](docs/operator-policy.md) before running depbot. The
+policy defines update grouping, review tone, verification expectations, and
+escalation rules.
+
 ## Development
 
 ```bash
