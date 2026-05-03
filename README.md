@@ -102,9 +102,9 @@ launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
 through the in-memory forge contract and does not resolve tokens or call forge
 providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea or GitHub
 config, validates the change-request id and bounds before token resolution, then
-fetches change-request metadata, raw diff data, and (for GitHub) pull-request head
-check-run summaries through bounded provider requests to produce
-neutral `CodeReviewInput`. `review-orchestrate` is the scheduler-friendly wrapper:
+fetches change-request metadata, raw diff data, and bounded provider CI/status
+summaries for GitHub and Forgejo/Gitea through bounded provider requests to
+produce neutral `CodeReviewInput`. `review-orchestrate` is the scheduler-friendly wrapper:
 it writes fixed `review-input.json`, `review-hermes-requests.json`,
 `review-report.json`, optional `review-hermes-report.json`, optional
 `review-publish-report.json`, and `review-orchestration-report.json` artifacts

@@ -75,10 +75,9 @@ bounded shell before planning a review. It requires `--config`,
 `--change-request <id>`, and optionally `--output <review-input.json>`. The
 command validates exported config, provider selection, bounds, and request
 parameters before resolving the configured token environment variable; then it
-fetches change-request metadata, raw diff data, and (for GitHub) bounded
-pull-request head check-run summaries and maps them into neutral
-`CodeReviewInput`. Failed GitHub check runs become bounded neutral CI failure
-observations; review planning turns them into existing Hermes check-failure
+fetches change-request metadata, raw diff data, and bounded provider CI/status
+summaries. GitHub check runs and Forgejo/Gitea commit statuses become bounded
+neutral CI failure observations when their provider states are failed/error; review planning turns them into existing Hermes check-failure
 explanation requests or escalation effects according to repair-attempt policy.
 Use `changebot review` for bounded review-side shell
 integration. The input file

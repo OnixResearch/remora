@@ -61,7 +61,7 @@ Adapters MUST declare supported capabilities such as draft change requests, labe
 
 ### Requirement: Forgejo ChangeRequest Adapter [r[forge-integration.forgejo-change-request-adapter]]
 
-The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review comment, and review summary values to provider API requests and maps provider responses back to neutral result values without exposing provider-specific names to `changebot-core`.
+The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded commit status retrieval, and open change request discovery to provider API requests and maps provider responses back to neutral result values without exposing provider-specific names to `changebot-core`.
 
 #### Scenario: Draft ChangeRequest maps to provider request [r[forge-integration.forgejo-change-request-adapter.scenario.maps-draft]]
 
@@ -91,6 +91,14 @@ The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `Cha
 - WHEN the Forgejo or Gitea adapter publishes review feedback
 - THEN it MUST NOT pretend to create provider inline review threads requiring unavailable metadata
 - AND it MUST either publish bounded comment-thread feedback with file and line context or fail closed when the configured capability does not permit comments
+
+#### Scenario: Fetch pull request status failures [r[forge-integration.forgejo-change-request-adapter.scenario.fetch-status-failures]]
+
+- GIVEN an explicitly configured Forgejo or Gitea provider and a pull request head commit SHA from provider metadata
+- WHEN review input is fetched for that change request
+- THEN the adapter MUST retrieve statuses for the head commit using a bounded provider request
+- AND it MUST include only failed/error statuses as bounded neutral check failure observations
+- AND it MUST fail closed when the status response or mapped failure count exceeds configured bounds
 
 ### Requirement: Provider Publication Safety [r[forge-integration.provider-publication-safety]]
 

@@ -3,10 +3,10 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use changebot_core::{
-    BranchName, ChangeRequestDraft, ChangeRequestRef, CodeReviewInput, DiffFileObservation,
-    DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef, Result,
-    ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
-    UpdateCandidate,
+    BranchName, ChangeRequestDraft, ChangeRequestRef, CheckFailureObservation, CodeReviewInput,
+    DiffFileObservation, DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft,
+    RunBounds, UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -111,9 +111,18 @@ struct ForgejoListPullResponseItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoStatusResponseItem {
+    context: Option<String>,
+    state: String,
+    description: Option<String>,
+    target_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ForgejoPullBranch {
     #[serde(rename = "ref")]
     reference: String,
+    sha: Option<String>,
 }
 
 pub struct ForgejoForgeClient<T> {
@@ -331,6 +340,30 @@ pub fn build_get_change_request_diff_request(
             config.owner,
             config.repository,
             change_request_id
+        ),
+        headers: authorization_headers(token),
+        body: String::new(),
+    })
+}
+
+pub fn build_get_commit_statuses_request(
+    config: &ForgejoAdapterConfig,
+    head_sha: &str,
+    token: &SecretToken,
+    bounds: RunBounds,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    bounds.validate()?;
+    validate_path_segment("forgejo.review.head_sha", head_sha)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/statuses/{}?limit={}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            head_sha,
+            bounds.max_review_comments
         ),
         headers: authorization_headers(token),
         body: String::new(),
@@ -630,6 +663,109 @@ pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRe
     })
 }
 
+pub fn parse_change_request_head_sha(response: &HttpResponse) -> Result<String> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: ForgejoPullResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+    let head = parsed.head.ok_or_else(|| Error::InvalidPolicy {
+        field: "forgejo.response.head",
+        reason: "missing pull head branch".to_owned(),
+    })?;
+    let sha = head.sha.ok_or_else(|| Error::InvalidPolicy {
+        field: "forgejo.response.head.sha",
+        reason: "missing pull head commit sha".to_owned(),
+    })?;
+    validate_path_segment("forgejo.response.head.sha", &sha)?;
+    Ok(sha)
+}
+
+pub fn parse_status_failures_response(
+    response: &HttpResponse,
+    bounds: RunBounds,
+) -> Result<Vec<CheckFailureObservation>> {
+    bounds.validate()?;
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: Vec<ForgejoStatusResponseItem> =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+    if parsed.len() > bounds.max_review_comments as usize {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.statuses",
+            actual: capped_len_for_error(parsed.len()),
+            max: bounds.max_review_comments,
+        });
+    }
+    let mut failures = Vec::new();
+    for status in parsed {
+        validate_text("forgejo.status.state", &status.state)?;
+        if !is_failed_status_state(&status.state) {
+            continue;
+        }
+        if failures.len() >= bounds.max_review_comments as usize {
+            return Err(Error::BoundExceeded {
+                field: "forgejo.status_failures",
+                actual: capped_len_for_error(failures.len().saturating_add(1)),
+                max: bounds.max_review_comments,
+            });
+        }
+        let check_name = status
+            .context
+            .clone()
+            .unwrap_or_else(|| "forgejo/status".to_owned());
+        validate_text("forgejo.status.context", &check_name)?;
+        let excerpt = status_excerpt(&status, bounds)?;
+        failures.push(CheckFailureObservation {
+            check_name,
+            exit_code: 1,
+            log_bytes: u32::try_from(excerpt.len()).unwrap_or(u32::MAX),
+            log_excerpt: excerpt,
+            repair_attempts: 0,
+        });
+    }
+    Ok(failures)
+}
+
+fn is_failed_status_state(state: &str) -> bool {
+    matches!(state, "failure" | "error")
+}
+
+fn status_excerpt(status: &ForgejoStatusResponseItem, bounds: RunBounds) -> Result<String> {
+    let mut excerpt = format!("state: {}", status.state);
+    if let Some(description) = status.description.as_ref() {
+        validate_text("forgejo.status.description", description)?;
+        excerpt.push_str("\ndescription: ");
+        excerpt.push_str(description);
+    }
+    if let Some(target_url) = status.target_url.as_ref() {
+        validate_text("forgejo.status.target_url", target_url)?;
+        excerpt.push_str("\ntarget_url: ");
+        excerpt.push_str(target_url);
+    }
+    if excerpt.len() > bounds.max_ci_log_context_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.status.excerpt",
+            actual: capped_len_for_error(excerpt.len()),
+            max: bounds.max_ci_log_context_bytes,
+        });
+    }
+    Ok(excerpt)
+}
+
 pub fn parse_open_change_request_ids_response(
     response: &HttpResponse,
     limit: u32,
@@ -897,6 +1033,7 @@ where
             build_get_change_request_request(&self.config, change_request_id, &token)?;
         let metadata_response = send_bounded(&self.config, &self.transport, &metadata_request)?;
         let change_request = parse_change_request_response(&metadata_response)?;
+        let head_sha = parse_change_request_head_sha(&metadata_response)?;
         let diff_request =
             build_get_change_request_diff_request(&self.config, change_request_id, &token)?;
         let diff_response = send_bounded(&self.config, &self.transport, &diff_request)?;
@@ -910,12 +1047,16 @@ where
             });
         }
         let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        let statuses_request =
+            build_get_commit_statuses_request(&self.config, &head_sha, &token, bounds)?;
+        let statuses_response = send_bounded(&self.config, &self.transport, &statuses_request)?;
+        let ci_failures = parse_status_failures_response(&statuses_response, bounds)?;
         Ok(CodeReviewInput {
             repository,
             change_request,
             diff,
             deterministic_findings: Vec::new(),
-            ci_failures: Vec::new(),
+            ci_failures,
             policy,
             bounds,
             forge_capabilities: self.config.capabilities,
@@ -1545,14 +1686,18 @@ mod tests {
     fn review_retrieval_fetches_metadata_and_diff_into_input() -> core::result::Result<(), String> {
         let metadata = HttpResponse {
             status: 200,
-            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\",\"sha\":\"abc123\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
         };
         let diff = HttpResponse {
             status: 200,
             body: "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+line\n"
                 .to_owned(),
         };
-        let transport = QueueTransport::new(vec![metadata, diff]);
+        let statuses = HttpResponse {
+            status: 200,
+            body: r#"[{"context":"ci/test","state":"failure","description":"cargo test failed","target_url":"https://forge.example/actions/1"},{"context":"fmt","state":"success"}]"#.to_owned(),
+        };
+        let transport = QueueTransport::new(vec![metadata, diff, statuses]);
         let client = ForgejoForgeClient::new(config(), transport);
         let input = client
             .fetch_code_review_input(
@@ -1578,6 +1723,13 @@ mod tests {
         assert_eq!(input.diff.total_added_lines, 2);
         assert_eq!(input.diff.total_deleted_lines, 1);
         assert_eq!(input.diff.files.len(), 1);
+        assert_eq!(input.ci_failures.len(), 1);
+        let failure = input
+            .ci_failures
+            .first()
+            .ok_or_else(|| "expected status failure".to_owned())?;
+        assert_eq!(failure.check_name, "ci/test");
+        assert!(failure.log_excerpt.contains("cargo test failed"));
         let file = input
             .diff
             .files
@@ -1586,13 +1738,16 @@ mod tests {
         assert_eq!(file.path, "src/lib.rs");
         assert_eq!(input.observed_at_unix_ms, 42);
         let requests = client.transport.requests.borrow();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         let metadata_request = requests
             .first()
             .ok_or_else(|| "expected metadata request".to_owned())?;
         let diff_request = requests
             .get(1)
             .ok_or_else(|| "expected diff request".to_owned())?;
+        let statuses_request = requests
+            .get(2)
+            .ok_or_else(|| "expected statuses request".to_owned())?;
         assert_eq!(metadata_request.method, "GET");
         assert_eq!(
             metadata_request.url,
@@ -1602,6 +1757,10 @@ mod tests {
             diff_request.url,
             "https://forge.example/api/v1/repos/acme/project/pulls/7.diff"
         );
+        assert_eq!(
+            statuses_request.url,
+            "https://forge.example/api/v1/repos/acme/project/statuses/abc123?limit=32"
+        );
         Ok(())
     }
 
@@ -1609,7 +1768,7 @@ mod tests {
     fn review_retrieval_rejects_oversized_diff_before_input() -> core::result::Result<(), String> {
         let metadata = HttpResponse {
             status: 200,
-            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\",\"sha\":\"abc123\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
         };
         let mut bounds = RunBounds::conservative_default();
         bounds.max_generated_diff_bytes = 4;
@@ -1645,6 +1804,116 @@ mod tests {
                 max: 4,
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_status_failures_are_bounded_and_filtered() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: r#"[{"context":"ci/test","state":"failure","description":"tests failed"},{"context":"fmt","state":"success"},{"context":"build","state":"error","target_url":"https://forge.example/actions/2"}]"#.to_owned(),
+        };
+
+        let failures = parse_status_failures_response(&response, RunBounds::conservative_default())
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(failures.len(), 2);
+        let first = failures
+            .first()
+            .ok_or_else(|| "expected first failure".to_owned())?;
+        assert_eq!(first.check_name, "ci/test");
+        assert!(first.log_excerpt.contains("tests failed"));
+        let second = failures
+            .get(1)
+            .ok_or_else(|| "expected second failure".to_owned())?;
+        assert_eq!(second.check_name, "build");
+        assert!(second.log_excerpt.contains("target_url"));
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_status_failures_reject_too_many_statuses() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: r#"[{"context":"one","state":"success"},{"context":"two","state":"success"}]"#
+                .to_owned(),
+        };
+        let mut bounds = RunBounds::conservative_default();
+        bounds.max_review_comments = 1;
+
+        let error = parse_status_failures_response(&response, bounds)
+            .err()
+            .ok_or_else(|| "expected status bound error".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "forgejo.statuses",
+                actual: 2,
+                max: 1,
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_status_failures_reject_oversized_excerpt() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: r#"[{"context":"ci/test","state":"failure","description":"too long"}]"#
+                .to_owned(),
+        };
+        let mut bounds = RunBounds::conservative_default();
+        bounds.max_ci_log_context_bytes = 8;
+
+        let error = parse_status_failures_response(&response, bounds)
+            .err()
+            .ok_or_else(|| "expected excerpt bound error".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "forgejo.status.excerpt",
+                ..
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_retrieval_rejects_missing_head_sha_before_statuses()
+    -> core::result::Result<(), String> {
+        let metadata = HttpResponse {
+            status: 200,
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+        };
+        let transport = QueueTransport::new(vec![metadata]);
+        let client = ForgejoForgeClient::new(config(), transport);
+        let error = client
+            .fetch_code_review_input(
+                ForgeKind::Forgejo,
+                "7",
+                RunBounds::conservative_default(),
+                ReviewPolicy {
+                    publish_inline_comments: false,
+                    allow_summary_fallback: true,
+                    request_hermes_for_complex_diff: true,
+                    min_comment_confidence: 70,
+                    max_repair_attempts: 1,
+                },
+                42,
+            )
+            .err()
+            .ok_or_else(|| "expected missing head sha rejection".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.response.head.sha",
+                ..
+            }
+        ));
+        assert_eq!(client.transport.requests.borrow().len(), 1);
         Ok(())
     }
 
