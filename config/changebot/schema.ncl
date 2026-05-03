@@ -55,6 +55,24 @@ let ScheduledProviderKind =
     (std.contract.from_predicate (fun value => value == "GitHub")),
   ]
 in
+let ReasoningCliProfile =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == "hermes")),
+    (std.contract.from_predicate (fun value => value == "clankers")),
+  ]
+in
+let OptionalNonEmptyString =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == null)),
+    NonEmptyString,
+  ]
+in
+let OptionalPositive =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == null)),
+    Positive,
+  ]
+in
 let ForgejoPublicationConfig =
   std.contract.any_of [
     (std.contract.from_predicate (fun value => value == null)),
@@ -113,6 +131,17 @@ in
         provider | ProviderKind,
         forgejo | ForgejoPublicationConfig,
         github | ForgejoPublicationConfig,
+      },
+    reasoning
+      | {
+        cli | ReasoningCliProfile,
+        binary | NonEmptyString,
+        model | OptionalNonEmptyString,
+        provider | OptionalNonEmptyString,
+        toolsets | OptionalNonEmptyString,
+        timeout_secs | OptionalPositive,
+        max_stdout_bytes | OptionalPositive,
+        max_stderr_bytes | OptionalPositive,
       },
     review
       | {

@@ -56,11 +56,15 @@ changebot hermes \
   --dry-run
 ```
 
-`changebot hermes --execute` invokes the selected bounded reasoning CLI command
+`changebot hermes --execute` invokes the configured bounded reasoning CLI command
 template and accepts only typed JSON validated by Rust against the request
-purpose. Model/provider/toolset overrides are CLI flags, not Nickel secrets. Use
-`--cli clankers --binary ./clankers` to dogfood Clankers; the deterministic core
-still only sees validated `AskHermes` request/response data.
+purpose. Exported config may set `reasoning.cli`, `reasoning.binary`, optional
+`reasoning.model`, `reasoning.provider`, `reasoning.toolsets`, and per-client
+stdout/stderr/timeout caps; command-line flags override those defaults only for
+the current run. Use `reasoning.cli = "clankers"` and
+`reasoning.binary = "./clankers"` to dogfood Clankers from cron config without
+extra flags. The deterministic core still only sees validated `AskHermes`
+request/response data.
 
 Review-side shell runs use the same exported bounds without adding Nickel-only
 invariants:
@@ -95,7 +99,7 @@ metadata.
 
 ## Boundary rule
 
-Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.
+Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, reasoning CLI defaults, review tone, and verification gates. The exported JSON is still validated by Rust before use.
 
 Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. To publish to GitHub, choose `provider = "GitHub"` and provide the same explicit fields under `publication.github` (for example `api_base_url = "https://api.github.com"`). Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
 

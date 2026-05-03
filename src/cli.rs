@@ -219,6 +219,8 @@ struct OperatorConfig {
     update_policy: UpdatePolicy,
     forge_capabilities: ForgeCapabilities,
     publication: ProviderPublicationPolicy,
+    #[serde(default = "default_reasoning_policy")]
+    reasoning: ReasoningOperatorPolicy,
     review: ReviewOperatorPolicy,
     grouping: GroupingPolicy,
     #[serde(default)]
@@ -249,6 +251,37 @@ struct ForgejoPublicationConfig {
     head_branch: String,
     token_env: String,
     max_response_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningOperatorPolicy {
+    cli: String,
+    binary: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    toolsets: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    max_stdout_bytes: Option<u32>,
+    #[serde(default)]
+    max_stderr_bytes: Option<u32>,
+}
+
+fn default_reasoning_policy() -> ReasoningOperatorPolicy {
+    ReasoningOperatorPolicy {
+        cli: "hermes".to_owned(),
+        binary: "hermes".to_owned(),
+        model: None,
+        provider: None,
+        toolsets: None,
+        timeout_secs: None,
+        max_stdout_bytes: None,
+        max_stderr_bytes: None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,7 +689,8 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     ));
 
     let hermes_report = if let Some(mode) = hermes_mode {
-        let hermes_config = hermes_cli_config_from_options(&options, config.bounds)?;
+        let hermes_config =
+            hermes_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
         let client = HermesCliClient::new(hermes_config);
         let report = run_hermes_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("review-hermes-report.json");
@@ -1099,7 +1133,8 @@ fn run_review_orchestration_from_input(
     ));
 
     let hermes_report = if let Some(mode) = hermes_mode {
-        let client = HermesCliClient::new(HermesCliConfig::default_for_bounds(config.bounds));
+        let hermes_config = reasoning_cli_config_from_policy(config.bounds, &config.reasoning)?;
+        let client = HermesCliClient::new(hermes_config);
         let report = run_hermes_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("review-hermes-report.json");
         write_json_file(&path, &report)?;
@@ -1309,7 +1344,11 @@ fn run_review(args: &[String]) -> Result<String> {
     let hermes_requests = extract_hermes_requests("review", &plan.effects)?;
     let hermes_report = match mode {
         ReviewMode::HermesDryRun => {
-            let config = hermes_cli_config_from_options(&options, bounds)?;
+            let config = hermes_cli_config_from_options(
+                &options,
+                bounds,
+                operator_config.as_ref().map(|config| &config.reasoning),
+            )?;
             let client = HermesCliClient::new(config);
             Some(run_hermes_stage(
                 &client,
@@ -1318,7 +1357,11 @@ fn run_review(args: &[String]) -> Result<String> {
             )?)
         }
         ReviewMode::HermesExecute => {
-            let config = hermes_cli_config_from_options(&options, bounds)?;
+            let config = hermes_cli_config_from_options(
+                &options,
+                bounds,
+                operator_config.as_ref().map(|config| &config.reasoning),
+            )?;
             let client = HermesCliClient::new(config);
             Some(run_hermes_stage(
                 &client,
@@ -1537,14 +1580,21 @@ fn run_hermes(args: &[String]) -> Result<String> {
     validate_hermes_mode(is_dry_run, should_execute)?;
     let request_path = require_path(&options, "--request")?;
     let request: HermesRequest = read_json_file(&request_path)?;
-    let bounds = if let Some(config_path) = options.path_value("--config")? {
+    let operator_config = if let Some(config_path) = options.path_value("--config")? {
         let config: OperatorConfig = read_json_file(&config_path)?;
         validate_operator_config(&config)?;
-        config.bounds
+        Some(config)
     } else {
-        RunBounds::conservative_default()
+        None
     };
-    let config = hermes_cli_config_from_options(&options, bounds)?;
+    let bounds = operator_config
+        .as_ref()
+        .map_or_else(RunBounds::conservative_default, |config| config.bounds);
+    let config = hermes_cli_config_from_options(
+        &options,
+        bounds,
+        operator_config.as_ref().map(|config| &config.reasoning),
+    )?;
     let client = HermesCliClient::new(config);
     client.validate_request(&request)?;
     let report = run_hermes_request(
@@ -1604,17 +1654,28 @@ fn validate_hermes_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
 fn hermes_cli_config_from_options(
     options: &ParsedOptions<'_>,
     bounds: RunBounds,
+    reasoning_policy: Option<&ReasoningOperatorPolicy>,
 ) -> Result<HermesCliConfig> {
-    let mut config = HermesCliConfig::default_for_bounds(bounds);
+    let mut config = if let Some(policy) = reasoning_policy {
+        reasoning_cli_config_from_policy(bounds, policy)?
+    } else {
+        HermesCliConfig::default_for_bounds(bounds)
+    };
     if let Some(binary) = options.string_value("--binary") {
         config.binary = binary.to_owned();
     }
     if let Some(cli) = options.string_value("--cli") {
         config.command_template = ReasoningCliProfile::parse(cli)?.command_template();
     }
-    config.model = options.string_value("--model").map(str::to_owned);
-    config.provider = options.string_value("--provider").map(str::to_owned);
-    config.toolsets = options.string_value("--toolsets").map(str::to_owned);
+    if let Some(model) = options.string_value("--model") {
+        config.model = Some(model.to_owned());
+    }
+    if let Some(provider) = options.string_value("--provider") {
+        config.provider = Some(provider.to_owned());
+    }
+    if let Some(toolsets) = options.string_value("--toolsets") {
+        config.toolsets = Some(toolsets.to_owned());
+    }
     if let Some(timeout_secs) = options.u32_value("--timeout-secs")? {
         config.timeout_secs = u64::from(timeout_secs);
     }
@@ -1684,7 +1745,8 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     };
 
     let hermes_report_path = if let Some(mode) = hermes_mode {
-        let config = hermes_cli_config_from_options(&options, config.bounds)?;
+        let config =
+            hermes_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
         let client = HermesCliClient::new(config);
         let report = run_hermes_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("hermes-report.json");
@@ -2265,6 +2327,7 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
         );
     }
     validate_provider_publication_policy(&config.publication)?;
+    validate_reasoning_operator_policy(config.bounds, &config.reasoning)?;
     if config.review.tone.is_empty() {
         return invalid_policy("review.tone", "review tone must not be empty");
     }
@@ -2293,6 +2356,45 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
         );
     }
     validate_review_schedule_policy(config)?;
+    Ok(())
+}
+
+fn validate_reasoning_operator_policy(
+    bounds: RunBounds,
+    policy: &ReasoningOperatorPolicy,
+) -> Result<()> {
+    let _ = reasoning_cli_config_from_policy(bounds, policy)?;
+    Ok(())
+}
+
+fn reasoning_cli_config_from_policy(
+    bounds: RunBounds,
+    policy: &ReasoningOperatorPolicy,
+) -> Result<HermesCliConfig> {
+    let mut config = HermesCliConfig::default_for_bounds(bounds);
+    apply_reasoning_operator_policy(&mut config, policy)?;
+    config.validate()?;
+    Ok(config)
+}
+
+fn apply_reasoning_operator_policy(
+    config: &mut HermesCliConfig,
+    policy: &ReasoningOperatorPolicy,
+) -> Result<()> {
+    config.binary = policy.binary.clone();
+    config.command_template = ReasoningCliProfile::parse(&policy.cli)?.command_template();
+    config.model = policy.model.clone();
+    config.provider = policy.provider.clone();
+    config.toolsets = policy.toolsets.clone();
+    if let Some(timeout_secs) = policy.timeout_secs {
+        config.timeout_secs = timeout_secs;
+    }
+    if let Some(max_stdout_bytes) = policy.max_stdout_bytes {
+        config.max_stdout_bytes = max_stdout_bytes;
+    }
+    if let Some(max_stderr_bytes) = policy.max_stderr_bytes {
+        config.max_stderr_bytes = max_stderr_bytes;
+    }
     Ok(())
 }
 
@@ -2605,6 +2707,7 @@ mod tests {
                 forgejo: None,
                 github: None,
             },
+            reasoning: default_reasoning_policy(),
             review: ReviewOperatorPolicy {
                 tone: "concise, evidence-backed, forge-neutral".to_owned(),
                 min_confidence_to_comment: 80,
@@ -3343,6 +3446,126 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_cli_config_keeps_config_defaults_without_override_flags() -> Result<()> {
+        let mut policy = default_reasoning_policy();
+        policy.cli = "clankers".to_owned();
+        policy.binary = "./clankers".to_owned();
+        policy.model = Some("model-a".to_owned());
+        policy.provider = Some("provider-a".to_owned());
+        policy.toolsets = Some("search".to_owned());
+        policy.timeout_secs = Some(45);
+        policy.max_stdout_bytes = Some(4096);
+        policy.max_stderr_bytes = Some(2048);
+        let args = string_args(&[]);
+        let options = parse_options(&args)?;
+
+        let config = hermes_cli_config_from_options(
+            &options,
+            RunBounds::conservative_default(),
+            Some(&policy),
+        )?;
+
+        assert_eq!(config.binary, "./clankers");
+        assert_eq!(config.command_template.name, "clankers");
+        assert_eq!(config.model.as_deref(), Some("model-a"));
+        assert_eq!(config.provider.as_deref(), Some("provider-a"));
+        assert_eq!(config.toolsets.as_deref(), Some("search"));
+        assert_eq!(config.timeout_secs, 45);
+        assert_eq!(config.max_stdout_bytes, 4096);
+        assert_eq!(config.max_stderr_bytes, 2048);
+        Ok(())
+    }
+
+    #[test]
+    fn reasoning_cli_config_override_flags_do_not_mutate_policy_defaults() -> Result<()> {
+        let mut policy = default_reasoning_policy();
+        policy.cli = "clankers".to_owned();
+        policy.binary = "./clankers".to_owned();
+        policy.model = Some("model-a".to_owned());
+        let args = string_args(&[
+            "--cli", "hermes", "--binary", "hermes", "--model", "model-b",
+        ]);
+        let options = parse_options(&args)?;
+
+        let config = hermes_cli_config_from_options(
+            &options,
+            RunBounds::conservative_default(),
+            Some(&policy),
+        )?;
+
+        assert_eq!(config.binary, "hermes");
+        assert_eq!(config.command_template.name, "hermes");
+        assert_eq!(config.model.as_deref(), Some("model-b"));
+        assert_eq!(policy.cli, "clankers");
+        assert_eq!(policy.binary, "./clankers");
+        assert_eq!(policy.model.as_deref(), Some("model-a"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_dry_run_uses_clankers_profile_from_config_without_flags() -> Result<()> {
+        let request_path = write_temp_json(
+            "changebot-cli-clankers-config-request.json",
+            &sample_hermes_request(),
+        )?;
+        let mut operator_config = sample_operator_config();
+        operator_config.reasoning.cli = "clankers".to_owned();
+        operator_config.reasoning.binary = "./clankers".to_owned();
+        let config_path = write_temp_json("changebot-cli-clankers-config.json", &operator_config)?;
+        let args = string_args(&[
+            "hermes",
+            "--request",
+            &request_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&request_path);
+        let _ = fs::remove_file(&config_path);
+
+        assert!(output.contains("\"command\": \"clankers\""));
+        assert!(output.contains("clankers was not invoked"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_cli_flags_override_configured_reasoning_profile() -> Result<()> {
+        let request_path = write_temp_json(
+            "changebot-cli-reasoning-override-request.json",
+            &sample_hermes_request(),
+        )?;
+        let mut operator_config = sample_operator_config();
+        operator_config.reasoning.cli = "clankers".to_owned();
+        operator_config.reasoning.binary = "./clankers".to_owned();
+        let config_path = write_temp_json(
+            "changebot-cli-reasoning-override-config.json",
+            &operator_config,
+        )?;
+        let args = string_args(&[
+            "hermes",
+            "--request",
+            &request_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+            "--cli",
+            "hermes",
+            "--binary",
+            "hermes",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&request_path);
+        let _ = fs::remove_file(&config_path);
+
+        assert!(output.contains("\"command\": \"hermes\""));
+        assert!(output.contains("hermes was not invoked"));
+        Ok(())
+    }
+
+    #[test]
     fn hermes_requires_exactly_one_mode() -> Result<()> {
         let path = write_temp_json(
             "changebot-cli-hermes-mode-request.json",
@@ -3723,6 +3946,17 @@ mod tests {
         let _ = fs::remove_file(&temp_path);
         assert!(output.contains("min_confidence_to_comment"));
         assert!(output.contains("max_updates_per_change_request"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_unknown_reasoning_cli_profile() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.reasoning.cli = "ambient-shell".to_owned();
+
+        let result = validate_operator_config(&config);
+
+        assert!(result.is_err());
         Ok(())
     }
 

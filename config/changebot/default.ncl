@@ -41,6 +41,16 @@ let { OperatorConfig } = import "schema.ncl" in
     forgejo = null,
     github = null,
   },
+  reasoning = {
+    cli = "hermes",
+    binary = "hermes",
+    model = null,
+    provider = null,
+    toolsets = null,
+    timeout_secs = null,
+    max_stdout_bytes = null,
+    max_stderr_bytes = null,
+  },
   review = {
     tone = "concise, evidence-backed, forge-neutral, actionable",
     min_confidence_to_comment = 80,

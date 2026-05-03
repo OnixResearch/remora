@@ -58,9 +58,9 @@ intentionally does not invent output locations or infer remotes/tokens from
 ambient environment state. `--hermes-dry-run` validates extracted `AskHermes`
 requests without model calls. `--hermes-execute` runs the same bounded reasoning
 CLI client as `changebot hermes` and persists only validated typed responses.
-Select the command shape explicitly with `--cli hermes` or `--cli clankers`; the
-binary path remains separately configurable via `--binary`, for example
-`--cli clankers --binary ./clankers`.
+The exported operator config supplies the default reasoning command shape through
+`reasoning.cli` and `reasoning.binary`; use `--cli`/`--binary` only for explicit
+per-run overrides, for example `--cli clankers --binary ./clankers`.
 
 Use `changebot hermes` for a saved `AskHermes` request when the operator wants
 Changebot to execute the model reasoning effect through a bounded external CLI
@@ -69,9 +69,10 @@ serialized `HermesRequest`, context bound, response schema, and CLI bounds witho
 launching a process. Run `--execute` only when external reasoning execution is
 explicitly allowed; the shell expands the selected command template and fails
 closed unless stdout is valid typed JSON matching the request purpose and
-Changebot's Rust response validators. Optional `--binary`, `--cli`, `--model`,
-`--provider`, and `--toolsets` flags are bounded and validated before spawn.
-Reasoning CLI arguments are explicit per invocation; Changebot does not persist model
+Changebot's Rust response validators. Exported config may provide optional
+`reasoning.model`, `reasoning.provider`, `reasoning.toolsets`, timeout, stdout,
+and stderr caps; per-run flags override those defaults and are bounded and
+validated before spawn. Reasoning CLI arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
 
 Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the

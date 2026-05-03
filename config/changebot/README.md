@@ -18,18 +18,20 @@ For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 `hermes-requests.json`, and `orchestration-report.json`. Add
 `--hermes-dry-run` to also persist `hermes-report.json` after validating
 extracted requests without launching a reasoning CLI, or `--hermes-execute` to
-run the selected bounded reasoning CLI client. Add `--cli clankers --binary
-./clankers` when the run should use Clankers instead of the default Hermes
-profile. Add `--scan-root`, `--execute`,
+run the selected bounded reasoning CLI client. Set `reasoning.cli = "clankers"`
+and `reasoning.binary = "./clankers"` in exported config when cron should use
+Clankers by default; per-run `--cli`/`--binary` flags remain explicit overrides.
+Add `--scan-root`, `--execute`,
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.
 
 Use `changebot hermes --request <hermes-request.json> --config
 <exported-config.json> --dry-run` to validate saved `AskHermes` requests against
 exported bounds before invoking any reasoning CLI. Use `--execute` only for
-explicit model runs; the shell expands the selected command template (`--cli
-hermes` or `--cli clankers`) and rejects malformed or mismatched JSON responses
-before downstream automation can use them.
+explicit model runs; the shell expands the configured command template
+(`reasoning.cli = "hermes"` or `"clankers"`) and rejects malformed or mismatched
+JSON responses before accepting output. Per-run `--cli`, `--binary`, `--model`,
+`--provider`, `--toolsets`, and cap flags override exported reasoning defaults.
 
 Use `changebot review-fetch --config <exported-config.json> --change-request <id>
 --output <review-input.json>` to fetch bounded Forgejo/Gitea or GitHub review metadata and

@@ -26,14 +26,17 @@ The system MUST support a Hermes skill or project policy artifact that describes
 - AND the generated description is validated before publication
 
 ### Requirement: Hermes Calls as Validated Effects [r[hermes-orchestration.validated-effects]]
-Hermes interactions MUST be represented as shell-executed effects with bounded context, explicit purpose, and validated response schemas for dependency updates, code review, CI failure triage, and patch suggestions. The shell MUST provide an explicit reasoning CLI execution path that invokes configured one-shot command templates only outside `changebot-core`, bounds command attempts/time/output, supports Hermes-compatible and Clankers-compatible profiles, parses typed JSON responses, and validates the response variant against the request purpose before exposing it to downstream automation
+Hermes interactions MUST be represented as shell-executed effects with bounded inputs, typed request/response schemas, and fail-closed validation before results influence planning; the shell MUST be configurable through explicit operator reasoning CLI defaults that select bounded command templates, while command-line overrides MUST take precedence for one-off runs. The shell MUST support both Hermes-compatible and Clankers-compatible one-shot profiles without embedding unbounded shell snippets or bypassing typed JSON validation.
 
-#### Scenario: Clankers one-shot reasoning command [r[hermes-orchestration.validated-effects.scenario.clankers-one-shot]]
-- GIVEN an operator selects the Clankers reasoning CLI profile and binary `./clankers`
-- WHEN Changebot executes an `AskHermes` effect
-- THEN the shell MUST invoke Clankers with a one-shot print-mode prompt and no ambient tool execution
-- AND stdout MUST still be parsed as typed JSON matching the request purpose before it can affect planning or publication
-- AND unsupported CLI profile values MUST fail closed before spawning a process
+#### Scenario: Configured Clankers reasoning for scheduled runs [r[hermes-orchestration.validated-effects.configured-clankers]]
+- GIVEN an exported operator config with reasoning CLI profile `clankers` and binary `./clankers`
+- WHEN a scheduled review run executes saved model reasoning effects without explicit CLI override flags
+- THEN Changebot MUST use the configured Clankers-compatible command template and still validate request bounds and typed JSON responses before accepting the result
+
+#### Scenario: Command-line override precedence [r[hermes-orchestration.validated-effects.cli-override]]
+- GIVEN operator config defaults select one supported reasoning CLI profile
+- WHEN an operator passes explicit reasoning CLI flags for a run
+- THEN the explicit flags MUST override the config defaults for that run without mutating the saved operator config
 
 ### Requirement: Nickel Operator Policy [r[hermes-orchestration.nickel-policy]]
 

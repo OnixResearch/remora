@@ -41,7 +41,9 @@ The command writes fixed JSON artifact names in the explicit state directory:
 to validate extracted `AskHermes` requests during orchestration without invoking
 a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
 and persist validated typed responses before apply/publish artifacts. The
-reasoning shell is selected with explicit command templates: the default profile
+reasoning shell is selected with explicit command templates: exported operator
+config supplies the default `reasoning.cli` / `reasoning.binary`, while command-line
+`--cli` and `--binary` flags override it for one run. The default profile
 runs `hermes`, while `--cli clankers --binary ./clankers` uses the Clankers
 one-shot print interface without changing core planning semantics.
 
