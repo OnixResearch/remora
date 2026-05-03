@@ -28,6 +28,13 @@ exported bounds before invoking Hermes. Use `--execute` only for explicit model
 runs; the shell calls `hermes --oneshot` and rejects malformed or mismatched JSON
 responses before downstream automation can use them.
 
+Use `changebot review --input <review-input.json> --config <exported-config.json>
+--dry-run` to plan review-side shell runs from bounded neutral change-request
+observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
+`--hermes-execute` runs the bounded Hermes client, and `--publish-dry-run`
+validates neutral review comment/summary effects without provider calls or token
+resolution.
+
 When enabling Forgejo/Gitea publication, set only the environment variable name
 in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
 value in the runtime environment and out of Nickel, exported JSON, execution

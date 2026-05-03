@@ -2,17 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use changebot_core::{
-    BranchName, ChangeRequestDraft, CheckCommand, Effect, ForgeCapabilities, ForgeKind,
-    HermesRequest, PlanningInput, PublicationMode, RepositoryRef, Result, ReviewCommentDraft,
-    ReviewPatchDraft, ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy,
-    plan_update_run,
+    BranchName, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan, Effect,
+    ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode, RepositoryRef,
+    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft, RunBounds, UpdateCandidate,
+    UpdatePolicy, plan_code_review_run, plan_update_run,
 };
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
-    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgejoAdapterConfig,
-    ForgejoForgeClient, ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest,
-    HermesCliClient, HermesCliConfig, HermesClient, PatchSeriesResult, PreparedPublicationReport,
-    ReviewCommentResult, ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
+    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgeClient,
+    ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
+    GitWorktreeIsolationRequest, HermesCliClient, HermesCliConfig, HermesClient,
+    InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport, ReviewCommentResult,
+    ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
     build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
@@ -132,6 +133,40 @@ enum HermesStageMode {
     Execute,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewMode {
+    DryRun,
+    HermesDryRun,
+    HermesExecute,
+    PublishDryRun,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewPublicationDryRunReport {
+    mode: String,
+    posted_comment_count: u32,
+    submitted_review_count: u32,
+    patch_artifact_count: u32,
+    skipped_effect_count: u32,
+    comment_urls: Vec<String>,
+    review_urls: Vec<String>,
+    patch_artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewRunReport {
+    command: String,
+    mode: String,
+    repository: RepositoryRef,
+    change_request_id: String,
+    finding_count: u32,
+    effect_count: u32,
+    plan: CodeReviewPlan,
+    hermes_requests: HermesRequestsArtifact,
+    hermes_report: Option<HermesStageReport>,
+    publication_report: Option<ReviewPublicationDryRunReport>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OperatorConfig {
     bounds: RunBounds,
@@ -192,6 +227,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
+        "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
         "report" => run_report(rest_args(args)?),
@@ -419,6 +455,145 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
     Ok(())
 }
 
+fn run_review(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let input: CodeReviewInput = read_json_file(&input_path)?;
+    let bounds = input.bounds;
+    let forge_capabilities = input.forge_capabilities;
+    if let Some(config) = read_optional_operator_config(&options)?
+        && config.bounds != bounds
+    {
+        return invalid_policy(
+            "review.config.bounds",
+            "review input bounds must match operator config bounds when config is supplied",
+        );
+    }
+    let mode = parse_review_mode(&options)?;
+    let plan = plan_code_review_run(input)?;
+    let hermes_requests = extract_hermes_requests("review", &plan.effects)?;
+    let hermes_report = match mode {
+        ReviewMode::HermesDryRun => {
+            let config = hermes_cli_config_from_options(&options, bounds)?;
+            let client = HermesCliClient::new(config);
+            Some(run_hermes_stage(
+                &client,
+                &hermes_requests,
+                HermesStageMode::DryRun,
+            )?)
+        }
+        ReviewMode::HermesExecute => {
+            let config = hermes_cli_config_from_options(&options, bounds)?;
+            let client = HermesCliClient::new(config);
+            Some(run_hermes_stage(
+                &client,
+                &hermes_requests,
+                HermesStageMode::Execute,
+            )?)
+        }
+        ReviewMode::DryRun | ReviewMode::PublishDryRun => None,
+    };
+    let publication_report = match mode {
+        ReviewMode::PublishDryRun => Some(publish_review_effects_dry_run(
+            &plan.repository,
+            forge_capabilities,
+            &plan.effects,
+        )?),
+        ReviewMode::DryRun | ReviewMode::HermesDryRun | ReviewMode::HermesExecute => None,
+    };
+    let report = ReviewRunReport {
+        command: "review".to_owned(),
+        mode: review_mode_name(mode).to_owned(),
+        repository: plan.repository.clone(),
+        change_request_id: plan.change_request.id.clone(),
+        finding_count: bounded_u32(plan.findings.len())?,
+        effect_count: bounded_u32(plan.effects.len())?,
+        plan,
+        hermes_requests,
+        hermes_report,
+        publication_report,
+    };
+    to_json(&report)
+}
+
+fn parse_review_mode(options: &ParsedOptions<'_>) -> Result<ReviewMode> {
+    let modes = [
+        ("--dry-run", ReviewMode::DryRun),
+        ("--hermes-dry-run", ReviewMode::HermesDryRun),
+        ("--hermes-execute", ReviewMode::HermesExecute),
+        ("--publish-dry-run", ReviewMode::PublishDryRun),
+    ];
+    let mut selected = None;
+    for (flag, mode) in modes {
+        if options.has_flag(flag) {
+            if selected.is_some() {
+                return invalid_policy(
+                    "review.mode",
+                    "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, or --publish-dry-run",
+                );
+            }
+            selected = Some(mode);
+        }
+    }
+    match selected {
+        Some(mode) => Ok(mode),
+        None => invalid_policy(
+            "review.mode",
+            "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, or --publish-dry-run",
+        ),
+    }
+}
+
+fn review_mode_name(mode: ReviewMode) -> &'static str {
+    match mode {
+        ReviewMode::DryRun => "dry-run",
+        ReviewMode::HermesDryRun => "hermes-dry-run",
+        ReviewMode::HermesExecute => "hermes-execute",
+        ReviewMode::PublishDryRun => "publish-dry-run",
+    }
+}
+
+fn publish_review_effects_dry_run(
+    repository: &RepositoryRef,
+    capabilities: ForgeCapabilities,
+    effects: &[Effect],
+) -> Result<ReviewPublicationDryRunReport> {
+    let client = InMemoryForgeClient::new(capabilities);
+    let mut skipped_effect_count = 0u32;
+    let mut comment_urls = Vec::new();
+    let mut review_urls = Vec::new();
+    let mut patch_artifacts = Vec::new();
+    for effect in effects {
+        match effect {
+            Effect::PostReviewComment { comment } => {
+                let result = client.post_review_comment(repository, comment)?;
+                comment_urls.push(result.url);
+            }
+            Effect::SubmitReview { summary } => {
+                let result = client.submit_review(repository, summary)?;
+                review_urls.push(result.url);
+            }
+            Effect::ProduceReviewPatch { patch } => {
+                let result = client.publish_review_patch(repository, patch)?;
+                patch_artifacts.push(result.artifact_path);
+            }
+            _ => {
+                skipped_effect_count = skipped_effect_count.saturating_add(1);
+            }
+        }
+    }
+    Ok(ReviewPublicationDryRunReport {
+        mode: "dry-run".to_owned(),
+        posted_comment_count: bounded_u32(comment_urls.len())?,
+        submitted_review_count: bounded_u32(review_urls.len())?,
+        patch_artifact_count: bounded_u32(patch_artifacts.len())?,
+        skipped_effect_count,
+        comment_urls,
+        review_urls,
+        patch_artifacts,
+    })
+}
+
 fn run_hermes(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let is_dry_run = options.has_flag("--dry-run");
@@ -553,7 +728,7 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     };
 
     let plan = plan_from_input_file(&plan_input_path, Some(&config))?;
-    let hermes_requests = extract_hermes_requests(&plan.effects)?;
+    let hermes_requests = extract_hermes_requests("orchestrate", &plan.effects)?;
     let plan_path = state_dir.join("plan.json");
     write_json_file(&plan_path, &plan)?;
     stages.push(orchestration_stage("plan", &plan_path));
@@ -650,7 +825,7 @@ fn parse_hermes_stage_mode(options: &ParsedOptions<'_>) -> Result<Option<HermesS
     Ok(None)
 }
 
-fn extract_hermes_requests(effects: &[Effect]) -> Result<HermesRequestsArtifact> {
+fn extract_hermes_requests(command: &str, effects: &[Effect]) -> Result<HermesRequestsArtifact> {
     let mut requests = Vec::new();
     for (index, effect) in effects.iter().enumerate() {
         if let Effect::AskHermes { request } = effect {
@@ -661,7 +836,7 @@ fn extract_hermes_requests(effects: &[Effect]) -> Result<HermesRequestsArtifact>
         }
     }
     Ok(HermesRequestsArtifact {
-        command: "orchestrate".to_owned(),
+        command: command.to_owned(),
         request_count: bounded_u32(requests.len())?,
         requests,
     })
@@ -1248,14 +1423,18 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use changebot_core::{DependencyName, Ecosystem, RiskLevel, UpdateKind, VersionText};
+    use changebot_core::{
+        ChangeRequestRef, DependencyName, DiffFileObservation, DiffObservation, Ecosystem,
+        LineRange, ReviewFinding, ReviewFindingSource, ReviewPolicy, ReviewSeverity, RiskLevel,
+        UpdateKind, VersionText,
+    };
     use changebot_std::{
         CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
         CommandExecutionStatus, ExecutableCommand, PhasedCommandExecutionResult,
@@ -1336,6 +1515,51 @@ mod tests {
             response_schema: "RiskAssessment".to_owned(),
             max_context_bytes: 1024,
             max_attempts: 1,
+        }
+    }
+
+    fn sample_review_input() -> CodeReviewInput {
+        CodeReviewInput {
+            repository: default_repository(),
+            change_request: ChangeRequestRef {
+                id: "cr-7".to_owned(),
+                title: "tighten review path".to_owned(),
+                source_branch: "feature/review".to_owned(),
+                target_branch: "main".to_owned(),
+            },
+            diff: DiffObservation {
+                files: vec![DiffFileObservation {
+                    path: "src/lib.rs".to_owned(),
+                    hunks: 2,
+                    added_lines: 8,
+                    deleted_lines: 1,
+                    bytes: 512,
+                }],
+                total_hunks: 2,
+                total_added_lines: 8,
+                total_deleted_lines: 1,
+                total_bytes: 512,
+            },
+            deterministic_findings: vec![ReviewFinding {
+                source: ReviewFindingSource::Deterministic,
+                severity: ReviewSeverity::Warning,
+                category: "bounds".to_owned(),
+                message: "Preserve explicit output bounds.".to_owned(),
+                file_path: Some("src/lib.rs".to_owned()),
+                line_range: Some(LineRange { start: 3, end: 3 }),
+                confidence: 95,
+                suggested_remediation: Some("Keep the cap close to the write.".to_owned()),
+            }],
+            policy: ReviewPolicy {
+                publish_inline_comments: true,
+                allow_summary_fallback: true,
+                request_hermes_for_complex_diff: true,
+                min_comment_confidence: 80,
+                max_repair_attempts: 1,
+            },
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
         }
     }
 
@@ -1470,7 +1694,73 @@ mod tests {
         assert!(output.contains("scan --root"));
         assert!(output.contains("apply --plan"));
         assert!(output.contains("orchestrate --plan-input"));
+        assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_dry_run_plans_hermes_and_review_effects() -> Result<()> {
+        let path = write_temp_json("changebot-cli-review-input.json", &sample_review_input())?;
+        let args = string_args(&[
+            "review",
+            "--input",
+            &path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&path);
+
+        assert!(output.contains("\"command\": \"review\""));
+        assert!(output.contains("\"mode\": \"dry-run\""));
+        assert!(output.contains("\"command\": \"review\""));
+        assert!(output.contains("ReviewDiff"));
+        assert!(output.contains("PostReviewComment"));
+        assert!(output.contains("SubmitReview"));
+        assert!(output.contains("\"publication_report\": null"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publish_dry_run_validates_neutral_review_effects_without_provider() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-review-publish-input.json",
+            &sample_review_input(),
+        )?;
+        let args = string_args(&[
+            "review",
+            "--input",
+            &path.display().to_string(),
+            "--publish-dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&path);
+
+        assert!(output.contains("\"mode\": \"publish-dry-run\""));
+        assert!(output.contains("\"posted_comment_count\": 1"));
+        assert!(output.contains("\"submitted_review_count\": 1"));
+        assert!(output.contains("review-comment-1"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_rejects_conflicting_modes() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-review-mode-input.json",
+            &sample_review_input(),
+        )?;
+        let result = run_cli(&string_args(&[
+            "review",
+            "--input",
+            &path.display().to_string(),
+            "--dry-run",
+            "--publish-dry-run",
+        ]));
+        let _ = fs::remove_file(&path);
+
+        assert!(result.is_err());
         Ok(())
     }
 

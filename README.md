@@ -61,6 +61,29 @@ changebot hermes \
 invokes `hermes --oneshot` and accepts only typed JSON that matches the request
 purpose and Changebot's Rust validators.
 
+Code-review runs can be planned from a bounded `CodeReviewInput` JSON file:
+
+```bash
+changebot review \
+  --input review-input.json \
+  --dry-run
+
+changebot review \
+  --input review-input.json \
+  --hermes-dry-run
+
+changebot review \
+  --input review-input.json \
+  --publish-dry-run
+```
+
+`--dry-run` emits the pure review plan and extracted Hermes requests without
+side effects. `--hermes-dry-run` validates review `AskHermes` requests without
+launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
+`--publish-dry-run` validates neutral review comment/summary/patch effects
+through the in-memory forge contract and does not resolve tokens or call forge
+providers.
+
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run
 `apply --dry-run` first, save guarded `apply --execute` output, pass

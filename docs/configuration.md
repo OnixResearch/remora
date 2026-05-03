@@ -60,6 +60,23 @@ changebot hermes \
 one-shot prompt and accepts only typed JSON validated by Rust against the request
 purpose. Model/provider/toolset overrides are CLI flags, not Nickel secrets.
 
+Review-side shell runs use the same exported bounds without adding Nickel-only
+invariants:
+
+```bash
+changebot review \
+  --input review-input.json \
+  --config /tmp/changebot-config.json \
+  --dry-run
+```
+
+`changebot review` accepts bounded `CodeReviewInput` JSON, returns a review plan
+and extracted Hermes requests, and requires an explicit mode for side effects.
+`--hermes-dry-run` validates planned review model requests without launching
+Hermes, `--hermes-execute` runs the bounded Hermes CLI client, and
+`--publish-dry-run` validates neutral review publication effects without
+resolving credentials or calling forge APIs.
+
 ## Boundary rule
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.

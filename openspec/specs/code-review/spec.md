@@ -5,7 +5,7 @@ TBD - created by archiving change define-hermes-changebot-architecture. Update P
 ## Requirements
 ### Requirement: Code Review Workflow [r[code-review.workflow]]
 
-The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, produces bounded review findings, and publishes neutral review comments through shell forge adapters.
+The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, produces bounded review findings, and exposes shell commands for review planning, Hermes-assisted review requests, and neutral dry-run publication of review effects.
 
 #### Scenario: Review plan from diff observations [r[code-review.workflow.scenario.plan-from-diff]]
 
@@ -14,12 +14,19 @@ The system MUST support a forge-agnostic code review workflow that analyzes chan
 - THEN it returns a review plan containing findings, summaries, and explicit review publication effects
 - AND it does not fetch diffs, call forge APIs, run checks, or call Hermes directly
 
-#### Scenario: Review is skipped when bounds are exceeded [r[code-review.workflow.scenario.bound-exceeded]]
+#### Scenario: Review command emits bounded artifacts [r[code-review.workflow.scenario.review-command-artifacts]]
 
-- GIVEN a change request diff larger than the configured maximum files, hunks, lines, or bytes
-- WHEN the core evaluates review eligibility
-- THEN it returns a structured bound violation or escalation
-- AND it does not emit unbounded review comments or Hermes requests
+- GIVEN a bounded `CodeReviewInput` JSON file
+- WHEN an operator invokes the review shell command in dry-run mode
+- THEN Changebot MUST emit a bounded JSON report containing the review plan and extracted Hermes requests
+- AND it MUST NOT call Hermes or forge providers in dry-run mode
+
+#### Scenario: Review command gates side effects explicitly [r[code-review.workflow.scenario.review-command-side-effect-gates]]
+
+- GIVEN a review plan with `AskHermes`, `PostReviewComment`, `SubmitReview`, or `ProduceReviewPatch` effects
+- WHEN the operator requests Hermes execution or dry-run publication
+- THEN Changebot MUST require explicit flags for those stages
+- AND dry-run publication MUST validate neutral review effects without resolving provider tokens or calling forge APIs
 
 ### Requirement: Review Findings and Comments [r[code-review.findings-comments]]
 
@@ -30,7 +37,7 @@ Review output MUST distinguish deterministic findings, Hermes-assisted findings,
 - GIVEN a validated review finding with severity, category, file path, line range, rationale, and suggested remediation
 - WHEN publication is allowed by policy and adapter capability
 - THEN the core emits a neutral `PostReviewComment` or `SubmitReview` effect description
-- AND the shell maps it to the selected forge's review/comment API
+- AND the shell maps it to the selected forge's review/comment API or to a neutral dry-run publication report
 
 #### Scenario: Low-confidence finding escalates instead of posting [r[code-review.findings-comments.scenario.low-confidence-escalates]]
 

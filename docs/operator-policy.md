@@ -34,6 +34,18 @@ changebot hermes \
   --config <operator-config.json> \
   --dry-run
 
+changebot review \
+  --input <review-input.json> \
+  --dry-run
+
+changebot review \
+  --input <review-input.json> \
+  --hermes-dry-run
+
+changebot review \
+  --input <review-input.json> \
+  --publish-dry-run
+
 changebot report --plan <plan.json>
 ```
 
@@ -57,6 +69,18 @@ valid typed JSON matching the request purpose and Changebot's Rust response
 validators. Optional `--binary`, `--model`, `--provider`, and `--toolsets`
 arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
+
+Use `changebot review` for bounded review-side shell integration. The input file
+is a serialized `CodeReviewInput` containing a ChangeRequest reference, bounded
+diff observation, forge capabilities, review policy, and run bounds. `--dry-run`
+returns the pure review plan and extracted Hermes requests without invoking
+Hermes or a forge. `--hermes-dry-run` validates planned review `AskHermes`
+requests; `--hermes-execute` runs them through the bounded Hermes CLI client and
+returns only validated typed responses. `--publish-dry-run` validates neutral
+review-comment and review-submission effects through an in-memory forge contract,
+including summary-fallback behavior, without resolving credentials or calling a
+provider. Real provider publication remains deferred until the forge adapter has
+explicit review endpoints.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
