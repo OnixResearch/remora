@@ -16,10 +16,9 @@ When enabling Forgejo/Gitea publication, set only the environment variable name
 in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
 value in the runtime environment and out of Nickel, exported JSON, execution
 reports, logs, and docs. Run `changebot apply --dry-run` first, then use guarded
-`apply --execute --isolated-worktree <path>` only after inspecting the execution
-plan and saving the apply JSON output. Add `--push-remote <configured-remote>`
-only when the branch should be pushed before publication; Changebot does not
-infer remotes. Run `changebot publish --dry-run` against that saved report
-before `changebot publish --execute`. Prepared ChangeRequests should be
-published only from reports that include successful check, commit, and bounded
-changed-file evidence.
+`apply --execute --isolated-worktree <path> --push-remote <configured-remote>`
+when Forgejo/Gitea publication needs the prepared branch to exist remotely;
+Changebot does not infer remotes. Run `changebot publish --dry-run` against that
+saved report before `changebot publish --execute`. Prepared ChangeRequests
+should be published only from reports that include successful check, commit,
+bounded changed-file, and Forgejo/Gitea pushed-ref evidence.

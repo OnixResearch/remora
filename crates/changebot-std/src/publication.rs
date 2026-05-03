@@ -25,6 +25,7 @@ pub struct PublishedChangeRequest {
     pub effect_index: u32,
     pub commit_id: String,
     pub branch_name: String,
+    pub pushed_ref: Option<String>,
     pub changed_file_count: u32,
     pub changed_files: Vec<String>,
     pub diff_stat_bytes: u32,
@@ -53,6 +54,7 @@ pub fn publish_prepared_change_requests(
                 }
             })?,
             branch_name: draft.branch_name.clone(),
+            pushed_ref: draft.pushed_ref.clone(),
             changed_file_count: draft.changed_file_count,
             changed_files: draft.changed_files.clone(),
             diff_stat_bytes: draft.diff_stat_bytes,
@@ -136,6 +138,27 @@ fn validate_prepared_draft_evidence(
         .is_some_and(|commit| commit.commit_id != *commit_id)
     {
         return invalid_publication_evidence("draft commit id does not match prepared commit");
+    }
+    if let Some(pushed_ref) = &draft.pushed_ref {
+        validate_text("publication.draft.pushed_ref", pushed_ref)?;
+        if pushed_ref != &format!("refs/heads/{}", draft.branch_name) {
+            return invalid_publication_evidence(
+                "prepared draft pushed ref does not match draft branch",
+            );
+        }
+        let Some(commit) = report.prepared_commit.as_ref() else {
+            return invalid_publication_evidence("missing prepared commit evidence");
+        };
+        let Some(commit_push) = commit.pushed_ref.as_ref() else {
+            return invalid_publication_evidence(
+                "prepared draft has pushed ref without commit push evidence",
+            );
+        };
+        if commit_push.ref_name != *pushed_ref || commit_push.commit_id != *commit_id {
+            return invalid_publication_evidence(
+                "prepared draft pushed ref does not match commit push evidence",
+            );
+        }
     }
     Ok(())
 }

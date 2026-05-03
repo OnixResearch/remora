@@ -84,12 +84,13 @@ Dry-run first is mandatory operator practice. Inspect the JSON execution plan
 before `apply --execute`, including preflight status, command count, mutating command
 count, deferred effects, and prepared ChangeRequest draft shape. Non-dry-run
 execution remains guarded by `--isolated-worktree` and refuses direct workspace
-mutation. Add `--push-remote <configured-remote-name>` only when the prepared
-branch should be pushed before publication; Changebot does not infer `origin` or
-accept credential-bearing remote URLs. After guarded execution, run
-`publish --dry-run` first to revalidate provider policy and execution evidence
-without resolving token values or calling the provider. Only then run
-`publish --execute` from the same saved apply report.
+mutation. Add `--push-remote <configured-remote-name>` when Forgejo/Gitea
+publication needs the prepared branch to exist remotely; Changebot does not
+infer `origin` or accept credential-bearing remote URLs. After guarded execution,
+run `publish --dry-run` first to revalidate provider policy, configured head
+branch, pushed-ref evidence, and execution evidence without resolving token
+values or calling the provider. Only then run `publish --execute` from the same
+saved apply report.
 
 Prepared ChangeRequests may be published only after guarded execution records:
 
@@ -97,7 +98,7 @@ Prepared ChangeRequests may be published only after guarded execution records:
 - passing preflight checks,
 - bounded changed-file and diff-stat evidence,
 - a prepared commit id on the expected branch,
-- optional pushed-ref evidence when `--push-remote` was explicitly requested,
+- pushed-ref evidence for Forgejo/Gitea publication, matching `refs/heads/<branch>`,
 - successful required check evidence,
 - a prepared ChangeRequest draft linked to that evidence.
 

@@ -293,6 +293,7 @@ fn run_publish(args: &[String]) -> Result<String> {
         }
     })?;
     let repository = repository_from_publication(provider, forgejo_config);
+    validate_provider_publication_readiness(provider, forgejo_config, execution_report)?;
     let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
     let publication = if is_dry_run {
         let forge = DryRunForge {
@@ -373,6 +374,76 @@ fn forgejo_adapter_config(
         capabilities,
         max_response_bytes: config.max_response_bytes,
     }
+}
+
+fn validate_provider_publication_readiness(
+    provider: ProviderKind,
+    config: &ForgejoPublicationConfig,
+    execution_report: &CommandExecutionReport,
+) -> Result<()> {
+    match provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            validate_remote_head_branch_evidence(config, execution_report)
+        }
+    }
+}
+
+fn validate_remote_head_branch_evidence(
+    config: &ForgejoPublicationConfig,
+    execution_report: &CommandExecutionReport,
+) -> Result<()> {
+    let Some(commit) = execution_report.prepared_commit.as_ref() else {
+        return invalid_policy(
+            "publication.pushed_ref",
+            "Forgejo/Gitea publication requires prepared commit evidence",
+        );
+    };
+    let Some(push) = commit.pushed_ref.as_ref() else {
+        return invalid_policy(
+            "publication.pushed_ref",
+            "Forgejo/Gitea publication requires pushed-ref evidence from apply --push-remote",
+        );
+    };
+    let expected_ref = format!("refs/heads/{}", commit.branch_name);
+    if push.ref_name != expected_ref {
+        return invalid_policy(
+            "publication.pushed_ref",
+            "prepared commit pushed ref must match refs/heads/<prepared-branch>",
+        );
+    }
+    if push.commit_id != commit.commit_id {
+        return invalid_policy(
+            "publication.pushed_ref",
+            "prepared commit pushed-ref commit id must match prepared commit id",
+        );
+    }
+    if config.head_branch != commit.branch_name {
+        return invalid_policy(
+            "publication.forgejo.head_branch",
+            "configured head branch must match prepared pushed branch",
+        );
+    }
+    for draft in &execution_report.change_request_drafts {
+        if draft.branch_name != config.head_branch {
+            return invalid_policy(
+                "publication.forgejo.head_branch",
+                "configured head branch must match every prepared draft branch",
+            );
+        }
+        if draft.pushed_ref.as_deref() != Some(push.ref_name.as_str()) {
+            return invalid_policy(
+                "publication.pushed_ref",
+                "every prepared draft must include pushed-ref evidence matching the prepared commit",
+            );
+        }
+        if draft.commit_id.as_deref() != Some(commit.commit_id.as_str()) {
+            return invalid_policy(
+                "publication.pushed_ref",
+                "every prepared draft commit id must match the pushed commit",
+            );
+        }
+    }
+    Ok(())
 }
 
 struct DryRunForge {
@@ -778,7 +849,8 @@ mod tests {
         CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
         CommandExecutionStatus, ExecutableCommand, PhasedCommandExecutionResult,
         PreflightCheckStatus, PreflightStatus, PreparedChangeRequestDraft, PreparedGitCommit,
-        WorkspaceMutationSummary, WorkspacePreflightCheck, WorkspacePreflightReport,
+        PreparedGitPush, WorkspaceMutationSummary, WorkspacePreflightCheck,
+        WorkspacePreflightReport,
     };
 
     fn string_args(values: &[&str]) -> Vec<String> {
@@ -913,7 +985,13 @@ mod tests {
                     commit_id: "abc123".to_owned(),
                     subject: "Update serde".to_owned(),
                     committed_file_count: 1,
-                    pushed_ref: None,
+                    pushed_ref: Some(PreparedGitPush {
+                        remote: "origin".to_owned(),
+                        ref_name: "refs/heads/changebot/update".to_owned(),
+                        commit_id: "abc123".to_owned(),
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                    }),
                 }),
                 change_request_drafts: vec![PreparedChangeRequestDraft {
                     effect_index: 2,
@@ -927,7 +1005,7 @@ mod tests {
                     diff_stat_bytes: 18,
                     commit_id: Some("abc123".to_owned()),
                     prepared_branch_name: Some("changebot/update".to_owned()),
-                    pushed_ref: None,
+                    pushed_ref: Some("refs/heads/changebot/update".to_owned()),
                 }],
             }),
         }
@@ -1321,7 +1399,107 @@ mod tests {
         assert!(output.contains("\"command\": \"publish\""));
         assert!(output.contains("\"mode\": \"dry-run\""));
         assert!(output.contains("dry-run://changebot/change-requests/changebot/update"));
+        assert!(output.contains("refs/heads/changebot/update"));
         assert!(output.contains("\"status\": \"Published\""));
+        Ok(())
+    }
+
+    #[test]
+    fn publish_dry_run_rejects_missing_pushed_ref_before_token() -> Result<()> {
+        let mut report = successful_apply_report();
+        let execution_report = report.execution_report.as_mut().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected execution report".to_owned(),
+            }
+        })?;
+        let commit = execution_report.prepared_commit.as_mut().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected prepared commit".to_owned(),
+            }
+        })?;
+        commit.pushed_ref = None;
+        for draft in &mut execution_report.change_request_drafts {
+            draft.pushed_ref = None;
+        }
+        let report_path = write_temp_json("changebot-cli-publish-unpushed-report.json", &report)?;
+        let config_path = write_temp_json(
+            "changebot-cli-publish-unpushed-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let args = string_args(&[
+            "publish",
+            "--execution-report",
+            &report_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let error = run_cli(&args)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected missing pushed-ref evidence to fail".to_owned(),
+            })?;
+
+        let _ = fs::remove_file(report_path);
+        let _ = fs::remove_file(config_path);
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.pushed_ref",
+                reason: "Forgejo/Gitea publication requires pushed-ref evidence from apply --push-remote"
+                    .to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publish_dry_run_rejects_mismatched_configured_head_branch() -> Result<()> {
+        let report_path = write_temp_json(
+            "changebot-cli-publish-head-mismatch-report.json",
+            &successful_apply_report(),
+        )?;
+        let mut config = sample_enabled_publication_config();
+        config
+            .publication
+            .forgejo
+            .as_mut()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected forgejo config".to_owned(),
+            })?
+            .head_branch = "changebot/other".to_owned();
+        let config_path =
+            write_temp_json("changebot-cli-publish-head-mismatch-config.json", &config)?;
+        let args = string_args(&[
+            "publish",
+            "--execution-report",
+            &report_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let error = run_cli(&args)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected mismatched head branch to fail".to_owned(),
+            })?;
+
+        let _ = fs::remove_file(report_path);
+        let _ = fs::remove_file(config_path);
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.forgejo.head_branch",
+                reason: "configured head branch must match prepared pushed branch".to_owned(),
+            }
+        );
         Ok(())
     }
 
