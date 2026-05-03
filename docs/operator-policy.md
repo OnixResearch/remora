@@ -70,7 +70,14 @@ validators. Optional `--binary`, `--model`, `--provider`, and `--toolsets`
 arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
 
-Use `changebot review` for bounded review-side shell integration. The input file
+Use `changebot review-fetch` to retrieve Forgejo/Gitea review inputs through the
+bounded shell before planning a review. It requires `--config`,
+`--change-request <id>`, and optionally `--output <review-input.json>`. The
+command validates exported config, provider selection, bounds, and request
+parameters before resolving the configured token environment variable; then it
+fetches change-request metadata plus raw diff data and maps them into neutral
+`CodeReviewInput`. Use `changebot review` for bounded review-side shell
+integration. The input file
 is a serialized `CodeReviewInput` containing a ChangeRequest reference, bounded
 diff observation, forge capabilities, review policy, and run bounds. `--dry-run`
 returns the pure review plan and extracted Hermes requests without invoking

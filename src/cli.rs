@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
     BranchName, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan, Effect,
     ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode, RepositoryRef,
-    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft, RunBounds, UpdateCandidate,
-    UpdatePolicy, plan_code_review_run, plan_update_run,
+    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    UpdateCandidate, UpdatePolicy, plan_code_review_run, plan_update_run,
 };
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
@@ -228,6 +229,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
+        "review-fetch" => run_review_fetch(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
@@ -454,6 +456,79 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn run_review_fetch(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    let change_request_id =
+        options
+            .string_value("--change-request")
+            .ok_or(changebot_core::Error::InvalidPolicy {
+                field: "review_fetch.change_request",
+                reason: "review-fetch requires --change-request <id>".to_owned(),
+            })?;
+    validate_non_empty_cli("review_fetch.change_request", change_request_id)?;
+    let provider = require_enabled_publication(&config.publication)?;
+    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publication.forgejo",
+            reason: "enabled Forgejo/Gitea review retrieval requires explicit configuration"
+                .to_owned(),
+        }
+    })?;
+    let forge = match provider {
+        ProviderKind::Forgejo => ForgeKind::Forgejo,
+        ProviderKind::Gitea => ForgeKind::Gitea,
+    };
+    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
+    let transport = UreqHttpTransport::new(
+        std::time::Duration::from_secs(30),
+        forgejo_config.max_response_bytes,
+    );
+    let client = ForgejoForgeClient::new(adapter_config, transport);
+    let input = client.fetch_code_review_input(
+        forge,
+        change_request_id,
+        config.bounds,
+        review_policy_from_config(&config),
+        observed_at_unix_ms(&options)?,
+    )?;
+    if let Some(output_path) = options.path_value("--output")? {
+        write_json_file(&output_path, &input)?;
+        to_json(&CliReport {
+            command: "review-fetch".to_owned(),
+            status: "written".to_owned(),
+            details: vec![output_path.display().to_string()],
+        })
+    } else {
+        to_json(&input)
+    }
+}
+
+fn review_policy_from_config(config: &OperatorConfig) -> ReviewPolicy {
+    ReviewPolicy {
+        publish_inline_comments: config.forge_capabilities.inline_review_comments,
+        allow_summary_fallback: true,
+        request_hermes_for_complex_diff: true,
+        min_comment_confidence: config.review.min_confidence_to_comment,
+        max_repair_attempts: config.bounds.max_retry_attempts,
+    }
+}
+
+fn observed_at_unix_ms(options: &ParsedOptions<'_>) -> Result<u64> {
+    if let Some(value) = options.u64_value("--observed-at-unix-ms")? {
+        return Ok(value);
+    }
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "review_fetch.observed_at_unix_ms",
+            reason: error.to_string(),
+        })?;
+    Ok(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn run_review(args: &[String]) -> Result<String> {
@@ -1225,6 +1300,17 @@ impl ParsedOptions<'_> {
         }
     }
 
+    fn u64_value(&self, name: &'static str) -> Result<Option<u64>> {
+        let Some(value) = self.string_value(name) else {
+            return Ok(None);
+        };
+        match value.parse::<u64>() {
+            Ok(parsed) if parsed > 0 => Ok(Some(parsed)),
+            Ok(_) => invalid_policy(name, "numeric value must be positive"),
+            Err(error) => invalid_policy(name, format!("invalid numeric value: {error}")),
+        }
+    }
+
     fn string_value(&self, name: &str) -> Option<&str> {
         self.pairs
             .iter()
@@ -1507,7 +1593,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1792,6 +1878,7 @@ mod tests {
         assert!(output.contains("scan --root"));
         assert!(output.contains("apply --plan"));
         assert!(output.contains("orchestrate --plan-input"));
+        assert!(output.contains("review-fetch --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
         Ok(())
@@ -1917,6 +2004,46 @@ mod tests {
             "--publish-execute",
         ]));
         let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_file(&config_path);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "forgejo.token.env",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_fetch_requires_config() -> Result<()> {
+        let result = run_cli(&string_args(&["review-fetch", "--change-request", "7"]));
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "--config",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_fetch_validates_before_provider_request() -> Result<()> {
+        let config_path = write_temp_json(
+            "changebot-cli-review-fetch-token-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let result = run_cli(&string_args(&[
+            "review-fetch",
+            "--config",
+            &config_path.display().to_string(),
+            "--change-request",
+            "7",
+            "--observed-at-unix-ms",
+            "42",
+        ]));
         let _ = fs::remove_file(&config_path);
 
         assert!(matches!(

@@ -5,43 +5,44 @@ TBD - created by archiving change define-hermes-changebot-architecture. Update P
 ## Requirements
 ### Requirement: Code Review Workflow [r[code-review.workflow]]
 
-The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, produces bounded review findings, and exposes shell commands for review planning, Hermes-assisted review requests, neutral dry-run publication of review effects, and explicit provider-backed review publication execution.
+The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, produces bounded review findings, and exposes shell commands for provider-backed review input retrieval, review planning, Hermes-assisted review requests, neutral dry-run publication of review effects, and explicit provider-backed review publication execution.
 
-#### Scenario: Review plan from diff observations [r[code-review.workflow.scenario.plan-from-diff]]
+#### Scenario: Provider-backed review input retrieval [r[code-review.workflow.scenario.provider-review-input-retrieval]]
 
-- GIVEN a neutral change request observation, bounded diff observations, repository policy, and check results
-- WHEN the core plans a code review run
-- THEN it returns a review plan containing findings, summaries, and explicit review publication effects
-- AND it does not fetch diffs, call forge APIs, run checks, or call Hermes directly
+- GIVEN an explicit enabled Forgejo/Gitea publication config and a bounded change-request id
+- WHEN the operator runs review retrieval
+- THEN Changebot MUST validate config, repository identity, bounds, and request parameters before resolving credentials or calling the provider
+- AND it MUST fetch provider change-request metadata and diff data through bounded shell requests
+- AND it MUST map the result into neutral `CodeReviewInput` JSON for the existing review planning command
+- AND it MUST fail closed for missing config, disabled publication, unsupported provider, missing credentials, malformed provider responses, oversized diffs, or bound violations
 
-#### Scenario: Review command emits bounded artifacts [r[code-review.workflow.scenario.review-command-artifacts]]
+#### Scenario: Bounded review shell planning [r[code-review.workflow.scenario.review-shell-planning]]
 
-- GIVEN a bounded `CodeReviewInput` JSON file
-- WHEN an operator invokes the review shell command in dry-run mode
-- THEN Changebot MUST emit a bounded JSON report containing the review plan and extracted Hermes requests
-- AND it MUST NOT call Hermes or forge providers in dry-run mode
+- GIVEN a serialized `CodeReviewInput` containing a neutral change-request reference, bounded diff observation, review policy, forge capabilities, and run bounds
+- WHEN the operator runs `changebot review --input <review-input.json> --dry-run`
+- THEN Changebot MUST plan the pure review workflow and report bounded findings, effects, and extracted Hermes requests without invoking Hermes or a forge provider
+- AND it MUST reject malformed input, invalid bounds, unsupported capabilities, and oversized observations before producing downstream effects
 
-#### Scenario: Review command gates side effects explicitly [r[code-review.workflow.scenario.review-command-side-effect-gates]]
+#### Scenario: Explicit review Hermes modes [r[code-review.workflow.scenario.review-hermes-modes]]
 
-- GIVEN a review plan with `AskHermes`, `PostReviewComment`, `SubmitReview`, or `ProduceReviewPatch` effects
-- WHEN the operator requests Hermes execution or dry-run publication
-- THEN Changebot MUST require explicit flags for those stages
-- AND dry-run publication MUST validate neutral review effects without resolving provider tokens or calling forge APIs
+- GIVEN a valid `CodeReviewInput` whose review plan contains `AskHermes` effects
+- WHEN the operator runs `changebot review` with `--hermes-dry-run` or `--hermes-execute`
+- THEN Changebot MUST require exactly one mode, validate extracted Hermes requests in dry-run mode without launching Hermes, and execute them only when `--hermes-execute` is explicitly selected
+- AND every Hermes response MUST be parsed and validated through the typed Rust schema before inclusion in the report
 
-#### Scenario: Provider-backed review publication execute [r[code-review.workflow.scenario.publish-execute]]
+#### Scenario: Neutral review publication dry-run [r[code-review.workflow.scenario.review-publication-dry-run]]
 
-- GIVEN a bounded review input and an explicit enabled Forgejo/Gitea publication config matching the review repository
-- WHEN the operator runs `changebot review --input <file> --config <config> --publish-execute`
-- THEN the CLI MUST validate config, bounds, repository identity, capabilities, and planned review effects before resolving credentials or calling the provider
-- AND it MUST publish review comments and summaries through the configured forge adapter only after those validations pass
-- AND it MUST return bounded neutral publication evidence
-- AND it MUST fail closed for missing config, disabled publication, repository mismatch, unsupported provider effects, missing credentials, or provider errors
-
-#### Scenario: Dry-run remains provider-free [r[code-review.workflow.scenario.publish-dry-run-provider-free]]
-
-- GIVEN a bounded review input
+- GIVEN planned review publication effects from a valid `CodeReviewInput`
 - WHEN the operator runs `changebot review --publish-dry-run`
-- THEN the CLI MUST validate neutral review publication effects without resolving credentials or calling a provider
+- THEN Changebot MUST validate neutral review comment, summary, and patch effects through the in-memory forge contract
+- AND it MUST NOT resolve provider credentials or call provider APIs
+
+#### Scenario: Guarded provider-backed review publication [r[code-review.workflow.scenario.review-publication-execute]]
+
+- GIVEN planned review publication effects and an explicit enabled Forgejo/Gitea config
+- WHEN the operator runs `changebot review --publish-execute`
+- THEN Changebot MUST validate input bounds, provider support, repository identity, and supported effect kinds before resolving tokens or calling the provider
+- AND it MUST publish supported neutral review comments and summaries through bounded Forgejo/Gitea issue-thread comments while failing closed for unsupported provider patch effects or provider errors
 
 ### Requirement: Review Findings and Comments [r[code-review.findings-comments]]
 

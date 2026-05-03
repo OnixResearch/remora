@@ -28,9 +28,12 @@ exported bounds before invoking Hermes. Use `--execute` only for explicit model
 runs; the shell calls `hermes --oneshot` and rejects malformed or mismatched JSON
 responses before downstream automation can use them.
 
-Use `changebot review --input <review-input.json> --config <exported-config.json>
---dry-run` to plan review-side shell runs from bounded neutral change-request
-observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
+Use `changebot review-fetch --config <exported-config.json> --change-request <id>
+--output <review-input.json>` to fetch bounded Forgejo/Gitea review metadata and
+diff observations into neutral `CodeReviewInput`; it validates config and bounds
+before token resolution. Use `changebot review --input <review-input.json>
+--config <exported-config.json> --dry-run` to plan review-side shell runs from
+bounded neutral change-request observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
 `--hermes-execute` runs the bounded Hermes client, and `--publish-dry-run`
 validates neutral review comment/summary effects without provider calls or token
 resolution. `--publish-execute` requires enabled Forgejo/Gitea publication config,

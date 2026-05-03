@@ -3,8 +3,10 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use changebot_core::{
-    ChangeRequestDraft, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef,
-    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft, UpdateCandidate,
+    BranchName, ChangeRequestDraft, ChangeRequestRef, CodeReviewInput, DiffFileObservation,
+    DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef, Result,
+    ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +91,23 @@ struct ForgejoCreateChangeRequestResponse {
 struct ForgejoCommentResponse {
     id: serde_json::Value,
     html_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoPullResponse {
+    id: serde_json::Value,
+    number: serde_json::Value,
+    title: String,
+    #[serde(default)]
+    head: Option<ForgejoPullBranch>,
+    #[serde(default)]
+    base: Option<ForgejoPullBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoPullBranch {
+    #[serde(rename = "ref")]
+    reference: String,
 }
 
 pub struct ForgejoForgeClient<T> {
@@ -268,6 +287,55 @@ pub fn build_review_summary_request(
         ),
     };
     build_issue_comment_request(config, &summary.change_request_id, &body, token)
+}
+
+pub fn build_get_change_request_request(
+    config: &ForgejoAdapterConfig,
+    change_request_id: &str,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_path_segment("review.change_request_id", change_request_id)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/pulls/{}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: authorization_headers(token),
+        body: String::new(),
+    })
+}
+
+pub fn build_get_change_request_diff_request(
+    config: &ForgejoAdapterConfig,
+    change_request_id: &str,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_path_segment("review.change_request_id", change_request_id)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/pulls/{}.diff",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: authorization_headers(token),
+        body: String::new(),
+    })
+}
+
+fn authorization_headers(token: &SecretToken) -> Vec<HttpHeader> {
+    vec![HttpHeader {
+        name: AUTHORIZATION_HEADER.to_owned(),
+        value: token.authorization_value(),
+    }]
 }
 
 fn build_issue_comment_request(
@@ -487,6 +555,134 @@ pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCo
     })
 }
 
+pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRequestRef> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: ForgejoPullResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+    validate_text("forgejo.response.title", &parsed.title)?;
+    let source_branch = parsed
+        .head
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "forgejo.response.head",
+            reason: "missing pull head branch".to_owned(),
+        })?
+        .reference;
+    let target_branch = parsed
+        .base
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "forgejo.response.base",
+            reason: "missing pull base branch".to_owned(),
+        })?
+        .reference;
+    validate_text("forgejo.response.head.ref", &source_branch)?;
+    validate_text("forgejo.response.base.ref", &target_branch)?;
+    Ok(ChangeRequestRef {
+        id: forgejo_id_to_string(&parsed.number).or_else(|_| forgejo_id_to_string(&parsed.id))?,
+        title: parsed.title,
+        source_branch,
+        target_branch,
+    })
+}
+
+pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
+    bounds.validate()?;
+    if diff.len() > bounds.max_generated_diff_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "review.diff_bytes",
+            actual: capped_len_for_error(diff.len()),
+            max: bounds.max_generated_diff_bytes,
+        });
+    }
+
+    let mut files = Vec::new();
+    let mut current: Option<DiffFileObservation> = None;
+    let mut total_hunks = 0u32;
+    let mut total_added_lines = 0u32;
+    let mut total_deleted_lines = 0u32;
+
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("diff --git a/") {
+            if let Some(file) = current.take() {
+                files.push(file);
+            }
+            if files.len() >= bounds.max_review_files as usize {
+                return Err(Error::BoundExceeded {
+                    field: "review.files",
+                    actual: capped_len_for_error(files.len().saturating_add(1)),
+                    max: bounds.max_review_files,
+                });
+            }
+            current = Some(DiffFileObservation {
+                path: parse_diff_git_path(path)?,
+                hunks: 0,
+                added_lines: 0,
+                deleted_lines: 0,
+                bytes: 0,
+            });
+            continue;
+        }
+
+        if let Some(file) = current.as_mut() {
+            file.bytes = file
+                .bytes
+                .saturating_add(u32::try_from(line.len()).unwrap_or(u32::MAX));
+            if line.starts_with("@@") {
+                file.hunks = file.hunks.saturating_add(1);
+                total_hunks = total_hunks.saturating_add(1);
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                file.added_lines = file.added_lines.saturating_add(1);
+                total_added_lines = total_added_lines.saturating_add(1);
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                file.deleted_lines = file.deleted_lines.saturating_add(1);
+                total_deleted_lines = total_deleted_lines.saturating_add(1);
+            }
+        }
+    }
+    if let Some(file) = current.take() {
+        files.push(file);
+    }
+
+    let total_lines = total_added_lines.saturating_add(total_deleted_lines);
+    if total_hunks > bounds.max_review_hunks {
+        return Err(Error::BoundExceeded {
+            field: "review.hunks",
+            actual: total_hunks,
+            max: bounds.max_review_hunks,
+        });
+    }
+    if total_lines > bounds.max_review_lines {
+        return Err(Error::BoundExceeded {
+            field: "review.lines",
+            actual: total_lines,
+            max: bounds.max_review_lines,
+        });
+    }
+
+    Ok(DiffObservation {
+        files,
+        total_hunks,
+        total_added_lines,
+        total_deleted_lines,
+        total_bytes: u32::try_from(diff.len()).unwrap_or(u32::MAX),
+    })
+}
+
+fn parse_diff_git_path(value: &str) -> Result<String> {
+    let Some((path, _right)) = value.split_once(" b/") else {
+        return invalid_policy("review.diff.file", "missing right-hand diff path");
+    };
+    validate_text("review.diff.file", path)?;
+    Ok(path.to_owned())
+}
+
 fn forgejo_id_to_string(value: &serde_json::Value) -> Result<String> {
     match value {
         serde_json::Value::Number(number) => Ok(number.to_string()),
@@ -570,6 +766,62 @@ fn map_io_error(field: &'static str, error: io::Error) -> Error {
     Error::InvalidPolicy {
         field,
         reason: error.to_string(),
+    }
+}
+
+impl<T> ForgejoForgeClient<T>
+where
+    T: HttpTransport,
+{
+    pub fn fetch_code_review_input(
+        &self,
+        forge: ForgeKind,
+        change_request_id: &str,
+        bounds: RunBounds,
+        policy: ReviewPolicy,
+        observed_at_unix_ms: u64,
+    ) -> Result<CodeReviewInput> {
+        self.config.validate()?;
+        bounds.validate()?;
+        validate_path_segment("review.change_request_id", change_request_id)?;
+        policy.validate_against_capabilities(self.config.capabilities)?;
+        let repository = RepositoryRef {
+            forge,
+            owner: self.config.owner.clone(),
+            name: self.config.repository.clone(),
+            default_branch: BranchName {
+                value: self.config.base_branch.clone(),
+            },
+        };
+        validate_repository(&self.config, &repository)?;
+        let token = self.config.token.resolve()?;
+        let metadata_request =
+            build_get_change_request_request(&self.config, change_request_id, &token)?;
+        let metadata_response = send_bounded(&self.config, &self.transport, &metadata_request)?;
+        let change_request = parse_change_request_response(&metadata_response)?;
+        let diff_request =
+            build_get_change_request_diff_request(&self.config, change_request_id, &token)?;
+        let diff_response = send_bounded(&self.config, &self.transport, &diff_request)?;
+        if diff_response.status < 200 || diff_response.status > 299 {
+            return Err(Error::InvalidPolicy {
+                field: "forgejo.response.status",
+                reason: format!(
+                    "provider returned non-success status {}",
+                    diff_response.status
+                ),
+            });
+        }
+        let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        Ok(CodeReviewInput {
+            repository,
+            change_request,
+            diff,
+            deterministic_findings: Vec::new(),
+            policy,
+            bounds,
+            forge_capabilities: self.config.capabilities,
+            observed_at_unix_ms,
+        })
     }
 }
 
@@ -735,6 +987,30 @@ mod tests {
     struct RecordingTransport {
         response: HttpResponse,
         requests: RefCell<Vec<HttpRequest>>,
+    }
+
+    struct QueueTransport {
+        responses: RefCell<Vec<HttpResponse>>,
+        requests: RefCell<Vec<HttpRequest>>,
+    }
+
+    impl QueueTransport {
+        fn new(responses: Vec<HttpResponse>) -> Self {
+            Self {
+                responses: RefCell::new(responses),
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for QueueTransport {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            self.requests.borrow_mut().push(request.clone());
+            if self.responses.borrow().is_empty() {
+                return invalid_policy("forgejo.test.response", "missing queued response");
+            }
+            Ok(self.responses.borrow_mut().remove(0))
+        }
     }
 
     impl RecordingTransport {
@@ -1161,6 +1437,113 @@ mod tests {
             Error::InvalidPolicy {
                 field: "forgejo.response.body",
                 reason: "missing field `id` at line 1 column 69".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_retrieval_fetches_metadata_and_diff_into_input() -> core::result::Result<(), String> {
+        let metadata = HttpResponse {
+            status: 200,
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+        };
+        let diff = HttpResponse {
+            status: 200,
+            body: "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+line\n"
+                .to_owned(),
+        };
+        let transport = QueueTransport::new(vec![metadata, diff]);
+        let client = ForgejoForgeClient::new(config(), transport);
+        let input = client
+            .fetch_code_review_input(
+                ForgeKind::Forgejo,
+                "7",
+                RunBounds::conservative_default(),
+                ReviewPolicy {
+                    publish_inline_comments: false,
+                    allow_summary_fallback: true,
+                    request_hermes_for_complex_diff: true,
+                    min_comment_confidence: 70,
+                    max_repair_attempts: 1,
+                },
+                42,
+            )
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(input.repository.name, "project");
+        assert_eq!(input.change_request.id, "7");
+        assert_eq!(input.change_request.title, "Update serde");
+        assert_eq!(input.change_request.source_branch, "changebot/update");
+        assert_eq!(input.diff.total_hunks, 1);
+        assert_eq!(input.diff.total_added_lines, 2);
+        assert_eq!(input.diff.total_deleted_lines, 1);
+        assert_eq!(input.diff.files.len(), 1);
+        let file = input
+            .diff
+            .files
+            .first()
+            .ok_or_else(|| "expected one diff file".to_owned())?;
+        assert_eq!(file.path, "src/lib.rs");
+        assert_eq!(input.observed_at_unix_ms, 42);
+        let requests = client.transport.requests.borrow();
+        assert_eq!(requests.len(), 2);
+        let metadata_request = requests
+            .first()
+            .ok_or_else(|| "expected metadata request".to_owned())?;
+        let diff_request = requests
+            .get(1)
+            .ok_or_else(|| "expected diff request".to_owned())?;
+        assert_eq!(metadata_request.method, "GET");
+        assert_eq!(
+            metadata_request.url,
+            "https://forge.example/api/v1/repos/acme/project/pulls/7"
+        );
+        assert_eq!(
+            diff_request.url,
+            "https://forge.example/api/v1/repos/acme/project/pulls/7.diff"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_retrieval_rejects_oversized_diff_before_input() -> core::result::Result<(), String> {
+        let metadata = HttpResponse {
+            status: 200,
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+        };
+        let mut bounds = RunBounds::conservative_default();
+        bounds.max_generated_diff_bytes = 4;
+        let transport = QueueTransport::new(vec![
+            metadata,
+            HttpResponse {
+                status: 200,
+                body: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b\n".to_owned(),
+            },
+        ]);
+        let client = ForgejoForgeClient::new(config(), transport);
+        let error = client
+            .fetch_code_review_input(
+                ForgeKind::Forgejo,
+                "7",
+                bounds,
+                ReviewPolicy {
+                    publish_inline_comments: false,
+                    allow_summary_fallback: true,
+                    request_hermes_for_complex_diff: true,
+                    min_comment_confidence: 70,
+                    max_repair_attempts: 1,
+                },
+                42,
+            )
+            .err()
+            .ok_or_else(|| "expected oversized diff rejection".to_owned())?;
+        assert_eq!(
+            error,
+            Error::BoundExceeded {
+                field: "review.diff_bytes",
+                actual: 37,
+                max: 4,
             }
         );
         Ok(())

@@ -61,9 +61,15 @@ changebot hermes \
 invokes `hermes --oneshot` and accepts only typed JSON that matches the request
 purpose and Changebot's Rust validators.
 
-Code-review runs can be planned from a bounded `CodeReviewInput` JSON file:
+Code-review runs can be fetched from Forgejo/Gitea and then planned from the
+resulting bounded `CodeReviewInput` JSON file:
 
 ```bash
+changebot review-fetch \
+  --config changebot-config.json \
+  --change-request 7 \
+  --output review-input.json
+
 changebot review \
   --input review-input.json \
   --dry-run
@@ -87,7 +93,11 @@ side effects. `--hermes-dry-run` validates review `AskHermes` requests without
 launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
 `--publish-dry-run` validates neutral review comment/summary/patch effects
 through the in-memory forge contract and does not resolve tokens or call forge
-providers. `--publish-execute` requires explicit enabled provider config, checks
+providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea
+config, validates the change-request id and bounds before token resolution, then
+fetches metadata and raw diff data through bounded provider requests to produce
+neutral `CodeReviewInput`. `--publish-execute` requires explicit enabled provider
+config, checks
 that the review repository matches that config, and then publishes supported
 review comments/summaries through the Forgejo/Gitea adapter. Inline provider
 review threads remain deferred until neutral drafts carry the provider-specific
