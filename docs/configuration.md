@@ -75,12 +75,12 @@ and extracted Hermes requests, and requires an explicit mode for side effects.
 `--hermes-dry-run` validates planned review model requests without launching
 Hermes, `--hermes-execute` runs the bounded Hermes CLI client, and
 `--publish-dry-run` validates neutral review publication effects without
-resolving credentials or calling forge APIs. Forgejo/Gitea provider-backed review
-comments and summaries are shell behavior, not Nickel policy: the adapter maps
-neutral review feedback to bounded authenticated issue-comment requests after
-Rust validates the config, repository, capabilities, credential source, draft,
-and provider response. Inline provider review threads remain a future change
-requiring explicit provider commit/position metadata.
+resolving credentials or calling forge APIs. `--publish-execute` requires an
+explicit exported config with enabled Forgejo/Gitea publication, validates the
+review repository and effect support before resolving the token, then maps neutral
+review feedback to bounded authenticated issue-comment requests. Inline provider
+review threads remain a future change requiring explicit provider commit/position
+metadata.
 
 ## Boundary rule
 

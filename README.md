@@ -75,6 +75,11 @@ changebot review \
 changebot review \
   --input review-input.json \
   --publish-dry-run
+
+changebot review \
+  --input review-input.json \
+  --config changebot-config.json \
+  --publish-execute
 ```
 
 `--dry-run` emits the pure review plan and extracted Hermes requests without
@@ -82,10 +87,11 @@ side effects. `--hermes-dry-run` validates review `AskHermes` requests without
 launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
 `--publish-dry-run` validates neutral review comment/summary/patch effects
 through the in-memory forge contract and does not resolve tokens or call forge
-providers. The Forgejo/Gitea adapter also implements real provider-backed
-review comment and summary publication through bounded issue-comment requests;
-inline provider review threads remain deferred until neutral drafts carry the
-provider-specific commit/position metadata those APIs require.
+providers. `--publish-execute` requires explicit enabled provider config, checks
+that the review repository matches that config, and then publishes supported
+review comments/summaries through the Forgejo/Gitea adapter. Inline provider
+review threads remain deferred until neutral drafts carry the provider-specific
+commit/position metadata those APIs require.
 
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

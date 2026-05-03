@@ -139,10 +139,11 @@ enum ReviewMode {
     HermesDryRun,
     HermesExecute,
     PublishDryRun,
+    PublishExecute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ReviewPublicationDryRunReport {
+struct ReviewPublicationReport {
     mode: String,
     posted_comment_count: u32,
     submitted_review_count: u32,
@@ -164,7 +165,7 @@ struct ReviewRunReport {
     plan: CodeReviewPlan,
     hermes_requests: HermesRequestsArtifact,
     hermes_report: Option<HermesStageReport>,
-    publication_report: Option<ReviewPublicationDryRunReport>,
+    publication_report: Option<ReviewPublicationReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,7 +462,8 @@ fn run_review(args: &[String]) -> Result<String> {
     let input: CodeReviewInput = read_json_file(&input_path)?;
     let bounds = input.bounds;
     let forge_capabilities = input.forge_capabilities;
-    if let Some(config) = read_optional_operator_config(&options)?
+    let operator_config = read_optional_operator_config(&options)?;
+    if let Some(config) = operator_config.as_ref()
         && config.bounds != bounds
     {
         return invalid_policy(
@@ -491,12 +493,17 @@ fn run_review(args: &[String]) -> Result<String> {
                 HermesStageMode::Execute,
             )?)
         }
-        ReviewMode::DryRun | ReviewMode::PublishDryRun => None,
+        ReviewMode::DryRun | ReviewMode::PublishDryRun | ReviewMode::PublishExecute => None,
     };
     let publication_report = match mode {
         ReviewMode::PublishDryRun => Some(publish_review_effects_dry_run(
             &plan.repository,
             forge_capabilities,
+            &plan.effects,
+        )?),
+        ReviewMode::PublishExecute => Some(publish_review_effects_execute(
+            &plan.repository,
+            operator_config.as_ref(),
             &plan.effects,
         )?),
         ReviewMode::DryRun | ReviewMode::HermesDryRun | ReviewMode::HermesExecute => None,
@@ -522,6 +529,7 @@ fn parse_review_mode(options: &ParsedOptions<'_>) -> Result<ReviewMode> {
         ("--hermes-dry-run", ReviewMode::HermesDryRun),
         ("--hermes-execute", ReviewMode::HermesExecute),
         ("--publish-dry-run", ReviewMode::PublishDryRun),
+        ("--publish-execute", ReviewMode::PublishExecute),
     ];
     let mut selected = None;
     for (flag, mode) in modes {
@@ -529,7 +537,7 @@ fn parse_review_mode(options: &ParsedOptions<'_>) -> Result<ReviewMode> {
             if selected.is_some() {
                 return invalid_policy(
                     "review.mode",
-                    "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, or --publish-dry-run",
+                    "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, --publish-dry-run, or --publish-execute",
                 );
             }
             selected = Some(mode);
@@ -539,7 +547,7 @@ fn parse_review_mode(options: &ParsedOptions<'_>) -> Result<ReviewMode> {
         Some(mode) => Ok(mode),
         None => invalid_policy(
             "review.mode",
-            "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, or --publish-dry-run",
+            "review requires exactly one of --dry-run, --hermes-dry-run, --hermes-execute, --publish-dry-run, or --publish-execute",
         ),
     }
 }
@@ -550,6 +558,7 @@ fn review_mode_name(mode: ReviewMode) -> &'static str {
         ReviewMode::HermesDryRun => "hermes-dry-run",
         ReviewMode::HermesExecute => "hermes-execute",
         ReviewMode::PublishDryRun => "publish-dry-run",
+        ReviewMode::PublishExecute => "publish-execute",
     }
 }
 
@@ -557,8 +566,48 @@ fn publish_review_effects_dry_run(
     repository: &RepositoryRef,
     capabilities: ForgeCapabilities,
     effects: &[Effect],
-) -> Result<ReviewPublicationDryRunReport> {
+) -> Result<ReviewPublicationReport> {
     let client = InMemoryForgeClient::new(capabilities);
+    publish_review_effects_with_client(repository, &client, effects, "dry-run", true)
+}
+
+fn publish_review_effects_execute(
+    review_repository: &RepositoryRef,
+    config: Option<&OperatorConfig>,
+    effects: &[Effect],
+) -> Result<ReviewPublicationReport> {
+    let config = config.ok_or(changebot_core::Error::InvalidPolicy {
+        field: "review.config",
+        reason: "review --publish-execute requires --config with enabled provider publication"
+            .to_owned(),
+    })?;
+    let provider = require_enabled_publication(&config.publication)?;
+    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publication.forgejo",
+            reason: "enabled Forgejo/Gitea review publication requires explicit configuration"
+                .to_owned(),
+        }
+    })?;
+    let provider_repository = repository_from_publication(provider, forgejo_config);
+    validate_review_repository_matches_publication(review_repository, &provider_repository)?;
+    validate_review_effects_supported_for_provider(effects)?;
+    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
+    let transport = UreqHttpTransport::new(
+        std::time::Duration::from_secs(30),
+        forgejo_config.max_response_bytes,
+    );
+    let client = ForgejoForgeClient::new(adapter_config, transport);
+    publish_review_effects_with_client(review_repository, &client, effects, "execute", false)
+}
+
+fn publish_review_effects_with_client(
+    repository: &RepositoryRef,
+    client: &impl ForgeClient,
+    effects: &[Effect],
+    mode: &str,
+    allow_patch_artifacts: bool,
+) -> Result<ReviewPublicationReport> {
     let mut skipped_effect_count = 0u32;
     let mut comment_urls = Vec::new();
     let mut review_urls = Vec::new();
@@ -574,6 +623,12 @@ fn publish_review_effects_dry_run(
                 review_urls.push(result.url);
             }
             Effect::ProduceReviewPatch { patch } => {
+                if !allow_patch_artifacts {
+                    return invalid_policy(
+                        "review.publish_execute.patch",
+                        "provider-backed review patch publication is not implemented",
+                    );
+                }
                 let result = client.publish_review_patch(repository, patch)?;
                 patch_artifacts.push(result.artifact_path);
             }
@@ -582,8 +637,8 @@ fn publish_review_effects_dry_run(
             }
         }
     }
-    Ok(ReviewPublicationDryRunReport {
-        mode: "dry-run".to_owned(),
+    Ok(ReviewPublicationReport {
+        mode: mode.to_owned(),
         posted_comment_count: bounded_u32(comment_urls.len())?,
         submitted_review_count: bounded_u32(review_urls.len())?,
         patch_artifact_count: bounded_u32(patch_artifacts.len())?,
@@ -592,6 +647,35 @@ fn publish_review_effects_dry_run(
         review_urls,
         patch_artifacts,
     })
+}
+
+fn validate_review_repository_matches_publication(
+    review_repository: &RepositoryRef,
+    provider_repository: &RepositoryRef,
+) -> Result<()> {
+    if review_repository.forge != provider_repository.forge
+        || review_repository.owner != provider_repository.owner
+        || review_repository.name != provider_repository.name
+        || review_repository.default_branch.value != provider_repository.default_branch.value
+    {
+        return invalid_policy(
+            "review.repository",
+            "review input repository must match configured provider publication repository",
+        );
+    }
+    Ok(())
+}
+
+fn validate_review_effects_supported_for_provider(effects: &[Effect]) -> Result<()> {
+    for effect in effects {
+        if matches!(effect, Effect::ProduceReviewPatch { .. }) {
+            return invalid_policy(
+                "review.publish_execute.patch",
+                "provider-backed review patch publication is not implemented",
+            );
+        }
+    }
+    Ok(())
 }
 
 fn run_hermes(args: &[String]) -> Result<String> {
@@ -1423,7 +1507,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1561,6 +1645,20 @@ mod tests {
             forge_capabilities: ForgeCapabilities::full_review_forge(),
             observed_at_unix_ms: 1,
         }
+    }
+
+    fn sample_forgejo_review_input() -> CodeReviewInput {
+        let mut input = sample_review_input();
+        input.repository = RepositoryRef {
+            forge: ForgeKind::Forgejo,
+            owner: "acme".to_owned(),
+            name: "project".to_owned(),
+            default_branch: BranchName {
+                value: "main".to_owned(),
+            },
+        };
+        input.change_request.id = "7".to_owned();
+        input
     }
 
     fn sample_enabled_publication_config() -> OperatorConfig {
@@ -1742,6 +1840,92 @@ mod tests {
         assert!(output.contains("\"posted_comment_count\": 1"));
         assert!(output.contains("\"submitted_review_count\": 1"));
         assert!(output.contains("review-comment-1"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publish_execute_requires_config_before_provider() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-review-publish-execute-no-config-input.json",
+            &sample_forgejo_review_input(),
+        )?;
+        let result = run_cli(&string_args(&[
+            "review",
+            "--input",
+            &path.display().to_string(),
+            "--publish-execute",
+        ]));
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review.config",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publish_execute_rejects_repository_mismatch_before_token() -> Result<()> {
+        let input_path = write_temp_json(
+            "changebot-cli-review-publish-execute-mismatch-input.json",
+            &sample_review_input(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-review-publish-execute-mismatch-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let result = run_cli(&string_args(&[
+            "review",
+            "--input",
+            &input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--publish-execute",
+        ]));
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_file(&config_path);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review.repository",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publish_execute_resolves_token_only_after_readiness() -> Result<()> {
+        let input_path = write_temp_json(
+            "changebot-cli-review-publish-execute-token-input.json",
+            &sample_forgejo_review_input(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-review-publish-execute-token-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let result = run_cli(&string_args(&[
+            "review",
+            "--input",
+            &input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--publish-execute",
+        ]));
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_file(&config_path);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "forgejo.token.env",
+                ..
+            })
+        ));
         Ok(())
     }
 

@@ -79,11 +79,13 @@ requests; `--hermes-execute` runs them through the bounded Hermes CLI client and
 returns only validated typed responses. `--publish-dry-run` validates neutral
 review-comment and review-submission effects through an in-memory forge contract,
 including summary-fallback behavior, without resolving credentials or calling a
-provider. The Forgejo/Gitea shell adapter implements the corresponding real
-provider path by posting bounded authenticated issue-thread comments for neutral
-review comments and summaries after repository, capability, token, and draft
-validation. It does not claim inline provider review threads until Changebot has
-provider-specific commit/position metadata.
+provider. `--publish-execute` requires explicit enabled provider config, validates
+that the review repository matches the configured Forgejo/Gitea repository, then
+resolves the token and posts bounded authenticated issue-thread comments for
+neutral review comments and summaries. It fails closed for missing config,
+disabled publication, repository mismatch, unsupported provider patch effects,
+missing credentials, or provider errors. It does not claim inline provider review
+threads until Changebot has provider-specific commit/position metadata.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
