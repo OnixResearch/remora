@@ -1,4 +1,4 @@
-use depbot_core::{
+use changebot_core::{
     ChangeRequestDraft, Effect, ForgeCapabilities, HermesRequest, ManifestObservation,
     RepositoryRef, Result, ReviewCommentDraft, ReviewFinding, ReviewPatchDraft, ReviewSummaryDraft,
     UpdateCandidate,

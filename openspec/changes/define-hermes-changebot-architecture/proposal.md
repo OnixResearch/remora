@@ -1,10 +1,10 @@
 ## Why
 
-`depbot` needs a durable product architecture before implementation grows around one forge, one package manager, or one Hermes integration mode. The goal is a forge-agnostic change automation bot whose first workflows are Dependabot-like dependency updates and CodeRabbit-like code review / CI triage. It uses Hermes where agents are useful, while preserving a deterministic Rust core that can be tested without network, filesystem, wall-clock, forge APIs, or Hermes calls.
+`changebot` needs a durable product architecture before implementation grows around one forge, one package manager, or one Hermes integration mode. The goal is a forge-agnostic change automation bot whose first workflows are Dependabot-like dependency updates and CodeRabbit-like code review / CI triage. It uses Hermes where agents are useful, while preserving a deterministic Rust core that can be tested without network, filesystem, wall-clock, forge APIs, or Hermes calls.
 
 ## What Changes
 
-- **Architecture boundary:** Define `depbot-core` as the functional core and `depbot-std` as the imperative shell.
+- **Architecture boundary:** Define `changebot-core` as the functional core and `changebot-std` as the imperative shell.
 - **Forge agnosticism:** Require neutral repository/change-request abstractions before adding GitHub, GitLab, Forgejo/Gitea, or patch/email adapters.
 - **Dependency updates:** Specify manifest discovery, update planning, risk classification, batching, and check policy as pure planning data.
 - **Code review:** Specify CodeRabbit-style diff review, review comments, suggested patches, and CI failure triage as bounded workflow planning data.
@@ -19,7 +19,7 @@
 - `dependency-updates`: Forge-neutral update planning and check selection.
 - `code-review`: Forge-neutral review planning, findings, comments, suggested patches, and CI failure triage.
 - `forge-integration`: Replaceable forge adapters for opening, reviewing, and updating change requests.
-- `hermes-orchestration`: Scheduled and operator-driven Hermes workflows around `depbot`.
+- `hermes-orchestration`: Scheduled and operator-driven Hermes workflows around `changebot`.
 
 ## Scope
 

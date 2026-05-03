@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use depbot_core::{ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate};
+use changebot_core::{ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,7 +134,7 @@ pub struct PreparedChangeRequestDraft {
     pub title: String,
     pub body: String,
     pub branch_name: String,
-    pub mode: depbot_core::PublicationMode,
+    pub mode: changebot_core::PublicationMode,
     pub changed_file_count: u32,
     pub changed_files: Vec<String>,
     pub diff_stat: String,
@@ -375,9 +375,9 @@ fn prepare_isolated_git_commit(
         root,
         &[
             "-c",
-            "user.name=Depbot",
+            "user.name=Changebot",
             "-c",
-            "user.email=depbot@example.invalid",
+            "user.email=changebot@example.invalid",
             "commit",
             "-m",
             &subject,
@@ -436,7 +436,7 @@ fn generated_commit_subject(plan: &CommandExecutionPlan) -> Result<String> {
             continue;
         };
         validate_non_empty("change_request.title", &draft.title)?;
-        return Ok(format!("depbot: {}", draft.title));
+        return Ok(format!("changebot: {}", draft.title));
     }
     Err(Error::InvalidPolicy {
         field: "change_request.title",
@@ -1310,7 +1310,7 @@ fn patch_path_for_branch(root: &Path, branch_name: &str) -> Result<PathBuf> {
         safe_name.push('-');
     }
     validate_non_empty("patch_branch_name", &safe_name)?;
-    Ok(root.join(format!("depbot-{safe_name}.patch")))
+    Ok(root.join(format!("changebot-{safe_name}.patch")))
 }
 
 fn push_ref_resolves_check(checks: &mut Vec<WorkspacePreflightCheck>, root: &Path, base_ref: &str) {
@@ -1459,7 +1459,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use depbot_core::{
+    use changebot_core::{
         CheckCommand, DependencyName, PublicationMode, RiskLevel, UpdateKind, VersionText,
     };
 
@@ -1471,7 +1471,7 @@ mod tests {
     fn plans_executable_cargo_update_branch_commands() -> std::result::Result<(), String> {
         let root = create_test_directory("plans_executable_cargo_update_branch_commands")?;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/serde-1.0.1".to_owned(),
+            branch_name: "changebot/serde-1.0.1".to_owned(),
             updates: vec![sample_cargo_update()],
         }];
 
@@ -1506,7 +1506,7 @@ mod tests {
         let mut update = sample_cargo_update();
         update.ecosystem = Ecosystem::Npm;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/not-cargo".to_owned(),
+            branch_name: "changebot/not-cargo".to_owned(),
             updates: vec![update],
         }];
 
@@ -1533,7 +1533,7 @@ mod tests {
         let mut update = sample_cargo_update();
         update.manifest_path = "../Cargo.toml".to_owned();
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/path".to_owned(),
+            branch_name: "changebot/path".to_owned(),
             updates: vec![update],
         }];
 
@@ -1559,7 +1559,7 @@ mod tests {
         let root = create_test_directory("preflight_ready_for_clean_git_workspace")?;
         initialize_git_repository(&root)?;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/serde-1.0.1".to_owned(),
+            branch_name: "changebot/serde-1.0.1".to_owned(),
             updates: vec![sample_cargo_update()],
         }];
 
@@ -1589,7 +1589,7 @@ mod tests {
         initialize_git_repository(&root)?;
         fs::write(root.join("dirty.txt"), "untracked\n").map_err(|error| error.to_string())?;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/serde-1.0.1".to_owned(),
+            branch_name: "changebot/serde-1.0.1".to_owned(),
             updates: vec![sample_cargo_update()],
         }];
 
@@ -1613,8 +1613,8 @@ mod tests {
         let root = create_test_directory("preflight_blocks_deferred_effects")?;
         initialize_git_repository(&root)?;
         let effects = vec![Effect::AskHermes {
-            request: depbot_core::HermesRequest {
-                purpose: depbot_core::HermesPurpose::AssessUpdateRisk,
+            request: changebot_core::HermesRequest {
+                purpose: changebot_core::HermesPurpose::AssessUpdateRisk,
                 prompt: "assess update risk".to_owned(),
                 context: "serde 1.0.0 -> 1.0.1".to_owned(),
                 response_schema: "risk".to_owned(),
@@ -1648,7 +1648,7 @@ mod tests {
         let worktree_root = root.with_extension("worktree");
         let _ = fs::remove_dir_all(&worktree_root);
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/serde-1.0.1".to_owned(),
+            branch_name: "changebot/serde-1.0.1".to_owned(),
             updates: vec![sample_cargo_update()],
         }];
 
@@ -1699,7 +1699,7 @@ mod tests {
         let _ = fs::remove_dir_all(&worktree_root);
         fs::create_dir_all(&worktree_root).map_err(|error| error.to_string())?;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "depbot/serde-1.0.1".to_owned(),
+            branch_name: "changebot/serde-1.0.1".to_owned(),
             updates: vec![sample_cargo_update()],
         }];
 
@@ -1772,9 +1772,9 @@ mod tests {
             &root,
             &[
                 "-c",
-                "user.name=Depbot Test",
+                "user.name=Changebot Test",
                 "-c",
-                "user.email=depbot@example.invalid",
+                "user.email=changebot@example.invalid",
                 "commit",
                 "-q",
                 "-m",
@@ -1827,11 +1827,11 @@ mod tests {
         update.target_version.value = fixture.new_revision.clone();
         let effects = vec![
             Effect::WriteUpdateBranch {
-                branch_name: "depbot/dep-fixture-git".to_owned(),
+                branch_name: "changebot/dep-fixture-git".to_owned(),
                 updates: vec![update],
             },
             Effect::RunChecks {
-                branch_name: "depbot/dep-fixture-git".to_owned(),
+                branch_name: "changebot/dep-fixture-git".to_owned(),
                 checks: vec![CheckCommand {
                     command: "cargo check --manifest-path Cargo.toml --offline".to_owned(),
                 }],
@@ -1839,8 +1839,8 @@ mod tests {
             Effect::OpenChangeRequest {
                 draft: ChangeRequestDraft {
                     title: "Update dep-fixture".to_owned(),
-                    body: "Generated by depbot.".to_owned(),
-                    branch_name: "depbot/dep-fixture-git".to_owned(),
+                    body: "Generated by changebot.".to_owned(),
+                    branch_name: "changebot/dep-fixture-git".to_owned(),
                     mode: PublicationMode::DraftChangeRequest,
                 },
             },
@@ -1882,16 +1882,16 @@ mod tests {
         let Some(prepared_commit) = report.prepared_commit.as_ref() else {
             return Err("missing prepared git commit".to_owned());
         };
-        assert_eq!(prepared_commit.branch_name, "depbot/dep-fixture-git");
+        assert_eq!(prepared_commit.branch_name, "changebot/dep-fixture-git");
         assert_eq!(prepared_commit.committed_file_count, 1);
-        assert_eq!(prepared_commit.subject, "depbot: Update dep-fixture");
+        assert_eq!(prepared_commit.subject, "changebot: Update dep-fixture");
         assert_eq!(prepared_commit.commit_id.len(), 40);
         assert_eq!(report.change_request_drafts.len(), 1);
         let Some(draft) = report.change_request_drafts.first() else {
             return Err("missing prepared change request draft".to_owned());
         };
         assert_eq!(draft.title, "Update dep-fixture");
-        assert_eq!(draft.branch_name, "depbot/dep-fixture-git");
+        assert_eq!(draft.branch_name, "changebot/dep-fixture-git");
         assert_eq!(draft.changed_file_count, 1);
         assert_eq!(
             draft.commit_id.as_deref(),
@@ -1899,7 +1899,7 @@ mod tests {
         );
         assert_eq!(
             draft.prepared_branch_name.as_deref(),
-            Some("depbot/dep-fixture-git")
+            Some("changebot/dep-fixture-git")
         );
         assert!(draft.body.contains("Verified workspace summary"));
         assert!(!worktree_root.exists());
@@ -1922,8 +1922,8 @@ mod tests {
                     deferred_reason: None,
                     change_request_draft: Some(ChangeRequestDraft {
                         title: "Update first".to_owned(),
-                        body: "Generated by depbot.".to_owned(),
-                        branch_name: "depbot/first".to_owned(),
+                        body: "Generated by changebot.".to_owned(),
+                        branch_name: "changebot/first".to_owned(),
                         mode: PublicationMode::DraftChangeRequest,
                     }),
                 },
@@ -1934,8 +1934,8 @@ mod tests {
                     deferred_reason: None,
                     change_request_draft: Some(ChangeRequestDraft {
                         title: "Update second".to_owned(),
-                        body: "Generated by depbot.".to_owned(),
-                        branch_name: "depbot/second".to_owned(),
+                        body: "Generated by changebot.".to_owned(),
+                        branch_name: "changebot/second".to_owned(),
                         mode: PublicationMode::DraftChangeRequest,
                     }),
                 },
@@ -2125,16 +2125,16 @@ mod tests {
             create_test_directory("plans_check_commands_and_prepares_change_request_drafts")?;
         let effects = vec![
             Effect::RunChecks {
-                branch_name: "depbot/check".to_owned(),
+                branch_name: "changebot/check".to_owned(),
                 checks: vec![CheckCommand {
                     command: "cargo check --workspace --all-targets".to_owned(),
                 }],
             },
             Effect::OpenChangeRequest {
-                draft: depbot_core::ChangeRequestDraft {
+                draft: changebot_core::ChangeRequestDraft {
                     title: "Update serde".to_owned(),
-                    body: "Generated by depbot.".to_owned(),
-                    branch_name: "depbot/check".to_owned(),
+                    body: "Generated by changebot.".to_owned(),
+                    branch_name: "changebot/check".to_owned(),
                     mode: PublicationMode::PatchSeries,
                 },
             },
@@ -2244,9 +2244,9 @@ mod tests {
             root,
             &[
                 "-c",
-                "user.name=Depbot Test",
+                "user.name=Changebot Test",
                 "-c",
-                "user.email=depbot@example.invalid",
+                "user.email=changebot@example.invalid",
                 "commit",
                 "-q",
                 "-m",
@@ -2287,7 +2287,8 @@ mod tests {
 
     fn create_test_directory(name: &str) -> std::result::Result<PathBuf, String> {
         let id = NEXT_TEST_DIRECTORY_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("depbot-{name}-{}-{id}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("changebot-{name}-{}-{id}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         }
@@ -2406,9 +2407,9 @@ mod tests {
             root,
             &[
                 "-c",
-                "user.name=Depbot Test",
+                "user.name=Changebot Test",
                 "-c",
-                "user.email=depbot@example.invalid",
+                "user.email=changebot@example.invalid",
                 "commit",
                 "-q",
                 "-m",

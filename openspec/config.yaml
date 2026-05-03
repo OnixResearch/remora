@@ -1,5 +1,5 @@
 project:
-  name: depbot
+  name: changebot
   description: Hermes-powered, forge-agnostic change automation bot
   language: rust
   schema: spec-driven
@@ -12,7 +12,7 @@ domains:
   - hermes-orchestration
 
 context: |
-  depbot is a forge-agnostic change automation bot implemented as a Rust CLI/service.
+  changebot is a forge-agnostic change automation bot implemented as a Rust CLI/service.
   Its first workflows are Dependabot-style dependency updates and CodeRabbit-style
   code review / CI triage. It follows functional-core / imperative-shell architecture
   and Tiger Style. Core crates remain deterministic and forge-agnostic; shell crates

@@ -465,11 +465,11 @@ mod tests {
             draft: ChangeRequestDraft {
                 title: String::from("Update serde"),
                 body: String::from("Summary and verification."),
-                branch_name: String::from("depbot/update-1"),
+                branch_name: String::from("changebot/update-1"),
                 mode: PublicationMode::DraftChangeRequest,
             },
             risk_summary: String::from("low risk"),
-            verification_plan: vec![String::from("cargo test -p depbot-core")],
+            verification_plan: vec![String::from("cargo test -p changebot-core")],
             escalation_notes: vec![String::from("none")],
         };
 

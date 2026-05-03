@@ -11,6 +11,6 @@ pub use commands::*;
 pub use forge_contract::*;
 pub use shell::*;
 
-pub fn run() -> depbot_core::error::Result<String> {
-    Ok(depbot_core::startup_message().to_owned())
+pub fn run() -> changebot_core::error::Result<String> {
+    Ok(changebot_core::startup_message().to_owned())
 }

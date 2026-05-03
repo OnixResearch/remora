@@ -1,6 +1,6 @@
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    match depbot::cli::run_cli(&args) {
+    match changebot::cli::run_cli(&args) {
         Ok(output) => println!("{output}"),
         Err(error) => {
             eprintln!("{error}");

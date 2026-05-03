@@ -1,28 +1,28 @@
-# Depbot Operator Policy
+# Changebot Operator Policy
 
-This policy is the repo-local Hermes operating guide for running depbot from cron or another scheduler. It is intentionally forge-neutral and uses `ChangeRequest` terminology.
+This policy is the repo-local Hermes operating guide for running changebot from cron or another scheduler. It is intentionally forge-neutral and uses `ChangeRequest` terminology.
 
 ## Scope
 
-Depbot automates two workflows:
+Changebot automates two workflows:
 
 1. Dependency updates: scan manifests, plan bounded updates, update branches or patch series, run checks, and prepare ChangeRequest drafts.
 2. Code review: inspect ChangeRequest diffs, summarize intent and risk, produce bounded findings, suggest patches, and triage failing checks.
 
-Hermes assists with synthesis and review reasoning only through validated shell effects. Deterministic planning remains in `depbot-core`.
+Hermes assists with synthesis and review reasoning only through validated shell effects. Deterministic planning remains in `changebot-core`.
 
 ## Cron entrypoints
 
 Use the CLI first; do not require a Hermes plugin for routine operation.
 
 ```bash
-depbot scan --root <repo> --max-depth 12 --max-manifests 256
+changebot scan --root <repo> --max-depth 12 --max-manifests 256
 
-depbot plan --input <plan-input.json>
+changebot plan --input <plan-input.json>
 
-depbot apply --plan <plan.json> --dry-run
+changebot apply --plan <plan.json> --dry-run
 
-depbot report --plan <plan.json>
+changebot report --plan <plan.json>
 ```
 
 Until concrete Git/forge/check clients are configured, `apply` MUST remain dry-run only.
@@ -64,11 +64,11 @@ Avoid this style:
 - Broad praise or noisy commentary.
 - Unbounded lists of low-confidence findings.
 - Publishing low-confidence findings as inline comments.
-- Claiming checks passed unless depbot has recorded check evidence.
+- Claiming checks passed unless changebot has recorded check evidence.
 
 ## Verification expectations
 
-Before publishing or recommending a ChangeRequest, depbot should record:
+Before publishing or recommending a ChangeRequest, changebot should record:
 
 - Manifest paths and lockfile relationship discovered during scan.
 - Planned update groups and reasons for isolation or batching.
@@ -80,13 +80,13 @@ Preferred Rust verification commands for this repository:
 
 ```bash
 nix develop -c cargo fmt --all
-nix develop -c cargo test -p depbot-core
-nix develop -c cargo test -p depbot-std
-nix develop -c cargo test -p depbot
+nix develop -c cargo test -p changebot-core
+nix develop -c cargo test -p changebot-std
+nix develop -c cargo test -p changebot
 nix develop -c cargo check --workspace --all-targets
 nix develop -c cargo clippy --workspace --all-targets -- -D warnings
 nix develop -c cargo nextest run --workspace
-openspec validate define-hermes-depbot-architecture --json
+openspec validate define-hermes-changebot-architecture --json
 ```
 
 Run `nix flake check -L` before committing implementation slices that affect build, dependencies, CLI behavior, or Nix outputs.
@@ -134,5 +134,5 @@ The shell MUST validate generated descriptions before publication and MUST NOT p
 ## Suggested Hermes cron prompt
 
 ```text
-Run depbot for the configured repository using the repo-local operator policy in docs/operator-policy.md. Use depbot CLI JSON output as the source of truth. Keep actions bounded. Do not publish non-dry-run effects unless concrete shell clients and credentials are explicitly configured. Report scanned manifests, planned groups, verification evidence, escalations, and the next safest action.
+Run changebot for the configured repository using the repo-local operator policy in docs/operator-policy.md. Use changebot CLI JSON output as the source of truth. Keep actions bounded. Do not publish non-dry-run effects unless concrete shell clients and credentials are explicitly configured. Report scanned manifests, planned groups, verification evidence, escalations, and the next safest action.
 ```

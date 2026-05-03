@@ -1,1 +1,1 @@
-pub use depbot_core::error::*;
+pub use changebot_core::error::*;

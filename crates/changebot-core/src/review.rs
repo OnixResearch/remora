@@ -519,7 +519,7 @@ fn comment_from_finding(
 }
 
 fn review_summary(findings: &[ReviewFinding]) -> String {
-    let mut summary = String::from("depbot review summary:");
+    let mut summary = String::from("changebot review summary:");
     for finding in findings {
         summary.push(' ');
         summary.push_str(&finding.category);

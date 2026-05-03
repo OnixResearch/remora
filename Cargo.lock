@@ -3,18 +3,18 @@
 version = 4
 
 [[package]]
-name = "depbot"
+name = "changebot"
 version = "0.1.0"
 dependencies = [
- "depbot-core",
- "depbot-std",
+ "changebot-core",
+ "changebot-std",
  "serde",
  "serde_json",
  "snafu",
 ]
 
 [[package]]
-name = "depbot-core"
+name = "changebot-core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -23,10 +23,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "depbot-std"
+name = "changebot-std"
 version = "0.1.0"
 dependencies = [
- "depbot-core",
+ "changebot-core",
  "serde",
  "snafu",
  "toml_edit",

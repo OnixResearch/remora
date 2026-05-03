@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use depbot_core::{
+use changebot_core::{
     DependencyDeclaration, DependencyName, Ecosystem, Error, ManifestDiagnostic,
     ManifestObservation, RepositoryRef, Result, VersionText,
 };
@@ -269,7 +269,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use depbot_core::{BranchName, ForgeKind};
+    use changebot_core::{BranchName, ForgeKind};
 
     use super::*;
 
@@ -430,7 +430,8 @@ proptest = "1"
 
     fn create_test_directory(name: &str) -> std::result::Result<PathBuf, String> {
         let id = NEXT_TEST_DIRECTORY_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("depbot-{name}-{}-{id}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("changebot-{name}-{}-{id}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
         }

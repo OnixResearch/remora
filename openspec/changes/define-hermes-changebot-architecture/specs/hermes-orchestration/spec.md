@@ -2,12 +2,12 @@
 
 ### Requirement: CLI-Service First Integration [r[hermes-orchestration.cli-service-first]]
 
-`depbot` SHALL expose CLI/service commands that can run without a Hermes plugin. Hermes cron and external schedulers SHALL be able to invoke those commands directly.
+`changebot` SHALL expose CLI/service commands that can run without a Hermes plugin. Hermes cron and external schedulers SHALL be able to invoke those commands directly.
 
 #### Scenario: Cron invokes scan [r[hermes-orchestration.cli-service-first.scenario.cron-scan]]
 
 - GIVEN a configured repository set and schedule
-- WHEN Hermes cron invokes `depbot scan` or an equivalent command
+- WHEN Hermes cron invokes `changebot scan` or an equivalent command
 - THEN the command produces a bounded report of planned, applied, skipped, and escalated updates
 - AND it does not require an installed Hermes plugin
 
@@ -18,7 +18,7 @@ The system MUST support a Hermes skill or project policy artifact that describes
 #### Scenario: Skill guides human-facing review [r[hermes-orchestration.skill-policy.scenario.review-guidance]]
 
 - GIVEN the shell asks Hermes to draft a change-request description
-- WHEN a depbot operator skill is loaded
+- WHEN a changebot operator skill is loaded
 - THEN the prompt includes update policy, verification expectations, and review tone
 - AND the generated description is validated before publication
 
@@ -63,7 +63,7 @@ The system MUST support repo-local Nickel policy for external operator configura
 - GIVEN Hermes responses, planning invariants, and forge capability checks
 - WHEN external policy is loaded from Nickel-exported JSON
 - THEN core validation still occurs in Rust before publication or effect execution
-- AND Nickel does not become a dependency of the deterministic `depbot-core` hot path
+- AND Nickel does not become a dependency of the deterministic `changebot-core` hot path
 
 ### Requirement: Plugin Deferred Until UX Gap [r[hermes-orchestration.plugin-deferred]]
 

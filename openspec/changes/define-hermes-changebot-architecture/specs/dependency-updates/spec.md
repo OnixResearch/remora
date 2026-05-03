@@ -54,7 +54,7 @@ The shell MUST translate dependency update effects into bounded executable comma
 #### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
 
 - GIVEN a dependency update plan with a Cargo update branch effect, check effect, and patch-series effect
-- WHEN `depbot apply --dry-run` evaluates the plan
+- WHEN `changebot apply --dry-run` evaluates the plan
 - THEN it reports the Git branch command, Cargo update commands, check commands, patch-series command, and any forge-neutral change request draft preparation that would run
 - AND Hermes, escalation, and concrete review publication effects remain explicitly deferred until concrete clients are configured
 
@@ -75,7 +75,7 @@ The shell MUST translate dependency update effects into bounded executable comma
 #### Scenario: Isolated worktree planning protects the operator checkout [r[dependency-updates.executable-update-effects.scenario.isolated-worktree]]
 
 - GIVEN an executable update plan and an explicit isolated Git worktree path
-- WHEN `depbot apply --dry-run` builds the execution plan
+- WHEN `changebot apply --dry-run` builds the execution plan
 - THEN it reports setup commands for `git worktree add`, runs mutating package commands in the isolated worktree path, and reports cleanup commands when cleanup is enabled
 - AND it fails closed when the worktree target already exists or the base ref cannot be resolved
 
@@ -89,7 +89,7 @@ The shell MUST translate dependency update effects into bounded executable comma
 
 #### Scenario: Guarded CLI execution is isolated [r[dependency-updates.executable-update-effects.scenario.guarded-isolated-execution]]
 
-- GIVEN an executable update plan and `depbot apply --execute`
+- GIVEN an executable update plan and `changebot apply --execute`
 - WHEN the operator omits `--isolated-worktree`
 - THEN the CLI fails closed before running commands
 - AND when an isolated worktree is provided and preflight is ready, the CLI runs setup/effect/cleanup through the bounded command runner and returns a structured execution report

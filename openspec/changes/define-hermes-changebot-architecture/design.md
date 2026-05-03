@@ -1,13 +1,13 @@
 ## Context
 
-The repository already has a Rust workspace split into `depbot-core`, `depbot-std`, and the root binary. This change records the intended product architecture before adding updater and review logic. The user explicitly wants a Hermes-powered bot that is not GitHub-only, follows FCIS and Tiger Style, and can expand from Dependabot-style dependency updates into CodeRabbit-style code review.
+The repository already has a Rust workspace split into `changebot-core`, `changebot-std`, and the root binary. This change records the intended product architecture before adding updater and review logic. The user explicitly wants a Hermes-powered bot that is not GitHub-only, follows FCIS and Tiger Style, and can expand from Dependabot-style dependency updates into CodeRabbit-style code review.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
 - Make the default architecture CLI/service-first, with Hermes cron and skills as orchestration.
-- Keep `depbot-core` deterministic, bounded, and testable without side effects.
+- Keep `changebot-core` deterministic, bounded, and testable without side effects.
 - Support multiple forges through neutral interfaces and adapter conformance tests.
 - Model dependency update, code review, and CI triage as first-class change automation workflows.
 - Use Hermes for reasoning-heavy update and review work rather than simple deterministic parsing.
@@ -17,7 +17,7 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 - Build a hosted SaaS in the initial architecture.
 - Make GitHub the canonical domain model.
-- Put package-manager network access, Git operations, forge APIs, or Hermes requests in `depbot-core`.
+- Put package-manager network access, Git operations, forge APIs, or Hermes requests in `changebot-core`.
 - Require a plugin before the CLI/service proves the workflow.
 - Clone any one hosted review product's exact forge-specific UX or data model.
 
@@ -25,7 +25,7 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 ### 1. CLI/service first, plugin later
 
-**Choice:** `depbot` SHALL be implemented as a standalone Rust CLI/service first. Hermes cron and skills SHALL orchestrate it. A Hermes plugin MAY be added later for dashboard/UI/tool integration.
+**Choice:** `changebot` SHALL be implemented as a standalone Rust CLI/service first. Hermes cron and skills SHALL orchestrate it. A Hermes plugin MAY be added later for dashboard/UI/tool integration.
 
 **Rationale:** A CLI/service can run locally, in CI, in cron, or under any scheduler. It also keeps the product useful outside one Hermes deployment mode. Plugins are valuable for first-class UX, but premature plugin coupling would make core updater behavior harder to test and reuse.
 
@@ -33,7 +33,7 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 ### 2. Functional core, imperative shell
 
-**Choice:** `depbot-core` owns pure domain types and planning functions. It returns decisions and effects as data. `depbot-std` interprets those effects and performs filesystem, Git, network, forge, package-manager, wall-clock, scheduler, and Hermes operations.
+**Choice:** `changebot-core` owns pure domain types and planning functions. It returns decisions and effects as data. `changebot-std` interprets those effects and performs filesystem, Git, network, forge, package-manager, wall-clock, scheduler, and Hermes operations.
 
 **Rationale:** This follows FCIS and Tiger Style. It makes core behavior deterministic and enables exhaustive valid/invalid-path tests without mocks.
 
@@ -57,11 +57,11 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 ### 5. Change automation workflows
 
-**Choice:** `depbot-core` SHALL model workflows such as dependency updates, code review, CI failure triage, and security patching as neutral planning inputs and effect descriptions. Dependency updates are the first producer of changes; code review is the first consumer/evaluator of arbitrary change requests.
+**Choice:** `changebot-core` SHALL model workflows such as dependency updates, code review, CI failure triage, and security patching as neutral planning inputs and effect descriptions. Dependency updates are the first producer of changes; code review is the first consumer/evaluator of arbitrary change requests.
 
 **Rationale:** Dependabot and CodeRabbit-style behavior share the same infrastructure: observe repository state, plan bounded work, ask Hermes for reasoning-heavy analysis, run checks, and publish neutral forge effects. Treating them as workflows avoids building two products with duplicate scheduling, forge, Hermes, and policy layers.
 
-**Alternative:** Keep `depbot` narrowly scoped to dependency updates and create a separate review bot later. Rejected because it would duplicate forge adapters and make cross-workflow behavior such as "review my generated dependency update" harder to reason about.
+**Alternative:** Keep `changebot` narrowly scoped to dependency updates and create a separate review bot later. Rejected because it would duplicate forge adapters and make cross-workflow behavior such as "review my generated dependency update" harder to reason about.
 
 ### 6. Bounded batches and explicit policies
 
@@ -75,7 +75,7 @@ The repository already has a Rust workspace split into `depbot-core`, `depbot-st
 
 **Choice:** Repo-local Nickel files SHALL define typed, mergeable operator policy for bounds presets, grouping, forge capability assumptions, review tone, escalation thresholds, and verification gates. The CLI SHALL consume exported JSON and validate it again in Rust before planning.
 
-**Rationale:** Nickel is a good fit for environment/project configuration, defaults, and policy composition. Keeping `depbot-core` independent preserves `no_std`, deterministic planning, and fail-closed typed validation for untrusted Hermes or shell data.
+**Rationale:** Nickel is a good fit for environment/project configuration, defaults, and policy composition. Keeping `changebot-core` independent preserves `no_std`, deterministic planning, and fail-closed typed validation for untrusted Hermes or shell data.
 
 **Alternative:** Use Nickel for core planning invariants or Hermes response schemas. Rejected because those checks must remain close to the FCIS boundary in Rust and be covered by core invalid-path tests.
 

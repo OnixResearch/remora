@@ -16,14 +16,14 @@ expect_used = "deny"
 indexing_slicing = "deny"
 
 [package]
-name = "depbot"
+name = "changebot"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-depbot-core = { path = "crates/depbot-core" }
-depbot-std = { path = "crates/depbot-std" }
+changebot-core = { path = "crates/changebot-core" }
+changebot-std = { path = "crates/changebot-std" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snafu = "0.8"

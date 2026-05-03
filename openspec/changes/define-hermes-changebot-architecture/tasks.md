@@ -1,19 +1,19 @@
 ## Phase 1: Specification Foundation
 
-- [x] Add active OpenSpec change metadata, proposal, design, delta specs, and tasks for the Hermes-powered depbot architecture.
+- [x] Add active OpenSpec change metadata, proposal, design, delta specs, and tasks for the Hermes-powered changebot architecture.
 - [x] Verify the change package with the OpenSpec helper and fix structural findings.
 - [x] Commit the OpenSpec baseline before implementation.
 
 ## Phase 2: Core Domain Model
 
-- [x] Add `depbot-core` neutral types for repositories, dependency manifests, update candidates, update plans, change requests, check policy, risk assessments, and effect descriptions. Covers `r[architecture.functional-core-boundary]`, `r[dependency-updates.update-planning]`, and `r[forge-integration.neutral-model]`.
+- [x] Add `changebot-core` neutral types for repositories, dependency manifests, update candidates, update plans, change requests, check policy, risk assessments, and effect descriptions. Covers `r[architecture.functional-core-boundary]`, `r[dependency-updates.update-planning]`, and `r[forge-integration.neutral-model]`.
 - [x] Add invalid-path tests for bounds, unsupported capabilities, ambiguous policy, and malformed effect inputs. Covers `r[architecture.tigerstyle-bounds]`.
 - [x] Add serialization or snapshot tests for effect descriptions that the shell will interpret.
 
 ## Phase 3: Shell and Adapter Boundaries
 
-- [x] Add `depbot-std` traits or modules for Git, package ecosystem, forge, scheduler, and Hermes clients without leaking those dependencies into `depbot-core`.
-- [x] Add `depbot-core` workflow types for dependency updates, code review, CI failure triage, and security patching. Covers `r[architecture.workflow-model]`.
+- [x] Add `changebot-std` traits or modules for Git, package ecosystem, forge, scheduler, and Hermes clients without leaking those dependencies into `changebot-core`.
+- [x] Add `changebot-core` workflow types for dependency updates, code review, CI failure triage, and security patching. Covers `r[architecture.workflow-model]`.
 - [x] Add neutral review domain types for diff observations, review policy, review findings, comment drafts, and review publication effects. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
 - [x] Add invalid-path tests for oversized diffs, unsupported inline-comment capabilities, and low-confidence findings. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
 - [x] Add Hermes review response validation and CI repair-attempt exhaustion tests. Covers `r[code-review.hermes-assisted]` and `r[code-review.ci-failure-triage]`.
@@ -30,16 +30,16 @@
 ## Phase 4: Hermes Orchestration
 
 - [x] Add CLI commands for scan/plan/apply/report that can be run by Hermes cron. Covers `r[hermes-orchestration.cli-service-first]` with bounded root CLI command parsing, Cargo scan JSON output, plan JSON input/output, dry-run apply reports, and plan summaries.
-- [x] Add a depbot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules. Covers `r[hermes-orchestration.skill-policy]` with `docs/operator-policy.md` and README guidance for Hermes cron usage.
+- [x] Add a changebot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules. Covers `r[hermes-orchestration.skill-policy]` with `docs/operator-policy.md` and README guidance for Hermes cron usage.
 - [x] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, diff review, failing-check repair, suggested patches, and change-request descriptions. Covers `r[hermes-orchestration.validated-effects]` with typed core response models, purpose/variant checks, bounds validation, and invalid-path tests.
-- [x] Add Nickel-backed operator/runtime policy export and Rust CLI validation. Covers `r[hermes-orchestration.nickel-policy]` with typed Nickel contracts for bounds, grouping, forge capabilities, and review policy, plus `depbot config --input` and `plan --config` validation.
+- [x] Add Nickel-backed operator/runtime policy export and Rust CLI validation. Covers `r[hermes-orchestration.nickel-policy]` with typed Nickel contracts for bounds, grouping, forge capabilities, and review policy, plus `changebot config --input` and `plan --config` validation.
 - [ ] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap.
 
 ## Phase 5: Verification
 
 - [x] Run `cargo fmt --all`.
-- [x] Run `cargo test -p depbot-core`.
-- [x] Run `cargo test -p depbot-std`.
+- [x] Run `cargo test -p changebot-core`.
+- [x] Run `cargo test -p changebot-std`.
 - [x] Run `cargo check --workspace --all-targets`.
 - [x] Run `cargo clippy --workspace --all-targets -- -D warnings`.
 - [x] Run `cargo nextest run --workspace`.

@@ -1,6 +1,6 @@
-# Nickel schema for depbot operator policy.
-# Export this to JSON and pass it to `depbot config --input` or
-# `depbot plan --config`.
+# Nickel schema for changebot operator policy.
+# Export this to JSON and pass it to `changebot config --input` or
+# `changebot plan --config`.
 let Positive =
   std.contract.from_validator (fun value =>
     if std.is_number value && std.number.is_integer value && value > 0 then

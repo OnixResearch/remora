@@ -1,4 +1,4 @@
-use depbot_core::{
+use changebot_core::{
     HermesRequest, ManifestObservation, RepositoryRef, Result, ReviewFinding, UpdateCandidate,
 };
 

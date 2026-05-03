@@ -16,10 +16,10 @@ pub use hermes::*;
 pub use planning::*;
 pub use review::*;
 
-pub const PROGRAM_NAME: &str = "depbot";
+pub const PROGRAM_NAME: &str = "changebot";
 
 pub fn startup_message() -> &'static str {
-    "starting depbot"
+    "starting changebot"
 }
 
 #[cfg(test)]
@@ -499,7 +499,7 @@ mod tests {
         ChangeRequestRef {
             id: String::from("cr-1"),
             title: String::from("Update serde"),
-            source_branch: String::from("depbot/update-1"),
+            source_branch: String::from("changebot/update-1"),
             target_branch: String::from("main"),
         }
     }

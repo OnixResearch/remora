@@ -2,7 +2,7 @@
 
 ### Requirement: Functional Core Boundary [r[architecture.functional-core-boundary]]
 
-`depbot-core` MUST contain deterministic domain types and planning functions only. It MUST NOT perform filesystem, network, Git, forge API, scheduler, wall-clock, package-manager, or Hermes operations.
+`changebot-core` MUST contain deterministic domain types and planning functions only. It MUST NOT perform filesystem, network, Git, forge API, scheduler, wall-clock, package-manager, or Hermes operations.
 
 #### Scenario: Core emits effects as data [r[architecture.functional-core-boundary.scenario.effects-as-data]]
 
@@ -20,7 +20,7 @@
 
 ### Requirement: Imperative Shell Boundary [r[architecture.imperative-shell-boundary]]
 
-`depbot-std` and the root binary SHALL perform all side effects by interpreting core effect descriptions and feeding validated observations back into the core.
+`changebot-std` and the root binary SHALL perform all side effects by interpreting core effect descriptions and feeding validated observations back into the core.
 
 #### Scenario: Shell interprets effects [r[architecture.imperative-shell-boundary.scenario.interprets-effects]]
 

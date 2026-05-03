@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use depbot_core::{
+use changebot_core::{
     ChangeRequestDraft, Error, ForgeCapabilities, PublicationMode, RepositoryRef, Result,
     ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft, UpdateCandidate,
 };
@@ -281,7 +281,9 @@ fn neutral_url(id: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use depbot_core::{BranchName, Effect, ForgeKind, LineRange, PublicationMode, ReviewSeverity};
+    use changebot_core::{
+        BranchName, Effect, ForgeKind, LineRange, PublicationMode, ReviewSeverity,
+    };
 
     use super::*;
     use crate::shell::{ShellObservation, interpret_effects};
@@ -298,7 +300,7 @@ mod tests {
         let draft = ChangeRequestDraft {
             title: "Update serde".to_owned(),
             body: "Applies a bounded dependency update.".to_owned(),
-            branch_name: "depbot/serde".to_owned(),
+            branch_name: "changebot/serde".to_owned(),
             mode: PublicationMode::DraftChangeRequest,
         };
 
@@ -314,7 +316,7 @@ mod tests {
             return Err("missing recorded change request".to_owned());
         };
         assert_eq!(recorded.title, "Update serde");
-        assert_eq!(recorded.branch_name, "depbot/serde");
+        assert_eq!(recorded.branch_name, "changebot/serde");
         assert!(!recorded.id.contains("github"));
         assert!(!recorded.id.contains("pull"));
 

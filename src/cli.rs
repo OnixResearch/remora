@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use depbot_core::{
+use changebot_core::{
     BranchName, CheckCommand, Effect, ForgeCapabilities, ForgeKind, PlanningInput, PublicationMode,
     RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
 };
-use depbot_std::{
+use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, CommandExecutionReport,
     CommandRunnerLimits, ExecutablePlanLimits, GitWorktreeIsolationRequest,
     build_command_execution_plan, build_isolated_git_worktree_execution_plan,
@@ -28,7 +28,7 @@ struct ScanReport {
     command: String,
     root: String,
     manifest_count: u32,
-    manifests: Vec<depbot_core::ManifestObservation>,
+    manifests: Vec<changebot_core::ManifestObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,7 +148,7 @@ fn run_apply(args: &[String]) -> Result<String> {
     let root = options
         .path_value("--root")?
         .unwrap_or_else(|| PathBuf::from("."));
-    let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
+    let plan: changebot_core::UpdatePlan = read_json_file(&input_path)?;
     let effect_count = bounded_u32(plan.effects.len())?;
     let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
     let execution_report = if should_execute {
@@ -221,7 +221,7 @@ fn run_config(args: &[String]) -> Result<String> {
 fn run_report(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let input_path = require_path(&options, "--plan")?;
-    let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
+    let plan: changebot_core::UpdatePlan = read_json_file(&input_path)?;
     let mut details = Vec::with_capacity(plan.groups.len().saturating_add(2));
     details.push(format!(
         "repository={}/{}",
@@ -318,29 +318,30 @@ fn read_json_file<T>(path: &PathBuf) -> Result<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    let metadata = fs::metadata(path).map_err(|error| depbot_core::Error::InvalidPolicy {
+    let metadata = fs::metadata(path).map_err(|error| changebot_core::Error::InvalidPolicy {
         field: "input_file",
         reason: error.to_string(),
     })?;
     if metadata.len() > MAX_INPUT_FILE_BYTES {
-        return Err(depbot_core::Error::BoundExceeded {
+        return Err(changebot_core::Error::BoundExceeded {
             field: "input_file_bytes",
             actual: u32::MAX,
             max: u32::try_from(MAX_INPUT_FILE_BYTES).unwrap_or(u32::MAX),
         });
     }
-    let content = fs::read_to_string(path).map_err(|error| depbot_core::Error::InvalidPolicy {
-        field: "input_file",
-        reason: error.to_string(),
-    })?;
-    serde_json::from_str(&content).map_err(|error| depbot_core::Error::InvalidPolicy {
+    let content =
+        fs::read_to_string(path).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "input_file",
+            reason: error.to_string(),
+        })?;
+    serde_json::from_str(&content).map_err(|error| changebot_core::Error::InvalidPolicy {
         field: "input_json",
         reason: error.to_string(),
     })
 }
 
 fn rest_args(args: &[String]) -> Result<&[String]> {
-    args.get(1..).ok_or(depbot_core::Error::InvalidPolicy {
+    args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
         field: "argument",
         reason: "missing command arguments".to_owned(),
     })
@@ -431,7 +432,7 @@ pub fn default_repository() -> RepositoryRef {
 
 fn validate_arg_count(args: &[String]) -> Result<()> {
     if args.len() > MAX_CLI_ARGS {
-        return Err(depbot_core::Error::BoundExceeded {
+        return Err(changebot_core::Error::BoundExceeded {
             field: "cli_args",
             actual: bounded_u32(args.len())?,
             max: u32::try_from(MAX_CLI_ARGS).unwrap_or(u32::MAX),
@@ -441,7 +442,7 @@ fn validate_arg_count(args: &[String]) -> Result<()> {
 }
 
 fn bounded_u32(value: usize) -> Result<u32> {
-    u32::try_from(value).map_err(|_error| depbot_core::Error::BoundExceeded {
+    u32::try_from(value).map_err(|_error| changebot_core::Error::BoundExceeded {
         field: "usize_to_u32",
         actual: u32::MAX,
         max: u32::MAX,
@@ -452,28 +453,28 @@ fn to_json<T>(value: &T) -> Result<String>
 where
     T: Serialize,
 {
-    serde_json::to_string_pretty(value).map_err(|error| depbot_core::Error::InvalidPolicy {
+    serde_json::to_string_pretty(value).map_err(|error| changebot_core::Error::InvalidPolicy {
         field: "json_output",
         reason: error.to_string(),
     })
 }
 
 fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T> {
-    Err(depbot_core::Error::InvalidPolicy {
+    Err(changebot_core::Error::InvalidPolicy {
         field,
         reason: reason.into(),
     })
 }
 
 fn help_text() -> String {
-    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use depbot_core::{DependencyName, Ecosystem, RiskLevel, UpdateKind, VersionText};
+    use changebot_core::{DependencyName, Ecosystem, RiskLevel, UpdateKind, VersionText};
 
     fn string_args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -524,9 +525,9 @@ mod tests {
 
     #[test]
     fn scan_discovers_cargo_manifest() -> Result<()> {
-        let root = std::env::temp_dir().join("depbot-cli-scan");
+        let root = std::env::temp_dir().join("changebot-cli-scan");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
             reason: error.to_string(),
         })?;
@@ -534,7 +535,7 @@ mod tests {
             root.join("Cargo.toml"),
             "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nserde = \"1\"\n",
         )
-        .map_err(|error| depbot_core::Error::InvalidPolicy {
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -554,14 +555,14 @@ mod tests {
 
     #[test]
     fn apply_requires_explicit_mode() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("depbot-cli-apply-plan.json");
-        let input = depbot_core::UpdatePlan {
+        let temp_path = std::env::temp_dir().join("changebot-cli-apply-plan.json");
+        let input = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
             effects: Vec::new(),
         };
         let json = to_json(&input)?;
-        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -574,9 +575,9 @@ mod tests {
 
     #[test]
     fn config_validates_exported_operator_policy() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("depbot-cli-config.json");
+        let temp_path = std::env::temp_dir().join("changebot-cli-config.json");
         let json = to_json(&sample_operator_config())?;
-        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -590,11 +591,11 @@ mod tests {
 
     #[test]
     fn config_rejects_unbounded_review_confidence() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("depbot-cli-bad-config.json");
+        let temp_path = std::env::temp_dir().join("changebot-cli-bad-config.json");
         let mut config = sample_operator_config();
         config.review.min_confidence_to_comment = 101;
         let json = to_json(&config)?;
-        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -607,13 +608,13 @@ mod tests {
 
     #[test]
     fn apply_dry_run_reports_executable_update_commands() -> Result<()> {
-        let root = std::env::temp_dir().join("depbot-cli-apply-executable");
+        let root = std::env::temp_dir().join("changebot-cli-apply-executable");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
             reason: error.to_string(),
         })?;
-        let temp_path = root.join("depbot-plan.json");
+        let temp_path = root.join("changebot-plan.json");
         let plan = plan_update_run(PlanningInput {
             repository: default_repository(),
             candidates: vec![sample_candidate()],
@@ -623,7 +624,7 @@ mod tests {
             observed_at_unix_ms: 1,
         })?;
         let json = to_json(&plan)?;
-        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -646,14 +647,14 @@ mod tests {
 
     #[test]
     fn apply_dry_run_reports_isolated_worktree_plan() -> Result<()> {
-        let root = std::env::temp_dir().join("depbot-cli-apply-isolated");
+        let root = std::env::temp_dir().join("changebot-cli-apply-isolated");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
             reason: error.to_string(),
         })?;
         let worktree_root = root.with_extension("isolated-worktree");
-        let temp_path = root.join("depbot-plan.json");
+        let temp_path = root.join("changebot-plan.json");
         let plan = plan_update_run(PlanningInput {
             repository: default_repository(),
             candidates: vec![sample_candidate()],
@@ -663,7 +664,7 @@ mod tests {
             observed_at_unix_ms: 1,
         })?;
         fs::write(&temp_path, to_json(&plan)?).map_err(|error| {
-            depbot_core::Error::InvalidPolicy {
+            changebot_core::Error::InvalidPolicy {
                 field: "test_file",
                 reason: error.to_string(),
             }
@@ -691,14 +692,14 @@ mod tests {
 
     #[test]
     fn apply_execute_requires_isolated_worktree() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("depbot-cli-apply-execute-direct.json");
-        let input = depbot_core::UpdatePlan {
+        let temp_path = std::env::temp_dir().join("changebot-cli-apply-execute-direct.json");
+        let input = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
             effects: Vec::new(),
         };
         fs::write(&temp_path, to_json(&input)?).map_err(|error| {
-            depbot_core::Error::InvalidPolicy {
+            changebot_core::Error::InvalidPolicy {
                 field: "test_file",
                 reason: error.to_string(),
             }
@@ -717,23 +718,23 @@ mod tests {
 
     #[test]
     fn apply_execute_runs_empty_isolated_plan_and_cleans_up() -> Result<()> {
-        let root = std::env::temp_dir().join("depbot-cli-apply-execute-isolated");
+        let root = std::env::temp_dir().join("changebot-cli-apply-execute-isolated");
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
             reason: error.to_string(),
         })?;
         initialize_git_repository_with_commit(&root)?;
         let worktree_root = root.with_extension("execute-worktree");
         let _ = fs::remove_dir_all(&worktree_root);
-        let temp_path = root.join("depbot-plan.json");
-        let plan = depbot_core::UpdatePlan {
+        let temp_path = root.join("changebot-plan.json");
+        let plan = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
             effects: Vec::new(),
         };
         fs::write(&temp_path, to_json(&plan)?).map_err(|error| {
-            depbot_core::Error::InvalidPolicy {
+            changebot_core::Error::InvalidPolicy {
                 field: "test_file",
                 reason: error.to_string(),
             }
@@ -759,7 +760,7 @@ mod tests {
         assert!(output.contains("\"mode\": \"execute\""));
         assert!(output.contains("\"status\": \"Succeeded\""));
         assert!(!worktree_root.exists());
-        fs::remove_dir_all(root).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::remove_dir_all(root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
             reason: error.to_string(),
         })?;
@@ -768,7 +769,7 @@ mod tests {
 
     #[test]
     fn report_summarizes_plan() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("depbot-cli-report-plan.json");
+        let temp_path = std::env::temp_dir().join("changebot-cli-report-plan.json");
         let plan = plan_update_run(PlanningInput {
             repository: default_repository(),
             candidates: vec![sample_candidate()],
@@ -778,7 +779,7 @@ mod tests {
             observed_at_unix_ms: 1,
         })?;
         let json = to_json(&plan)?;
-        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+        fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
             reason: error.to_string(),
         })?;
@@ -793,7 +794,7 @@ mod tests {
     fn initialize_git_repository_with_commit(root: &Path) -> Result<()> {
         run_git(root, &["init", "-q"])?;
         fs::write(root.join("README.md"), "fixture\n").map_err(|error| {
-            depbot_core::Error::InvalidPolicy {
+            changebot_core::Error::InvalidPolicy {
                 field: "test_file",
                 reason: error.to_string(),
             }
@@ -803,9 +804,9 @@ mod tests {
             root,
             &[
                 "-c",
-                "user.name=Depbot Test",
+                "user.name=Changebot Test",
                 "-c",
-                "user.email=depbot@example.invalid",
+                "user.email=changebot@example.invalid",
                 "commit",
                 "-q",
                 "-m",
@@ -820,7 +821,7 @@ mod tests {
             .arg(root)
             .args(args)
             .output()
-            .map_err(|error| depbot_core::Error::InvalidPolicy {
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
                 field: "test_git",
                 reason: error.to_string(),
             })?;
