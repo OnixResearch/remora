@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use depbot_core::{
     BranchName, CheckCommand, Effect, ForgeCapabilities, ForgeKind, PlanningInput, PublicationMode,
@@ -7,7 +7,8 @@ use depbot_core::{
 };
 use depbot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, ExecutablePlanLimits,
-    build_command_execution_plan,
+    GitWorktreeIsolationRequest, build_command_execution_plan,
+    build_isolated_git_worktree_execution_plan,
 };
 use serde::{Deserialize, Serialize};
 
@@ -150,11 +151,7 @@ fn run_apply(args: &[String]) -> Result<String> {
         .unwrap_or_else(|| PathBuf::from("."));
     let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
     let effect_count = bounded_u32(plan.effects.len())?;
-    let execution_plan = build_command_execution_plan(
-        &root,
-        &plan.effects,
-        ExecutablePlanLimits::conservative_default(),
-    )?;
+    let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
     let report = ApplyReport {
         command: "apply".to_owned(),
         mode: "dry-run".to_owned(),
@@ -163,6 +160,26 @@ fn run_apply(args: &[String]) -> Result<String> {
         execution_plan,
     };
     to_json(&report)
+}
+
+fn build_apply_execution_plan(
+    root: &Path,
+    effects: &[Effect],
+    options: &ParsedOptions<'_>,
+) -> Result<CommandExecutionPlan> {
+    let limits = ExecutablePlanLimits::conservative_default();
+    let Some(worktree_root) = options.path_value("--isolated-worktree")? else {
+        return build_command_execution_plan(root, effects, limits);
+    };
+    let base_ref = options
+        .string_value("--base-ref")
+        .map_or_else(|| "HEAD".to_owned(), str::to_owned);
+    let isolation = GitWorktreeIsolationRequest {
+        worktree_root,
+        base_ref,
+        cleanup_on_completion: !options.has_flag("--keep-worktree"),
+    };
+    build_isolated_git_worktree_execution_plan(root, effects, limits, isolation)
 }
 
 fn run_config(args: &[String]) -> Result<String> {
@@ -421,7 +438,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run [--root <path>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -596,6 +613,51 @@ mod tests {
         assert!(output.contains("preflight"));
         assert!(output.contains("cargo"));
         assert!(output.contains("--precise"));
+        Ok(())
+    }
+
+    #[test]
+    fn apply_dry_run_reports_isolated_worktree_plan() -> Result<()> {
+        let root = std::env::temp_dir().join("depbot-cli-apply-isolated");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let worktree_root = root.with_extension("isolated-worktree");
+        let temp_path = root.join("depbot-plan.json");
+        let plan = plan_update_run(PlanningInput {
+            repository: default_repository(),
+            candidates: vec![sample_candidate()],
+            policy: default_update_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::plain_git(),
+            observed_at_unix_ms: 1,
+        })?;
+        fs::write(&temp_path, to_json(&plan)?).map_err(|error| {
+            depbot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "apply",
+            "--plan",
+            &temp_path.display().to_string(),
+            "--dry-run",
+            "--root",
+            &root.display().to_string(),
+            "--isolated-worktree",
+            &worktree_root.display().to_string(),
+            "--base-ref",
+            "HEAD",
+        ]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_dir_all(&root);
+        assert!(output.contains("isolation"));
+        assert!(output.contains("setup_commands"));
+        assert!(output.contains("worktree"));
+        assert!(output.contains(&worktree_root.display().to_string()));
         Ok(())
     }
 

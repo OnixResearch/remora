@@ -24,7 +24,10 @@ pub struct ExecutableCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandExecutionPlan {
     pub preflight: WorkspacePreflightReport,
+    pub setup_commands: Vec<ExecutableCommand>,
     pub effects: Vec<ExecutableEffectPlan>,
+    pub cleanup_commands: Vec<ExecutableCommand>,
+    pub isolation: Option<GitWorktreeIsolationPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +56,21 @@ pub struct WorkspacePreflightCheck {
     pub name: String,
     pub status: PreflightCheckStatus,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorktreeIsolationPlan {
+    pub source_root: String,
+    pub worktree_root: String,
+    pub base_ref: String,
+    pub cleanup_on_completion: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWorktreeIsolationRequest {
+    pub worktree_root: PathBuf,
+    pub base_ref: String,
+    pub cleanup_on_completion: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +126,124 @@ pub fn build_command_execution_plan(
     let preflight = preflight_executable_effects(root, &effect_plans, limits)?;
     Ok(CommandExecutionPlan {
         preflight,
+        setup_commands: Vec::new(),
         effects: effect_plans,
+        cleanup_commands: Vec::new(),
+        isolation: None,
+    })
+}
+
+pub fn build_isolated_git_worktree_execution_plan(
+    root: &Path,
+    effects: &[Effect],
+    limits: ExecutablePlanLimits,
+    isolation: GitWorktreeIsolationRequest,
+) -> Result<CommandExecutionPlan> {
+    limits.validate()?;
+    validate_existing_root(root)?;
+    validate_isolation_request(root, &isolation)?;
+    let worktree_root = isolation.worktree_root.clone();
+    let effect_plans =
+        plan_executable_effects_for_workspace(&worktree_root, effects, limits, false)?;
+    let setup_commands = git_worktree_setup_commands(root, &isolation)?;
+    let cleanup_commands = git_worktree_cleanup_commands(&isolation);
+    let preflight = preflight_isolated_git_worktree(root, &effect_plans, &isolation, limits)?;
+    Ok(CommandExecutionPlan {
+        preflight,
+        setup_commands,
+        effects: effect_plans,
+        cleanup_commands,
+        isolation: Some(GitWorktreeIsolationPlan {
+            source_root: root.to_string_lossy().into_owned(),
+            worktree_root: worktree_root.to_string_lossy().into_owned(),
+            base_ref: isolation.base_ref,
+            cleanup_on_completion: isolation.cleanup_on_completion,
+        }),
+    })
+}
+
+pub fn preflight_isolated_git_worktree(
+    root: &Path,
+    effect_plans: &[ExecutableEffectPlan],
+    isolation: &GitWorktreeIsolationRequest,
+    limits: ExecutablePlanLimits,
+) -> Result<WorkspacePreflightReport> {
+    limits.validate()?;
+    validate_existing_root(root)?;
+    validate_isolation_request(root, isolation)?;
+    validate_count("effect_count", effect_plans.len(), limits.max_effects)?;
+
+    let mut command_count = 0u32;
+    let mut mutating_command_count = 0u32;
+    let mut has_cargo_command = false;
+    let mut has_deferred_effect = false;
+    for effect_plan in effect_plans {
+        if effect_plan.deferred_reason.is_some() {
+            has_deferred_effect = true;
+        }
+        validate_count(
+            "command_count",
+            effect_plan.commands.len(),
+            limits.max_commands,
+        )?;
+        for command in &effect_plan.commands {
+            command_count = checked_increment("command_count", command_count, limits.max_commands)?;
+            if command.mutates_workspace {
+                mutating_command_count = checked_increment(
+                    "mutating_command_count",
+                    mutating_command_count,
+                    limits.max_commands,
+                )?;
+            }
+            if command.program == "cargo" {
+                has_cargo_command = true;
+            }
+        }
+    }
+    for _command in git_worktree_setup_commands(root, isolation)? {
+        command_count = checked_increment("command_count", command_count, limits.max_commands)?;
+        mutating_command_count = checked_increment(
+            "mutating_command_count",
+            mutating_command_count,
+            limits.max_commands,
+        )?;
+    }
+    for command in git_worktree_cleanup_commands(isolation) {
+        command_count = checked_increment("command_count", command_count, limits.max_commands)?;
+        if command.mutates_workspace {
+            mutating_command_count = checked_increment(
+                "mutating_command_count",
+                mutating_command_count,
+                limits.max_commands,
+            )?;
+        }
+    }
+
+    let mut checks = Vec::with_capacity(8);
+    push_command_available_check(&mut checks, "git_available", "git");
+    if has_cargo_command {
+        push_command_available_check(&mut checks, "cargo_available", "cargo");
+    }
+    push_git_repository_check(&mut checks, root);
+    push_ref_resolves_check(&mut checks, root, &isolation.base_ref);
+    push_worktree_parent_check(&mut checks, &isolation.worktree_root);
+    push_worktree_absent_check(&mut checks, &isolation.worktree_root);
+    push_deferred_effect_check(&mut checks, has_deferred_effect);
+
+    let status = if checks
+        .iter()
+        .all(|check| check.status == PreflightCheckStatus::Pass)
+    {
+        PreflightStatus::Ready
+    } else {
+        PreflightStatus::Blocked
+    };
+    Ok(WorkspacePreflightReport {
+        status,
+        root: root.to_string_lossy().into_owned(),
+        command_count,
+        mutating_command_count,
+        checks,
     })
 }
 
@@ -182,8 +317,19 @@ pub fn plan_executable_effects(
     effects: &[Effect],
     limits: ExecutablePlanLimits,
 ) -> Result<Vec<ExecutableEffectPlan>> {
+    plan_executable_effects_for_workspace(root, effects, limits, true)
+}
+
+fn plan_executable_effects_for_workspace(
+    root: &Path,
+    effects: &[Effect],
+    limits: ExecutablePlanLimits,
+    require_existing_root: bool,
+) -> Result<Vec<ExecutableEffectPlan>> {
     limits.validate()?;
-    validate_existing_root(root)?;
+    if require_existing_root {
+        validate_existing_root(root)?;
+    }
     validate_count("effect_count", effects.len(), limits.max_effects)?;
 
     let mut plans = Vec::with_capacity(effects.len());
@@ -353,6 +499,52 @@ fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<Executa
         ),
         mutates_workspace: true,
     })
+}
+
+fn git_worktree_setup_commands(
+    root: &Path,
+    isolation: &GitWorktreeIsolationRequest,
+) -> Result<Vec<ExecutableCommand>> {
+    validate_isolation_request(root, isolation)?;
+    Ok(vec![ExecutableCommand {
+        program: "git".to_owned(),
+        args: vec![
+            "worktree".to_owned(),
+            "add".to_owned(),
+            "--detach".to_owned(),
+            isolation.worktree_root.to_string_lossy().into_owned(),
+            isolation.base_ref.clone(),
+        ],
+        working_directory: root.to_string_lossy().into_owned(),
+        description: format!(
+            "create isolated Git worktree at `{}`",
+            isolation.worktree_root.display()
+        ),
+        mutates_workspace: true,
+    }])
+}
+
+fn git_worktree_cleanup_commands(
+    isolation: &GitWorktreeIsolationRequest,
+) -> Vec<ExecutableCommand> {
+    if !isolation.cleanup_on_completion {
+        return Vec::new();
+    }
+    vec![ExecutableCommand {
+        program: "git".to_owned(),
+        args: vec![
+            "worktree".to_owned(),
+            "remove".to_owned(),
+            "--force".to_owned(),
+            isolation.worktree_root.to_string_lossy().into_owned(),
+        ],
+        working_directory: isolation.worktree_root.to_string_lossy().into_owned(),
+        description: format!(
+            "remove isolated Git worktree `{}` after execution",
+            isolation.worktree_root.display()
+        ),
+        mutates_workspace: true,
+    }]
 }
 
 fn push_command_available_check(
@@ -532,6 +724,100 @@ fn patch_path_for_branch(root: &Path, branch_name: &str) -> Result<PathBuf> {
     }
     validate_non_empty("patch_branch_name", &safe_name)?;
     Ok(root.join(format!("depbot-{safe_name}.patch")))
+}
+
+fn push_ref_resolves_check(checks: &mut Vec<WorkspacePreflightCheck>, root: &Path, base_ref: &str) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("rev-parse")
+        .arg("--verify")
+        .arg(base_ref)
+        .output();
+    match output {
+        Ok(value) if value.status.success() => checks.push(WorkspacePreflightCheck {
+            name: "base_ref_resolves".to_owned(),
+            status: PreflightCheckStatus::Pass,
+            detail: format!("base ref `{base_ref}` resolves"),
+        }),
+        Ok(value) => checks.push(WorkspacePreflightCheck {
+            name: "base_ref_resolves".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: String::from_utf8_lossy(&value.stderr).trim().to_owned(),
+        }),
+        Err(error) => checks.push(WorkspacePreflightCheck {
+            name: "base_ref_resolves".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: error.to_string(),
+        }),
+    }
+}
+
+fn push_worktree_parent_check(checks: &mut Vec<WorkspacePreflightCheck>, worktree_root: &Path) {
+    let Some(parent) = worktree_root.parent() else {
+        checks.push(WorkspacePreflightCheck {
+            name: "worktree_parent".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: "worktree path must have a parent directory".to_owned(),
+        });
+        return;
+    };
+    if parent.is_dir() {
+        checks.push(WorkspacePreflightCheck {
+            name: "worktree_parent".to_owned(),
+            status: PreflightCheckStatus::Pass,
+            detail: parent.to_string_lossy().into_owned(),
+        });
+        return;
+    }
+    checks.push(WorkspacePreflightCheck {
+        name: "worktree_parent".to_owned(),
+        status: PreflightCheckStatus::Fail,
+        detail: "worktree parent directory does not exist".to_owned(),
+    });
+}
+
+fn push_worktree_absent_check(checks: &mut Vec<WorkspacePreflightCheck>, worktree_root: &Path) {
+    if worktree_root.exists() {
+        checks.push(WorkspacePreflightCheck {
+            name: "worktree_absent".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: "worktree target already exists".to_owned(),
+        });
+        return;
+    }
+    checks.push(WorkspacePreflightCheck {
+        name: "worktree_absent".to_owned(),
+        status: PreflightCheckStatus::Pass,
+        detail: "worktree target is available".to_owned(),
+    });
+}
+
+fn validate_isolation_request(root: &Path, isolation: &GitWorktreeIsolationRequest) -> Result<()> {
+    validate_non_empty("base_ref", &isolation.base_ref)?;
+    if !isolation.worktree_root.is_absolute() {
+        return Err(Error::InvalidPolicy {
+            field: "worktree_root",
+            reason: "isolated worktree path must be absolute".to_owned(),
+        });
+    }
+    if isolation.worktree_root == root {
+        return Err(Error::InvalidPolicy {
+            field: "worktree_root",
+            reason: "isolated worktree path must differ from source root".to_owned(),
+        });
+    }
+    if isolation
+        .worktree_root
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(Error::InvalidPolicy {
+            field: "worktree_root",
+            reason: "isolated worktree path must not contain parent traversal".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn validate_existing_root(root: &Path) -> Result<()> {
@@ -763,6 +1049,92 @@ mod tests {
     }
 
     #[test]
+    fn isolated_plan_uses_git_worktree_and_allows_dirty_source() -> std::result::Result<(), String>
+    {
+        let root =
+            create_test_directory("isolated_plan_uses_git_worktree_and_allows_dirty_source")?;
+        initialize_git_repository_with_commit(&root)?;
+        fs::write(root.join("dirty.txt"), "untracked\n").map_err(|error| error.to_string())?;
+        let worktree_root = root.with_extension("worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "depbot/serde-1.0.1".to_owned(),
+            updates: vec![sample_cargo_update()],
+        }];
+
+        let execution_plan = build_isolated_git_worktree_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+            GitWorktreeIsolationRequest {
+                worktree_root: worktree_root.clone(),
+                base_ref: "HEAD".to_owned(),
+                cleanup_on_completion: true,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(execution_plan.preflight.status, PreflightStatus::Ready);
+        assert_eq!(execution_plan.setup_commands.len(), 1);
+        assert_eq!(execution_plan.cleanup_commands.len(), 1);
+        assert!(execution_plan.isolation.is_some());
+        assert!(execution_plan.preflight.checks.iter().any(|check| {
+            check.name == "worktree_absent" && check.status == PreflightCheckStatus::Pass
+        }));
+        assert!(
+            !execution_plan
+                .preflight
+                .checks
+                .iter()
+                .any(|check| check.name == "clean_worktree")
+        );
+        let Some(effect_plan) = execution_plan.effects.first() else {
+            return Err("missing effect plan".to_owned());
+        };
+        assert!(
+            effect_plan
+                .commands
+                .iter()
+                .all(|command| command.working_directory == worktree_root.to_string_lossy())
+        );
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_plan_blocks_existing_worktree_target() -> std::result::Result<(), String> {
+        let root = create_test_directory("isolated_plan_blocks_existing_worktree_target")?;
+        initialize_git_repository_with_commit(&root)?;
+        let worktree_root = root.with_extension("worktree-existing");
+        let _ = fs::remove_dir_all(&worktree_root);
+        fs::create_dir_all(&worktree_root).map_err(|error| error.to_string())?;
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "depbot/serde-1.0.1".to_owned(),
+            updates: vec![sample_cargo_update()],
+        }];
+
+        let execution_plan = build_isolated_git_worktree_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+            GitWorktreeIsolationRequest {
+                worktree_root: worktree_root.clone(),
+                base_ref: "HEAD".to_owned(),
+                cleanup_on_completion: true,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(execution_plan.preflight.status, PreflightStatus::Blocked);
+        assert!(execution_plan.preflight.checks.iter().any(|check| {
+            check.name == "worktree_absent" && check.status == PreflightCheckStatus::Fail
+        }));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        fs::remove_dir_all(worktree_root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn plans_check_commands_and_defers_forge_effects() -> std::result::Result<(), String> {
         let root = create_test_directory("plans_check_commands_and_defers_forge_effects")?;
         let effects = vec![
@@ -842,6 +1214,39 @@ mod tests {
             .arg(root)
             .arg("init")
             .arg("-q")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+
+    fn initialize_git_repository_with_commit(root: &Path) -> std::result::Result<(), String> {
+        initialize_git_repository(root)?;
+        fs::write(root.join("README.md"), "fixture\n").map_err(|error| error.to_string())?;
+        run_git(root, &["add", "README.md"])?;
+        run_git(
+            root,
+            &[
+                "-c",
+                "user.name=Depbot Test",
+                "-c",
+                "user.email=depbot@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "initial fixture",
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn run_git(root: &Path, args: &[&str]) -> std::result::Result<(), String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
             .output()
             .map_err(|error| error.to_string())?;
         if output.status.success() {

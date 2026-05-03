@@ -62,7 +62,7 @@ The shell MUST translate dependency update effects into bounded executable comma
 
 - GIVEN an executable command plan that would mutate the workspace
 - WHEN the shell evaluates execution preflight
-- THEN it checks git availability, cargo availability when Cargo commands are present, Git repository detection, clean worktree state, and deferred client requirements
+- THEN it checks git availability, cargo availability when Cargo commands are present, Git repository detection, clean worktree state for direct workspace mutation, isolated worktree target safety when requested, and deferred client requirements
 - AND it reports a structured blocked status instead of allowing execution when any required preflight check fails
 
 #### Scenario: Unsupported executable update fails closed [r[dependency-updates.executable-update-effects.scenario.unsupported-update]]
@@ -71,6 +71,13 @@ The shell MUST translate dependency update effects into bounded executable comma
 - WHEN the shell builds executable command plans
 - THEN it returns a structured policy error
 - AND it does not produce a command that could mutate the workspace
+
+#### Scenario: Isolated worktree planning protects the operator checkout [r[dependency-updates.executable-update-effects.scenario.isolated-worktree]]
+
+- GIVEN an executable update plan and an explicit isolated Git worktree path
+- WHEN `depbot apply --dry-run` builds the execution plan
+- THEN it reports setup commands for `git worktree add`, runs mutating package commands in the isolated worktree path, and reports cleanup commands when cleanup is enabled
+- AND it fails closed when the worktree target already exists or the base ref cannot be resolved
 
 ### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
 

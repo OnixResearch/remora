@@ -19,7 +19,7 @@
 - [x] Add Hermes review response validation and CI repair-attempt exhaustion tests. Covers `r[code-review.hermes-assisted]` and `r[code-review.ci-failure-triage]`.
 - [x] Implement the first ecosystem discovery adapter behind the shell boundary. Covers `r[dependency-updates.manifest-discovery]` with bounded Cargo manifest discovery, dependency extraction, lockfile relationship detection, and parser diagnostics.
 - [x] Add bounded executable shell command planning for dependency update effects. Covers `r[architecture.imperative-shell-boundary]` and `r[dependency-updates.executable-update-effects]` with Git branch, Cargo update, check, and patch-series command descriptions surfaced through `apply --dry-run`.
-- [x] Add structured execution preflight for executable shell command plans. Covers `r[dependency-updates.executable-update-effects]` with git/cargo availability checks, Git repository detection, clean-worktree validation before workspace mutations, deferred-effect blockers, and dry-run JSON preflight reporting.
+- [x] Add structured execution preflight for executable shell command plans. Covers `r[dependency-updates.executable-update-effects]` with git/cargo availability checks, Git repository detection, clean-worktree validation before direct workspace mutations, deferred-effect blockers, isolated Git worktree setup/cleanup planning, and dry-run JSON preflight reporting.
 - [x] Implement one forge adapter contract test using neutral `ChangeRequest` behavior rather than GitHub-only names. Covers `r[forge-integration.neutral-model]` with an in-memory forge contract fixture for change requests, review comments/submissions, and unsupported capability failures.
 
 ## Phase 4: Hermes Orchestration
