@@ -36,7 +36,11 @@ before token resolution. Use `changebot review --input <review-input.json>
 bounded neutral change-request observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
 `--hermes-execute` runs the bounded Hermes client, and `--publish-dry-run`
 validates neutral review comment/summary effects without provider calls or token
-resolution. `--publish-execute` requires enabled Forgejo/Gitea publication config,
+resolution. `changebot review-orchestrate --config <exported-config.json>
+--state-dir <dir> (--input <review-input.json> | --change-request <id>)` writes
+fixed scheduler artifacts for review input, Hermes requests, review report,
+optional Hermes/publication reports, and the top-level orchestration report.
+`--publish-execute` requires enabled Forgejo/Gitea publication config,
 checks repository identity and supported effects before token resolution, then
 publishes neutral review comments and summaries as bounded authenticated
 issue-thread comments. Inline provider review threads are deferred until the

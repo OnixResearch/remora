@@ -86,7 +86,11 @@ requests; `--hermes-execute` runs them through the bounded Hermes CLI client and
 returns only validated typed responses. `--publish-dry-run` validates neutral
 review-comment and review-submission effects through an in-memory forge contract,
 including summary-fallback behavior, without resolving credentials or calling a
-provider. `--publish-execute` requires explicit enabled provider config, validates
+provider. `review-orchestrate` composes the same stages for cron/service use:
+it requires `--config`, `--state-dir`, and exactly one of `--input <json>` or
+`--change-request <id>`, writes fixed bounded artifacts under the state
+directory, and only runs Hermes or review publication when `--hermes-*` or
+`--publish-*` flags are explicitly present. `--publish-execute` requires explicit enabled provider config, validates
 that the review repository matches the configured Forgejo/Gitea repository, then
 resolves the token and posts bounded authenticated issue-thread comments for
 neutral review comments and summaries. It fails closed for missing config,

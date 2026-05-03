@@ -80,7 +80,11 @@ and extracted Hermes requests, and requires an explicit mode for side effects.
 `--hermes-dry-run` validates planned review model requests without launching
 Hermes, `--hermes-execute` runs the bounded Hermes CLI client, and
 `--publish-dry-run` validates neutral review publication effects without
-resolving credentials or calling forge APIs. `--publish-execute` requires an
+resolving credentials or calling forge APIs. `review-orchestrate` persists a
+cron-friendly review run under `--state-dir`, either from `--input <json>` or by
+fetching `--change-request <id>`, and writes fixed review input, Hermes request,
+review report, optional Hermes report, optional publication report, and top-level
+orchestration artifacts. `--publish-execute` requires an
 explicit exported config with enabled Forgejo/Gitea publication, validates the
 review repository and effect support before resolving the token, then maps neutral
 review feedback to bounded authenticated issue-comment requests. Inline provider

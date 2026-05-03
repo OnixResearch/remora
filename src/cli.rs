@@ -116,6 +116,20 @@ struct OrchestrationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewOrchestrationReport {
+    command: String,
+    input_source: String,
+    state_dir: String,
+    review_input_path: String,
+    review_report_path: String,
+    hermes_requests_path: String,
+    hermes_report_path: Option<String>,
+    publish_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OrchestrationStageReport {
     name: String,
     status: String,
@@ -230,6 +244,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "publish" => run_publish(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
+        "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
@@ -471,29 +486,9 @@ fn run_review_fetch(args: &[String]) -> Result<String> {
                 reason: "review-fetch requires --change-request <id>".to_owned(),
             })?;
     validate_non_empty_cli("review_fetch.change_request", change_request_id)?;
-    let provider = require_enabled_publication(&config.publication)?;
-    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
-        changebot_core::Error::InvalidPolicy {
-            field: "publication.forgejo",
-            reason: "enabled Forgejo/Gitea review retrieval requires explicit configuration"
-                .to_owned(),
-        }
-    })?;
-    let forge = match provider {
-        ProviderKind::Forgejo => ForgeKind::Forgejo,
-        ProviderKind::Gitea => ForgeKind::Gitea,
-    };
-    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
-    let transport = UreqHttpTransport::new(
-        std::time::Duration::from_secs(30),
-        forgejo_config.max_response_bytes,
-    );
-    let client = ForgejoForgeClient::new(adapter_config, transport);
-    let input = client.fetch_code_review_input(
-        forge,
+    let input = fetch_review_input_from_provider(
+        &config,
         change_request_id,
-        config.bounds,
-        review_policy_from_config(&config),
         observed_at_unix_ms(&options)?,
     )?;
     if let Some(output_path) = options.path_value("--output")? {
@@ -529,6 +524,183 @@ fn observed_at_unix_ms(options: &ParsedOptions<'_>) -> Result<u64> {
             reason: error.to_string(),
         })?;
     Ok(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn run_review_orchestrate(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config_path = require_path(&options, "--config")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+
+    let input_path = options.path_value("--input")?;
+    let change_request_id = options.string_value("--change-request");
+    let input_source = match (input_path.as_ref(), change_request_id) {
+        (Some(_), None) => "input-file",
+        (None, Some(_)) => "provider-fetch",
+        (Some(_), Some(_)) => {
+            return invalid_policy(
+                "review_orchestrate.input_source",
+                "review-orchestrate requires exactly one of --input or --change-request",
+            );
+        }
+        (None, None) => {
+            return invalid_policy(
+                "review_orchestrate.input_source",
+                "review-orchestrate requires exactly one of --input or --change-request",
+            );
+        }
+    };
+    let publish_mode = parse_review_publish_stage_mode(&options)?;
+    let hermes_mode = parse_hermes_stage_mode(&options)?;
+    let input = if let Some(path) = input_path {
+        read_json_file(&path)?
+    } else {
+        let id = change_request_id.ok_or(changebot_core::Error::InvalidPolicy {
+            field: "review_orchestrate.change_request",
+            reason: "missing change-request id".to_owned(),
+        })?;
+        fetch_review_input_from_provider(&config, id, observed_at_unix_ms(&options)?)?
+    };
+    if input.bounds != config.bounds {
+        return invalid_policy(
+            "review_orchestrate.config.bounds",
+            "review input bounds must match operator config bounds",
+        );
+    }
+
+    let forge_capabilities = input.forge_capabilities;
+    let mut stages = Vec::with_capacity(6);
+    let review_input_path = state_dir.join("review-input.json");
+    write_json_file(&review_input_path, &input)?;
+    stages.push(orchestration_stage("review-input", &review_input_path));
+
+    let plan = plan_code_review_run(input)?;
+    let hermes_requests = extract_hermes_requests("review-orchestrate", &plan.effects)?;
+    let hermes_requests_path = state_dir.join("review-hermes-requests.json");
+    write_json_file(&hermes_requests_path, &hermes_requests)?;
+    stages.push(orchestration_stage(
+        "review-hermes-requests",
+        &hermes_requests_path,
+    ));
+
+    let hermes_report = if let Some(mode) = hermes_mode {
+        let hermes_config = hermes_cli_config_from_options(&options, config.bounds)?;
+        let client = HermesCliClient::new(hermes_config);
+        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+        let path = state_dir.join("review-hermes-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-hermes", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let publication_report = if let Some(mode) = publish_mode {
+        let report = match mode {
+            PublishStageMode::DryRun => {
+                publish_review_effects_dry_run(&plan.repository, forge_capabilities, &plan.effects)?
+            }
+            PublishStageMode::Execute => {
+                publish_review_effects_execute(&plan.repository, Some(&config), &plan.effects)?
+            }
+        };
+        let path = state_dir.join("review-publish-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-publish", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let report = ReviewRunReport {
+        command: "review".to_owned(),
+        mode: "orchestrate".to_owned(),
+        repository: plan.repository.clone(),
+        change_request_id: plan.change_request.id.clone(),
+        finding_count: bounded_u32(plan.findings.len())?,
+        effect_count: bounded_u32(plan.effects.len())?,
+        plan,
+        hermes_requests,
+        hermes_report: hermes_report.as_ref().map(|(_path, report)| report.clone()),
+        publication_report: publication_report
+            .as_ref()
+            .map(|(_path, report)| report.clone()),
+    };
+    let review_report_path = state_dir.join("review-report.json");
+    write_json_file(&review_report_path, &report)?;
+    stages.push(orchestration_stage("review", &review_report_path));
+
+    let orchestration_report = ReviewOrchestrationReport {
+        command: "review-orchestrate".to_owned(),
+        input_source: input_source.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        review_input_path: review_input_path.display().to_string(),
+        review_report_path: review_report_path.display().to_string(),
+        hermes_requests_path: hermes_requests_path.display().to_string(),
+        hermes_report_path: hermes_report.map(|(path, _report)| path),
+        publish_report_path: publication_report.map(|(path, _report)| path),
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    let orchestration_report_path = state_dir.join("review-orchestration-report.json");
+    write_json_file(&orchestration_report_path, &orchestration_report)?;
+    to_json(&orchestration_report)
+}
+
+fn fetch_review_input_from_provider(
+    config: &OperatorConfig,
+    change_request_id: &str,
+    observed_at_unix_ms: u64,
+) -> Result<CodeReviewInput> {
+    validate_non_empty_cli("review_fetch.change_request", change_request_id)?;
+    let provider = require_enabled_publication(&config.publication)?;
+    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publication.forgejo",
+            reason: "enabled Forgejo/Gitea review retrieval requires explicit configuration"
+                .to_owned(),
+        }
+    })?;
+    let forge = match provider {
+        ProviderKind::Forgejo => ForgeKind::Forgejo,
+        ProviderKind::Gitea => ForgeKind::Gitea,
+    };
+    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
+    let transport = UreqHttpTransport::new(
+        std::time::Duration::from_secs(30),
+        forgejo_config.max_response_bytes,
+    );
+    let client = ForgejoForgeClient::new(adapter_config, transport);
+    client.fetch_code_review_input(
+        forge,
+        change_request_id,
+        config.bounds,
+        review_policy_from_config(config),
+        observed_at_unix_ms,
+    )
+}
+
+fn parse_review_publish_stage_mode(
+    options: &ParsedOptions<'_>,
+) -> Result<Option<PublishStageMode>> {
+    let dry_run = options.has_flag("--publish-dry-run");
+    let execute = options.has_flag("--publish-execute");
+    if dry_run && execute {
+        return invalid_policy(
+            "review_publish_stage_mode",
+            "review-orchestrate requires at most one of --publish-dry-run or --publish-execute",
+        );
+    }
+    Ok(match (dry_run, execute) {
+        (true, false) => Some(PublishStageMode::DryRun),
+        (false, true) => Some(PublishStageMode::Execute),
+        _ => None,
+    })
 }
 
 fn run_review(args: &[String]) -> Result<String> {
@@ -1593,7 +1765,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1879,6 +2051,7 @@ mod tests {
         assert!(output.contains("apply --plan"));
         assert!(output.contains("orchestrate --plan-input"));
         assert!(output.contains("review-fetch --config"));
+        assert!(output.contains("review-orchestrate --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
         Ok(())
@@ -2010,6 +2183,86 @@ mod tests {
             result,
             Err(changebot_core::Error::InvalidPolicy {
                 field: "forgejo.token.env",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn review_orchestrate_from_input_writes_fixed_artifacts() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-review-orchestrate-artifacts");
+        let _ = fs::remove_dir_all(&state_dir);
+        let input_path = write_temp_json(
+            "changebot-cli-review-orchestrate-input.json",
+            &sample_review_input(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-review-orchestrate-config.json",
+            &sample_operator_config(),
+        )?;
+        let output = run_cli(&string_args(&[
+            "review-orchestrate",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--input",
+            &input_path.display().to_string(),
+            "--publish-dry-run",
+        ]))?;
+        let report: ReviewOrchestrationReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_json",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(report.command, "review-orchestrate");
+        assert_eq!(report.input_source, "input-file");
+        assert_eq!(report.stage_count, 4);
+        assert!(state_dir.join("review-input.json").exists());
+        assert!(state_dir.join("review-report.json").exists());
+        assert!(state_dir.join("review-hermes-requests.json").exists());
+        assert!(state_dir.join("review-publish-report.json").exists());
+        assert!(state_dir.join("review-orchestration-report.json").exists());
+        let review_report: ReviewRunReport = read_json_file(&state_dir.join("review-report.json"))?;
+        assert_eq!(review_report.mode, "orchestrate");
+        assert!(review_report.publication_report.is_some());
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_orchestrate_rejects_conflicting_input_sources() -> Result<()> {
+        let input_path = write_temp_json(
+            "changebot-cli-review-orchestrate-conflict-input.json",
+            &sample_review_input(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-review-orchestrate-conflict-config.json",
+            &sample_operator_config(),
+        )?;
+        let state_dir = std::env::temp_dir().join("changebot-review-orchestrate-conflict");
+        let result = run_cli(&string_args(&[
+            "review-orchestrate",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--input",
+            &input_path.display().to_string(),
+            "--change-request",
+            "7",
+        ]));
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_orchestrate.input_source",
                 ..
             })
         ));

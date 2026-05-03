@@ -70,6 +70,13 @@ changebot review-fetch \
   --change-request 7 \
   --output review-input.json
 
+changebot review-orchestrate \
+  --config changebot-config.json \
+  --state-dir /var/lib/changebot/reviews/project-7 \
+  --change-request 7 \
+  --hermes-dry-run \
+  --publish-dry-run
+
 changebot review \
   --input review-input.json \
   --dry-run
@@ -96,7 +103,14 @@ through the in-memory forge contract and does not resolve tokens or call forge
 providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea
 config, validates the change-request id and bounds before token resolution, then
 fetches metadata and raw diff data through bounded provider requests to produce
-neutral `CodeReviewInput`. `--publish-execute` requires explicit enabled provider
+neutral `CodeReviewInput`. `review-orchestrate` is the scheduler-friendly wrapper:
+it writes fixed `review-input.json`, `review-hermes-requests.json`,
+`review-report.json`, optional `review-hermes-report.json`, optional
+`review-publish-report.json`, and `review-orchestration-report.json` artifacts
+under an explicit `--state-dir`. It accepts exactly one input source,
+`--change-request <id>` for provider-backed fetch or `--input <json>` for a saved
+review input, and keeps Hermes/publication stages behind explicit flags.
+`--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported
 review comments/summaries through the Forgejo/Gitea adapter. Inline provider
