@@ -122,6 +122,16 @@ pub struct CommandExecutionReport {
     pub status: CommandExecutionRunStatus,
     pub preflight: WorkspacePreflightReport,
     pub results: Vec<PhasedCommandExecutionResult>,
+    pub workspace_summary: Option<WorkspaceMutationSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMutationSummary {
+    pub root: String,
+    pub changed_file_count: u32,
+    pub changed_files: Vec<String>,
+    pub diff_stat: String,
+    pub diff_stat_bytes: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +202,7 @@ pub fn execute_command_execution_plan(
             status: CommandExecutionRunStatus::Blocked,
             preflight: plan.preflight.clone(),
             results: Vec::new(),
+            workspace_summary: None,
         });
     }
 
@@ -227,9 +238,11 @@ pub fn execute_command_execution_plan(
             status,
             preflight: plan.preflight.clone(),
             results,
+            workspace_summary: None,
         });
     }
 
+    let workspace_summary = summarize_execution_workspace(plan, limits)?;
     status = run_command_slice(
         &plan.cleanup_commands,
         CommandExecutionPhase::Cleanup,
@@ -241,6 +254,7 @@ pub fn execute_command_execution_plan(
         status,
         preflight: plan.preflight.clone(),
         results,
+        workspace_summary,
     })
 }
 
@@ -262,6 +276,58 @@ fn run_effect_commands(
         }
     }
     Ok(CommandExecutionRunStatus::Succeeded)
+}
+
+fn summarize_execution_workspace(
+    plan: &CommandExecutionPlan,
+    limits: CommandRunnerLimits,
+) -> Result<Option<WorkspaceMutationSummary>> {
+    let Some(isolation) = &plan.isolation else {
+        return Ok(None);
+    };
+    let root = Path::new(&isolation.worktree_root);
+    if !root.exists() {
+        return Ok(None);
+    }
+    let changed_files = git_output_lines(root, &["diff", "--name-only"], limits.max_stdout_bytes)?;
+    let diff_stat = git_output_text(root, &["diff", "--stat"], limits.max_stdout_bytes)?;
+    let changed_file_count = bounded_u32("changed_file_count", changed_files.len())?;
+    let diff_stat_bytes = bounded_u32("diff_stat_bytes", diff_stat.len())?;
+    Ok(Some(WorkspaceMutationSummary {
+        root: isolation.worktree_root.clone(),
+        changed_file_count,
+        changed_files,
+        diff_stat,
+        diff_stat_bytes,
+    }))
+}
+
+fn git_output_lines(root: &Path, args: &[&str], max_bytes: u32) -> Result<Vec<String>> {
+    let text = git_output_text(root, args, max_bytes)?;
+    Ok(text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+fn git_output_text(root: &Path, args: &[&str], max_bytes: u32) -> Result<String> {
+    validate_existing_root(root)?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "git.summary",
+            reason: error.to_string(),
+        })?;
+    if !output.status.success() {
+        return Err(Error::InvalidPolicy {
+            field: "git.summary",
+            reason: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    bounded_output_text(output.stdout, max_bytes)
 }
 
 fn run_command_slice(
@@ -1456,6 +1522,60 @@ mod tests {
     }
 
     #[test]
+    fn command_runner_summarizes_isolated_workspace_diff_before_cleanup()
+    -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_summarizes_isolated_workspace_diff")?;
+        initialize_git_repository_with_commit(&root)?;
+        fs::write(root.join("Cargo.lock"), "lock = 0\n").map_err(|error| error.to_string())?;
+        run_git(&root, &["add", "Cargo.lock"])?;
+        run_git(
+            &root,
+            &[
+                "-c",
+                "user.name=Depbot Test",
+                "-c",
+                "user.email=depbot@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "add lockfile fixture",
+            ],
+        )?;
+        let worktree_root = root.with_extension("summary-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let plan = ready_isolated_test_plan(
+            &root,
+            &worktree_root,
+            vec![ExecutableEffectPlan {
+                effect_index: 3,
+                effect_kind: "WriteUpdateBranch".to_owned(),
+                commands: vec![test_shell_command(
+                    &worktree_root,
+                    "printf 'lock = 1\\n' > Cargo.lock",
+                    true,
+                )],
+                deferred_reason: None,
+            }],
+            true,
+        );
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Succeeded);
+        let Some(summary) = report.workspace_summary else {
+            return Err("missing workspace summary".to_owned());
+        };
+        assert_eq!(summary.changed_file_count, 1);
+        assert_eq!(summary.changed_files, vec!["Cargo.lock".to_owned()]);
+        assert!(summary.diff_stat.contains("Cargo.lock"));
+        assert!(!worktree_root.exists());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn command_runner_blocks_when_preflight_blocked() -> std::result::Result<(), String> {
         let root = create_test_directory("command_runner_blocks_when_preflight_blocked")?;
         let mut plan = ready_test_plan(
@@ -1704,6 +1824,51 @@ mod tests {
             cleanup_commands,
             isolation: None,
         }
+    }
+
+    fn ready_isolated_test_plan(
+        root: &Path,
+        worktree_root: &Path,
+        effects: Vec<ExecutableEffectPlan>,
+        cleanup_on_completion: bool,
+    ) -> CommandExecutionPlan {
+        let setup_commands = vec![ExecutableCommand {
+            program: "git".to_owned(),
+            args: vec![
+                "worktree".to_owned(),
+                "add".to_owned(),
+                "--detach".to_owned(),
+                worktree_root.to_string_lossy().into_owned(),
+                "HEAD".to_owned(),
+            ],
+            working_directory: root.to_string_lossy().into_owned(),
+            description: "test create isolated Git worktree".to_owned(),
+            mutates_workspace: true,
+        }];
+        let cleanup_commands = if cleanup_on_completion {
+            vec![ExecutableCommand {
+                program: "git".to_owned(),
+                args: vec![
+                    "worktree".to_owned(),
+                    "remove".to_owned(),
+                    "--force".to_owned(),
+                    worktree_root.to_string_lossy().into_owned(),
+                ],
+                working_directory: root.to_string_lossy().into_owned(),
+                description: "test remove isolated Git worktree".to_owned(),
+                mutates_workspace: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        let mut plan = ready_test_plan(root, setup_commands, effects, cleanup_commands);
+        plan.isolation = Some(GitWorktreeIsolationPlan {
+            source_root: root.to_string_lossy().into_owned(),
+            worktree_root: worktree_root.to_string_lossy().into_owned(),
+            base_ref: "HEAD".to_owned(),
+            cleanup_on_completion,
+        });
+        plan
     }
 
     fn test_shell_command(

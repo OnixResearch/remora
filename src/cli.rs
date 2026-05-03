@@ -754,6 +754,8 @@ mod tests {
         let output = run_cli(&args)?;
 
         assert!(output.contains("execution_report"));
+        assert!(output.contains("workspace_summary"));
+        assert!(output.contains("changed_file_count"));
         assert!(output.contains("\"mode\": \"execute\""));
         assert!(output.contains("\"status\": \"Succeeded\""));
         assert!(!worktree_root.exists());
