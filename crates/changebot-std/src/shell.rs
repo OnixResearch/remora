@@ -1,7 +1,7 @@
 use changebot_core::{
-    ChangeRequestDraft, Effect, ForgeCapabilities, HermesRequest, ManifestObservation,
-    RepositoryRef, Result, ReviewCommentDraft, ReviewFinding, ReviewPatchDraft, ReviewSummaryDraft,
-    UpdateCandidate,
+    ChangeRequestDraft, Effect, ForgeCapabilities, HermesRequest,
+    HermesResponse as TypedHermesResponse, ManifestObservation, RepositoryRef, Result,
+    ReviewCommentDraft, ReviewFinding, ReviewPatchDraft, ReviewSummaryDraft, UpdateCandidate,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub struct ReviewSubmissionResult {
 pub struct HermesResponse {
     pub raw_response: String,
     pub validated_summary: String,
+    pub typed_response: TypedHermesResponse,
 }
 
 pub trait GitClient {

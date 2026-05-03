@@ -19,6 +19,12 @@ For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.
 
+Use `changebot hermes --request <hermes-request.json> --config
+<exported-config.json> --dry-run` to validate saved `AskHermes` requests against
+exported bounds before invoking Hermes. Use `--execute` only for explicit model
+runs; the shell calls `hermes --oneshot` and rejects malformed or mismatched JSON
+responses before downstream automation can use them.
+
 When enabling Forgejo/Gitea publication, set only the environment variable name
 in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
 value in the runtime environment and out of Nickel, exported JSON, execution

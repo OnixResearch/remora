@@ -3,15 +3,17 @@ use std::path::{Path, PathBuf};
 
 use changebot_core::{
     BranchName, ChangeRequestDraft, CheckCommand, Effect, ForgeCapabilities, ForgeKind,
-    PlanningInput, PublicationMode, RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft,
-    ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
+    HermesRequest, PlanningInput, PublicationMode, RepositoryRef, Result, ReviewCommentDraft,
+    ReviewPatchDraft, ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy,
+    plan_update_run,
 };
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgejoAdapterConfig,
     ForgejoForgeClient, ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest,
-    PatchSeriesResult, PreparedPublicationReport, ReviewCommentResult, ReviewSubmissionResult,
-    UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
+    HermesCliClient, HermesCliConfig, HermesClient, PatchSeriesResult, PreparedPublicationReport,
+    ReviewCommentResult, ReviewSubmissionResult, UreqHttpTransport, build_command_execution_plan,
+    build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
 };
@@ -62,6 +64,17 @@ struct PublishReport {
     provider: ProviderKind,
     repository: RepositoryRef,
     publication: PreparedPublicationReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HermesAskReport {
+    command: String,
+    mode: String,
+    purpose: changebot_core::HermesPurpose,
+    status: String,
+    raw_response: Option<String>,
+    validated_summary: Option<String>,
+    typed_response: Option<changebot_core::HermesResponse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +163,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
+        "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
         "report" => run_report(rest_args(args)?),
         unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
@@ -374,6 +388,82 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn run_hermes(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_hermes_mode(is_dry_run, should_execute)?;
+    let request_path = require_path(&options, "--request")?;
+    let request: HermesRequest = read_json_file(&request_path)?;
+    let bounds = if let Some(config_path) = options.path_value("--config")? {
+        let config: OperatorConfig = read_json_file(&config_path)?;
+        validate_operator_config(&config)?;
+        config.bounds
+    } else {
+        RunBounds::conservative_default()
+    };
+    let config = hermes_cli_config_from_options(&options, bounds)?;
+    let client = HermesCliClient::new(config);
+    client.validate_request(&request)?;
+    let report = if is_dry_run {
+        HermesAskReport {
+            command: "hermes".to_owned(),
+            mode: "dry-run".to_owned(),
+            purpose: request.purpose,
+            status: "request validated; Hermes was not invoked".to_owned(),
+            raw_response: None,
+            validated_summary: None,
+            typed_response: None,
+        }
+    } else {
+        let response = client.ask(&request)?;
+        HermesAskReport {
+            command: "hermes".to_owned(),
+            mode: "execute".to_owned(),
+            purpose: request.purpose,
+            status: "validated".to_owned(),
+            raw_response: Some(response.raw_response),
+            validated_summary: Some(response.validated_summary),
+            typed_response: Some(response.typed_response),
+        }
+    };
+    to_json(&report)
+}
+
+fn validate_hermes_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "hermes_mode",
+            "hermes requires exactly one of --dry-run or --execute",
+        );
+    }
+    Ok(())
+}
+
+fn hermes_cli_config_from_options(
+    options: &ParsedOptions<'_>,
+    bounds: RunBounds,
+) -> Result<HermesCliConfig> {
+    let mut config = HermesCliConfig::default_for_bounds(bounds);
+    if let Some(binary) = options.string_value("--binary") {
+        config.binary = binary.to_owned();
+    }
+    config.model = options.string_value("--model").map(str::to_owned);
+    config.provider = options.string_value("--provider").map(str::to_owned);
+    config.toolsets = options.string_value("--toolsets").map(str::to_owned);
+    if let Some(timeout_secs) = options.u32_value("--timeout-secs")? {
+        config.timeout_secs = u64::from(timeout_secs);
+    }
+    if let Some(max_stdout_bytes) = options.u32_value("--max-stdout-bytes")? {
+        config.max_stdout_bytes = max_stdout_bytes;
+    }
+    if let Some(max_stderr_bytes) = options.u32_value("--max-stderr-bytes")? {
+        config.max_stderr_bytes = max_stderr_bytes;
+    }
+    config.validate()?;
+    Ok(config)
 }
 
 fn run_orchestrate(args: &[String]) -> Result<String> {
@@ -1031,7 +1121,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--publish-dry-run | --publish-execute]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--publish-dry-run | --publish-execute]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1098,6 +1188,17 @@ mod tests {
             policy: None,
             forge_capabilities: None,
             observed_at_unix_ms: 1,
+        }
+    }
+
+    fn sample_hermes_request() -> HermesRequest {
+        HermesRequest {
+            purpose: changebot_core::HermesPurpose::AssessUpdateRisk,
+            prompt: "assess serde update risk".to_owned(),
+            context: "serde 1.0.0 to 2.0.0".to_owned(),
+            response_schema: "RiskAssessment".to_owned(),
+            max_context_bytes: 1024,
+            max_attempts: 1,
         }
     }
 
@@ -1232,6 +1333,84 @@ mod tests {
         assert!(output.contains("scan --root"));
         assert!(output.contains("apply --plan"));
         assert!(output.contains("orchestrate --plan-input"));
+        assert!(output.contains("hermes --request"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_dry_run_validates_request_without_invoking_cli() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-hermes-request.json",
+            &sample_hermes_request(),
+        )?;
+        let args = string_args(&[
+            "hermes",
+            "--request",
+            &path.display().to_string(),
+            "--dry-run",
+            "--binary",
+            "definitely-not-invoked-hermes",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&path);
+
+        assert!(output.contains("\"command\": \"hermes\""));
+        assert!(output.contains("\"mode\": \"dry-run\""));
+        assert!(output.contains("Hermes was not invoked"));
+        assert!(output.contains("\"typed_response\": null"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_requires_exactly_one_mode() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-hermes-mode-request.json",
+            &sample_hermes_request(),
+        )?;
+        let missing = run_cli(&string_args(&[
+            "hermes",
+            "--request",
+            &path.display().to_string(),
+        ]));
+        let both = run_cli(&string_args(&[
+            "hermes",
+            "--request",
+            &path.display().to_string(),
+            "--dry-run",
+            "--execute",
+        ]));
+        let _ = fs::remove_file(&path);
+
+        assert!(missing.is_err());
+        assert!(both.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_rejects_oversized_request_context() -> Result<()> {
+        let mut request = sample_hermes_request();
+        request.context = "abcdef".to_owned();
+        request.max_context_bytes = 5;
+        let path = write_temp_json("changebot-cli-hermes-oversized-request.json", &request)?;
+        let args = string_args(&[
+            "hermes",
+            "--request",
+            &path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args);
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(
+            output,
+            Err(changebot_core::Error::BoundExceeded {
+                field: "hermes_request.context_bytes",
+                actual: 6,
+                max: 5,
+            })
+        ));
         Ok(())
     }
 

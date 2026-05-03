@@ -29,6 +29,11 @@ changebot orchestrate \
   --root <repo> \
   --dry-run
 
+changebot hermes \
+  --request <hermes-request.json> \
+  --config <operator-config.json> \
+  --dry-run
+
 changebot report --plan <plan.json>
 ```
 
@@ -38,6 +43,17 @@ stage artifacts. It writes `plan.json`, `apply-report.json`, optional
 `orchestration-report.json` under the explicit `--state-dir`. Use a per-run
 state directory; Changebot intentionally does not invent output locations or
 infer remotes/tokens from ambient environment state.
+
+Use `changebot hermes` for a saved `AskHermes` request when the operator wants
+Changebot to execute the model reasoning effect through Hermes rather than only
+record it as effect data. Run `--dry-run` first to validate the serialized
+`HermesRequest`, context bound, response schema, and CLI bounds without
+launching Hermes. Run `--execute` only when Hermes CLI execution is explicitly
+allowed; the shell invokes `hermes --oneshot` and fails closed unless stdout is
+valid typed JSON matching the request purpose and Changebot's Rust response
+validators. Optional `--binary`, `--model`, `--provider`, and `--toolsets`
+arguments are explicit per invocation; Changebot does not persist model
+credentials or infer them from repository state.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 

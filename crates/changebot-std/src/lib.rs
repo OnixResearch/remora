@@ -2,6 +2,7 @@ pub mod cargo;
 pub mod commands;
 pub mod forge_contract;
 pub mod forgejo;
+pub mod hermes;
 pub mod publication;
 pub mod shell;
 
@@ -12,6 +13,7 @@ pub use cargo::*;
 pub use commands::*;
 pub use forge_contract::*;
 pub use forgejo::*;
+pub use hermes::*;
 pub use publication::*;
 pub use shell::*;
 

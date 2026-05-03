@@ -1,5 +1,6 @@
 use changebot_core::{
-    HermesRequest, ManifestObservation, RepositoryRef, Result, ReviewFinding, UpdateCandidate,
+    HermesRequest, ManifestObservation, RepositoryRef, Result, ReviewFinding,
+    RiskAssessmentResponse, RiskLevel, UpdateCandidate,
 };
 
 use crate::shell::{
@@ -49,6 +50,14 @@ impl HermesClient for NoopHermesClient {
         Ok(HermesResponse {
             raw_response: request.prompt.clone(),
             validated_summary: "noop hermes response".to_owned(),
+            typed_response: changebot_core::HermesResponse::RiskAssessment(
+                RiskAssessmentResponse {
+                    risk: RiskLevel::Low,
+                    summary: "noop hermes response".to_owned(),
+                    requires_human: false,
+                    evidence: vec!["noop".to_owned()],
+                },
+            ),
         })
     }
 }

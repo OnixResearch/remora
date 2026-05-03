@@ -44,6 +44,19 @@ changebot orchestrate \
 and does not infer output locations, remotes, providers, tokens, or publication
 policy from the ambient environment.
 
+The same exported config can supply bounds for executing a saved Hermes request:
+
+```bash
+changebot hermes \
+  --request /tmp/changebot-hermes-request.json \
+  --config /tmp/changebot-config.json \
+  --dry-run
+```
+
+`changebot hermes --execute` invokes the configured Hermes CLI with an explicit
+one-shot prompt and accepts only typed JSON validated by Rust against the request
+purpose. Model/provider/toolset overrides are CLI flags, not Nickel secrets.
+
 ## Boundary rule
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.

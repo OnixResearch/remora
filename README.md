@@ -38,6 +38,25 @@ The command writes fixed JSON artifact names in the explicit state directory:
 `plan.json`, `apply-report.json`, optional `scan-report.json`, optional
 `publish-report.json`, and `orchestration-report.json`.
 
+Saved `AskHermes` effects can be validated or executed through the concrete
+Hermes CLI shell client:
+
+```bash
+changebot hermes \
+  --request /tmp/changebot-hermes-request.json \
+  --config /tmp/changebot-config.json \
+  --dry-run
+
+changebot hermes \
+  --request /tmp/changebot-hermes-request.json \
+  --config /tmp/changebot-config.json \
+  --execute
+```
+
+`--dry-run` validates the request and bounds without launching Hermes. `--execute`
+invokes `hermes --oneshot` and accepts only typed JSON that matches the request
+purpose and Changebot's Rust validators.
+
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run
 `apply --dry-run` first, save guarded `apply --execute` output, pass
