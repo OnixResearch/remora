@@ -8,6 +8,10 @@ use changebot_core::{
     Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
     UpdateCandidate, UpdatePolicy, plan_code_review_run, plan_update_run,
 };
+use changebot_std::github::{
+    GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
+    UreqHttpTransport as GithubUreqHttpTransport,
+};
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgeClient,
@@ -198,12 +202,14 @@ struct ProviderPublicationPolicy {
     enabled: bool,
     provider: Option<ProviderKind>,
     forgejo: Option<ForgejoPublicationConfig>,
+    github: Option<ForgejoPublicationConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum ProviderKind {
     Forgejo,
     Gitea,
+    GitHub,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,27 +438,37 @@ fn publish_from_apply_report(
         }
     })?;
     let provider = require_enabled_publication(&config.publication)?;
-    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
-        changebot_core::Error::InvalidPolicy {
-            field: "publication.forgejo",
-            reason: "enabled Forgejo/Gitea publication requires explicit configuration".to_owned(),
-        }
-    })?;
-    let repository = repository_from_publication(provider, forgejo_config);
-    validate_provider_publication_readiness(provider, forgejo_config, execution_report)?;
-    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
+    let provider_config = require_provider_config(&config.publication, provider)?;
+    let repository = repository_from_publication(provider, provider_config);
+    validate_provider_publication_readiness(provider, provider_config, execution_report)?;
     let publication = if is_dry_run {
         let forge = DryRunForge {
-            capabilities: adapter_config.capabilities,
+            capabilities: config.forge_capabilities,
         };
         publish_prepared_change_requests(&repository, execution_report, &forge)?
     } else {
-        let transport = UreqHttpTransport::new(
-            std::time::Duration::from_secs(30),
-            forgejo_config.max_response_bytes,
-        );
-        let forge = ForgejoForgeClient::new(adapter_config, transport);
-        publish_prepared_change_requests(&repository, execution_report, &forge)?
+        match provider {
+            ProviderKind::Forgejo | ProviderKind::Gitea => {
+                let adapter_config =
+                    forgejo_adapter_config(provider_config, config.forge_capabilities);
+                let transport = UreqHttpTransport::new(
+                    std::time::Duration::from_secs(30),
+                    provider_config.max_response_bytes,
+                );
+                let forge = ForgejoForgeClient::new(adapter_config, transport);
+                publish_prepared_change_requests(&repository, execution_report, &forge)?
+            }
+            ProviderKind::GitHub => {
+                let adapter_config =
+                    github_adapter_config(provider_config, config.forge_capabilities);
+                let transport = GithubUreqHttpTransport::new(
+                    std::time::Duration::from_secs(30),
+                    provider_config.max_response_bytes,
+                );
+                let forge = GithubForgeClient::new(adapter_config, transport);
+                publish_prepared_change_requests(&repository, execution_report, &forge)?
+            }
+        }
     };
     Ok(PublishReport {
         command: "publish".to_owned(),
@@ -659,30 +675,40 @@ fn fetch_review_input_from_provider(
 ) -> Result<CodeReviewInput> {
     validate_non_empty_cli("review_fetch.change_request", change_request_id)?;
     let provider = require_enabled_publication(&config.publication)?;
-    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
-        changebot_core::Error::InvalidPolicy {
-            field: "publication.forgejo",
-            reason: "enabled Forgejo/Gitea review retrieval requires explicit configuration"
-                .to_owned(),
+    let provider_config = require_provider_config(&config.publication, provider)?;
+    let forge = forge_kind_for_provider(provider);
+    match provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            let adapter_config = forgejo_adapter_config(provider_config, config.forge_capabilities);
+            let transport = UreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = ForgejoForgeClient::new(adapter_config, transport);
+            client.fetch_code_review_input(
+                forge,
+                change_request_id,
+                config.bounds,
+                review_policy_from_config(config),
+                observed_at_unix_ms,
+            )
         }
-    })?;
-    let forge = match provider {
-        ProviderKind::Forgejo => ForgeKind::Forgejo,
-        ProviderKind::Gitea => ForgeKind::Gitea,
-    };
-    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
-    let transport = UreqHttpTransport::new(
-        std::time::Duration::from_secs(30),
-        forgejo_config.max_response_bytes,
-    );
-    let client = ForgejoForgeClient::new(adapter_config, transport);
-    client.fetch_code_review_input(
-        forge,
-        change_request_id,
-        config.bounds,
-        review_policy_from_config(config),
-        observed_at_unix_ms,
-    )
+        ProviderKind::GitHub => {
+            let adapter_config = github_adapter_config(provider_config, config.forge_capabilities);
+            let transport = GithubUreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = GithubForgeClient::new(adapter_config, transport);
+            client.fetch_code_review_input(
+                forge,
+                change_request_id,
+                config.bounds,
+                review_policy_from_config(config),
+                observed_at_unix_ms,
+            )
+        }
+    }
 }
 
 fn parse_review_publish_stage_mode(
@@ -829,23 +855,42 @@ fn publish_review_effects_execute(
             .to_owned(),
     })?;
     let provider = require_enabled_publication(&config.publication)?;
-    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
-        changebot_core::Error::InvalidPolicy {
-            field: "publication.forgejo",
-            reason: "enabled Forgejo/Gitea review publication requires explicit configuration"
-                .to_owned(),
-        }
-    })?;
-    let provider_repository = repository_from_publication(provider, forgejo_config);
+    let provider_config = require_provider_config(&config.publication, provider)?;
+    let provider_repository = repository_from_publication(provider, provider_config);
     validate_review_repository_matches_publication(review_repository, &provider_repository)?;
     validate_review_effects_supported_for_provider(effects)?;
-    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
-    let transport = UreqHttpTransport::new(
-        std::time::Duration::from_secs(30),
-        forgejo_config.max_response_bytes,
-    );
-    let client = ForgejoForgeClient::new(adapter_config, transport);
-    publish_review_effects_with_client(review_repository, &client, effects, "execute", false)
+    match provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            let adapter_config = forgejo_adapter_config(provider_config, config.forge_capabilities);
+            let transport = UreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = ForgejoForgeClient::new(adapter_config, transport);
+            publish_review_effects_with_client(
+                review_repository,
+                &client,
+                effects,
+                "execute",
+                false,
+            )
+        }
+        ProviderKind::GitHub => {
+            let adapter_config = github_adapter_config(provider_config, config.forge_capabilities);
+            let transport = GithubUreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = GithubForgeClient::new(adapter_config, transport);
+            publish_review_effects_with_client(
+                review_repository,
+                &client,
+                effects,
+                "execute",
+                false,
+            )
+        }
+    }
 }
 
 fn publish_review_effects_with_client(
@@ -1240,15 +1285,47 @@ fn require_enabled_publication(policy: &ProviderPublicationPolicy) -> Result<Pro
     })
 }
 
+fn require_provider_config(
+    policy: &ProviderPublicationPolicy,
+    provider: ProviderKind,
+) -> Result<&ForgejoPublicationConfig> {
+    match provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            policy
+                .forgejo
+                .as_ref()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "publication.forgejo",
+                    reason: "enabled Forgejo/Gitea publication requires explicit configuration"
+                        .to_owned(),
+                })
+        }
+        ProviderKind::GitHub => {
+            policy
+                .github
+                .as_ref()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "publication.github",
+                    reason: "enabled GitHub publication requires explicit configuration".to_owned(),
+                })
+        }
+    }
+}
+
+fn forge_kind_for_provider(provider: ProviderKind) -> ForgeKind {
+    match provider {
+        ProviderKind::Forgejo => ForgeKind::Forgejo,
+        ProviderKind::Gitea => ForgeKind::Gitea,
+        ProviderKind::GitHub => ForgeKind::GitHub,
+    }
+}
+
 fn repository_from_publication(
     provider: ProviderKind,
     config: &ForgejoPublicationConfig,
 ) -> RepositoryRef {
     RepositoryRef {
-        forge: match provider {
-            ProviderKind::Forgejo => ForgeKind::Forgejo,
-            ProviderKind::Gitea => ForgeKind::Gitea,
-        },
+        forge: forge_kind_for_provider(provider),
         owner: config.owner.clone(),
         name: config.repository.clone(),
         default_branch: BranchName {
@@ -1275,13 +1352,31 @@ fn forgejo_adapter_config(
     }
 }
 
+fn github_adapter_config(
+    config: &ForgejoPublicationConfig,
+    capabilities: ForgeCapabilities,
+) -> GithubAdapterConfig {
+    GithubAdapterConfig {
+        api_base_url: config.api_base_url.clone(),
+        owner: config.owner.clone(),
+        repository: config.repository.clone(),
+        base_branch: config.base_branch.clone(),
+        head_branch: config.head_branch.clone(),
+        token: GithubTokenSource::Env {
+            name: config.token_env.clone(),
+        },
+        capabilities,
+        max_response_bytes: config.max_response_bytes,
+    }
+}
+
 fn validate_provider_publication_readiness(
     provider: ProviderKind,
     config: &ForgejoPublicationConfig,
     execution_report: &CommandExecutionReport,
 ) -> Result<()> {
     match provider {
-        ProviderKind::Forgejo | ProviderKind::Gitea => {
+        ProviderKind::Forgejo | ProviderKind::Gitea | ProviderKind::GitHub => {
             validate_remote_head_branch_evidence(config, execution_report)
         }
     }
@@ -1632,7 +1727,7 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
 
 fn validate_provider_publication_policy(policy: &ProviderPublicationPolicy) -> Result<()> {
     if !policy.enabled {
-        if policy.provider.is_some() || policy.forgejo.is_some() {
+        if policy.provider.is_some() || policy.forgejo.is_some() || policy.github.is_some() {
             return invalid_policy(
                 "publication",
                 "disabled publication must not include provider configuration",
@@ -1647,44 +1742,94 @@ fn validate_provider_publication_policy(policy: &ProviderPublicationPolicy) -> R
             "enabled publication requires a provider",
         );
     };
-    let Some(config) = policy.forgejo.as_ref() else {
-        return invalid_policy(
-            "publication.forgejo",
-            "enabled Forgejo/Gitea publication requires explicit configuration",
-        );
-    };
+    let config = require_provider_config(policy, provider)?;
     match provider {
-        ProviderKind::Forgejo | ProviderKind::Gitea => validate_forgejo_publication_config(config),
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            validate_provider_publication_config("publication.forgejo", config)
+        }
+        ProviderKind::GitHub => validate_provider_publication_config("publication.github", config),
     }
 }
 
-fn validate_forgejo_publication_config(config: &ForgejoPublicationConfig) -> Result<()> {
-    validate_non_empty_cli("publication.forgejo.api_base_url", &config.api_base_url)?;
+fn validate_provider_publication_config(
+    field_prefix: &'static str,
+    config: &ForgejoPublicationConfig,
+) -> Result<()> {
+    validate_non_empty_cli(api_base_url_field(field_prefix), &config.api_base_url)?;
     if !(config.api_base_url.starts_with("https://") || config.api_base_url.starts_with("http://"))
     {
         return invalid_policy(
-            "publication.forgejo.api_base_url",
+            api_base_url_field(field_prefix),
             "API base URL must start with http:// or https://",
         );
     }
     if config.api_base_url.contains('?') || config.api_base_url.contains('#') {
         return invalid_policy(
-            "publication.forgejo.api_base_url",
+            api_base_url_field(field_prefix),
             "API base URL must not include query or fragment",
         );
     }
-    validate_url_segment_cli("publication.forgejo.owner", &config.owner)?;
-    validate_url_segment_cli("publication.forgejo.repository", &config.repository)?;
-    validate_non_empty_cli("publication.forgejo.base_branch", &config.base_branch)?;
-    validate_non_empty_cli("publication.forgejo.head_branch", &config.head_branch)?;
-    validate_non_empty_cli("publication.forgejo.token_env", &config.token_env)?;
+    validate_url_segment_cli(owner_field(field_prefix), &config.owner)?;
+    validate_url_segment_cli(repository_field(field_prefix), &config.repository)?;
+    validate_non_empty_cli(base_branch_field(field_prefix), &config.base_branch)?;
+    validate_non_empty_cli(head_branch_field(field_prefix), &config.head_branch)?;
+    validate_non_empty_cli(token_env_field(field_prefix), &config.token_env)?;
     if config.max_response_bytes == 0 {
         return invalid_policy(
-            "publication.forgejo.max_response_bytes",
+            max_response_bytes_field(field_prefix),
             "max response bytes must be positive",
         );
     }
     Ok(())
+}
+
+fn api_base_url_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.api_base_url",
+        _ => "publication.forgejo.api_base_url",
+    }
+}
+
+fn owner_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.owner",
+        _ => "publication.forgejo.owner",
+    }
+}
+
+fn repository_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.repository",
+        _ => "publication.forgejo.repository",
+    }
+}
+
+fn base_branch_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.base_branch",
+        _ => "publication.forgejo.base_branch",
+    }
+}
+
+fn head_branch_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.head_branch",
+        _ => "publication.forgejo.head_branch",
+    }
+}
+
+fn token_env_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.token_env",
+        _ => "publication.forgejo.token_env",
+    }
+}
+
+fn max_response_bytes_field(prefix: &'static str) -> &'static str {
+    match prefix {
+        "publication.github" => "publication.github.max_response_bytes",
+        _ => "publication.forgejo.max_response_bytes",
+    }
 }
 
 fn validate_url_segment_cli(field: &'static str, value: &str) -> Result<()> {
@@ -1798,6 +1943,7 @@ mod tests {
                 enabled: false,
                 provider: None,
                 forgejo: None,
+                github: None,
             },
             review: ReviewOperatorPolicy {
                 tone: "concise, evidence-backed, forge-neutral".to_owned(),
@@ -1935,6 +2081,7 @@ mod tests {
                 token_env: "CHANGEBOT_FORGEJO_TOKEN_NOT_SET".to_owned(),
                 max_response_bytes: 16384,
             }),
+            github: None,
         };
         config
     }
@@ -2769,6 +2916,28 @@ mod tests {
                 token_env: "CHANGEBOT_FORGEJO_TOKEN".to_owned(),
                 max_response_bytes: 16384,
             }),
+            github: None,
+        };
+
+        validate_operator_config(&config)
+    }
+
+    #[test]
+    fn config_accepts_explicit_github_publication() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::GitHub),
+            forgejo: None,
+            github: Some(ForgejoPublicationConfig {
+                api_base_url: "https://api.github.com".to_owned(),
+                owner: "acme".to_owned(),
+                repository: "project".to_owned(),
+                base_branch: "main".to_owned(),
+                head_branch: "changebot/update".to_owned(),
+                token_env: "CHANGEBOT_GITHUB_TOKEN".to_owned(),
+                max_response_bytes: 16384,
+            }),
         };
 
         validate_operator_config(&config)
@@ -2781,6 +2950,7 @@ mod tests {
             enabled: false,
             provider: Some(ProviderKind::Forgejo),
             forgejo: None,
+            github: None,
         };
 
         let error = validate_operator_config(&config).err().ok_or_else(|| {
@@ -2806,6 +2976,7 @@ mod tests {
             enabled: true,
             provider: Some(ProviderKind::Gitea),
             forgejo: None,
+            github: None,
         };
 
         let error = validate_operator_config(&config).err().ok_or_else(|| {

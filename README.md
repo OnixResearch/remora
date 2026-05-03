@@ -61,7 +61,7 @@ changebot hermes \
 invokes `hermes --oneshot` and accepts only typed JSON that matches the request
 purpose and Changebot's Rust validators.
 
-Code-review runs can be fetched from Forgejo/Gitea and then planned from the
+Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:
 
 ```bash
@@ -100,7 +100,7 @@ side effects. `--hermes-dry-run` validates review `AskHermes` requests without
 launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
 `--publish-dry-run` validates neutral review comment/summary/patch effects
 through the in-memory forge contract and does not resolve tokens or call forge
-providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea
+providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea or GitHub
 config, validates the change-request id and bounds before token resolution, then
 fetches metadata and raw diff data through bounded provider requests to produce
 neutral `CodeReviewInput`. `review-orchestrate` is the scheduler-friendly wrapper:
@@ -113,14 +113,14 @@ review input, and keeps Hermes/publication stages behind explicit flags.
 `--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported
-review comments/summaries through the Forgejo/Gitea adapter. Inline provider
+review comments/summaries through the selected provider adapter. Inline provider
 review threads remain deferred until neutral drafts carry the provider-specific
 commit/position metadata those APIs require.
 
-Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
+Forgejo/Gitea and GitHub publication are opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run
 `apply --dry-run` first, save guarded `apply --execute` output, pass
-`--push-remote <remote>` when Forgejo/Gitea publication needs a remote head
+`--push-remote <remote>` when provider publication needs a remote head
 branch, revalidate the saved report with `publish --dry-run`, and publish only
 from guarded execution reports with commit, pushed-ref, check, and bounded
 changed-file evidence. See

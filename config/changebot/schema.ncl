@@ -37,6 +37,7 @@ let ProviderKind =
     (std.contract.from_predicate (fun value => value == null)),
     (std.contract.from_predicate (fun value => value == "Forgejo")),
     (std.contract.from_predicate (fun value => value == "Gitea")),
+    (std.contract.from_predicate (fun value => value == "GitHub")),
   ]
 in
 let ForgejoPublicationConfig =
@@ -96,6 +97,7 @@ in
         enabled | Bool,
         provider | ProviderKind,
         forgejo | ForgejoPublicationConfig,
+        github | ForgejoPublicationConfig,
       },
     review
       | {

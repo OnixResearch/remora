@@ -9,7 +9,7 @@ The system MUST support a forge-agnostic code review workflow that analyzes chan
 
 #### Scenario: Scheduler-friendly review orchestration [r[code-review.workflow.scenario.review-orchestration]]
 
-- GIVEN an explicit state directory and exactly one review input source, either a saved `CodeReviewInput` file or an enabled Forgejo/Gitea config plus change-request id
+- GIVEN an explicit state directory and exactly one review input source, either a saved `CodeReviewInput` file or an enabled Forgejo/Gitea or GitHub config plus change-request id
 - WHEN the operator runs review orchestration
 - THEN Changebot MUST persist fixed bounded artifacts for the review input, review report, extracted Hermes requests, optional Hermes report, optional publication report, and top-level orchestration report
 - AND it MUST keep Hermes execution and review publication as explicit opt-in stages

@@ -1,0 +1,1595 @@
+use std::env;
+use std::io::{self, Read};
+use std::time::Duration;
+
+use changebot_core::{
+    BranchName, ChangeRequestDraft, ChangeRequestRef, CodeReviewInput, DiffFileObservation,
+    DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef, Result,
+    ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    UpdateCandidate,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::shell::{
+    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentResult,
+    ReviewSubmissionResult,
+};
+
+pub const DEFAULT_MAX_RESPONSE_BYTES: u32 = 16 * 1024;
+const AUTHORIZATION_HEADER: &str = "authorization";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubAdapterConfig {
+    pub api_base_url: String,
+    pub owner: String,
+    pub repository: String,
+    pub base_branch: String,
+    pub head_branch: String,
+    pub token: GithubTokenSource,
+    pub capabilities: ForgeCapabilities,
+    pub max_response_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GithubTokenSource {
+    Env { name: String },
+    Literal { value: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretToken {
+    value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<HttpHeader>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+pub trait HttpTransport {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GithubCreateChangeRequestBody {
+    title: String,
+    body: String,
+    base: String,
+    head: String,
+    draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GithubCommentBody {
+    body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubCreateChangeRequestResponse {
+    id: serde_json::Value,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubCommentResponse {
+    id: serde_json::Value,
+    html_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubPullResponse {
+    id: serde_json::Value,
+    number: serde_json::Value,
+    title: String,
+    #[serde(default)]
+    head: Option<GithubPullBranch>,
+    #[serde(default)]
+    base: Option<GithubPullBranch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubPullBranch {
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+pub struct GithubForgeClient<T> {
+    pub config: GithubAdapterConfig,
+    pub transport: T,
+}
+
+#[derive(Debug, Clone)]
+pub struct UreqHttpTransport {
+    timeout: Duration,
+    max_response_bytes: u32,
+}
+
+impl Default for UreqHttpTransport {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
+    }
+}
+
+impl UreqHttpTransport {
+    pub const fn new(timeout: Duration, max_response_bytes: u32) -> Self {
+        Self {
+            timeout,
+            max_response_bytes,
+        }
+    }
+}
+
+impl<T> GithubForgeClient<T> {
+    pub const fn new(config: GithubAdapterConfig, transport: T) -> Self {
+        Self { config, transport }
+    }
+}
+
+impl GithubAdapterConfig {
+    pub fn validate(&self) -> Result<()> {
+        validate_api_base_url(&self.api_base_url)?;
+        validate_path_segment("github.owner", &self.owner)?;
+        validate_path_segment("github.repository", &self.repository)?;
+        validate_text("github.base_branch", &self.base_branch)?;
+        validate_text("github.head_branch", &self.head_branch)?;
+        self.token.validate()?;
+        if self.max_response_bytes == 0 {
+            return Err(Error::InvalidBound {
+                field: "github.max_response_bytes",
+            });
+        }
+        validate_capabilities(self.capabilities)?;
+        Ok(())
+    }
+
+    pub fn normalized_api_base_url(&self) -> String {
+        self.api_base_url.trim_end_matches('/').to_owned()
+    }
+}
+
+impl GithubTokenSource {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Env { name } => validate_text("github.token.env", name),
+            Self::Literal { value } => validate_text("github.token.literal", value),
+        }
+    }
+
+    pub fn resolve(&self) -> Result<SecretToken> {
+        match self {
+            Self::Literal { value } => SecretToken::new(value.clone()),
+            Self::Env { name } => {
+                let value = env::var(name).map_err(|_| Error::InvalidPolicy {
+                    field: "github.token.env",
+                    reason: "environment variable is not set".to_owned(),
+                })?;
+                SecretToken::new(value)
+            }
+        }
+    }
+}
+
+impl SecretToken {
+    fn new(value: String) -> Result<Self> {
+        validate_text("github.token", &value)?;
+        Ok(Self { value })
+    }
+
+    fn authorization_value(&self) -> String {
+        format!("Bearer {}", self.value)
+    }
+
+    pub const fn redacted() -> &'static str {
+        "<redacted>"
+    }
+}
+
+pub fn build_create_change_request(
+    config: &GithubAdapterConfig,
+    draft: &ChangeRequestDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_publication_mode(config.capabilities, draft.mode)?;
+    validate_text("change_request.title", &draft.title)?;
+    validate_text("change_request.body", &draft.body)?;
+    validate_text("change_request.branch_name", &draft.branch_name)?;
+
+    let body = GithubCreateChangeRequestBody {
+        title: draft.title.clone(),
+        body: draft.body.clone(),
+        base: config.base_branch.clone(),
+        head: draft.branch_name.clone(),
+        draft: draft.mode == PublicationMode::DraftChangeRequest,
+    };
+    let body = serde_json::to_string(&body).map_err(|error| Error::InvalidPolicy {
+        field: "github.request.body",
+        reason: error.to_string(),
+    })?;
+
+    Ok(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/pulls",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository
+        ),
+        headers: vec![
+            HttpHeader {
+                name: AUTHORIZATION_HEADER.to_owned(),
+                value: token.authorization_value(),
+            },
+            HttpHeader {
+                name: "content-type".to_owned(),
+                value: "application/json".to_owned(),
+            },
+        ],
+        body,
+    })
+}
+
+pub fn build_review_comment_request(
+    config: &GithubAdapterConfig,
+    comment: &ReviewCommentDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_comment_capability(config.capabilities)?;
+    validate_path_segment(
+        "review_comment.change_request_id",
+        &comment.change_request_id,
+    )?;
+    validate_text("review_comment.file_path", &comment.file_path)?;
+    validate_text("review_comment.body", &comment.body)?;
+    let body = GithubCommentBody {
+        body: format_review_comment_body(comment)?,
+    };
+    build_issue_comment_request(config, &comment.change_request_id, &body, token)
+}
+
+pub fn build_review_summary_request(
+    config: &GithubAdapterConfig,
+    summary: &ReviewSummaryDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_comment_capability(config.capabilities)?;
+    validate_path_segment(
+        "review_summary.change_request_id",
+        &summary.change_request_id,
+    )?;
+    validate_text("review_summary.body", &summary.body)?;
+    let body = GithubCommentBody {
+        body: format!(
+            "Changebot review summary ({} findings)\n\n{}",
+            summary.finding_count, summary.body
+        ),
+    };
+    build_issue_comment_request(config, &summary.change_request_id, &body, token)
+}
+
+pub fn build_get_change_request_request(
+    config: &GithubAdapterConfig,
+    change_request_id: &str,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_path_segment("review.change_request_id", change_request_id)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/pulls/{}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: authorization_headers(token),
+        body: String::new(),
+    })
+}
+
+pub fn build_get_change_request_diff_request(
+    config: &GithubAdapterConfig,
+    change_request_id: &str,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_path_segment("review.change_request_id", change_request_id)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/pulls/{}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: github_diff_headers(token),
+        body: String::new(),
+    })
+}
+
+fn authorization_headers(token: &SecretToken) -> Vec<HttpHeader> {
+    vec![HttpHeader {
+        name: AUTHORIZATION_HEADER.to_owned(),
+        value: token.authorization_value(),
+    }]
+}
+
+fn github_diff_headers(token: &SecretToken) -> Vec<HttpHeader> {
+    vec![
+        HttpHeader {
+            name: AUTHORIZATION_HEADER.to_owned(),
+            value: token.authorization_value(),
+        },
+        HttpHeader {
+            name: "accept".to_owned(),
+            value: "application/vnd.github.v3.diff".to_owned(),
+        },
+    ]
+}
+
+fn build_issue_comment_request(
+    config: &GithubAdapterConfig,
+    change_request_id: &str,
+    body: &GithubCommentBody,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    let body = serde_json::to_string(body).map_err(|error| Error::InvalidPolicy {
+        field: "github.request.body",
+        reason: error.to_string(),
+    })?;
+    Ok(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/issues/{}/comments",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: vec![
+            HttpHeader {
+                name: AUTHORIZATION_HEADER.to_owned(),
+                value: token.authorization_value(),
+            },
+            HttpHeader {
+                name: "content-type".to_owned(),
+                value: "application/json".to_owned(),
+            },
+        ],
+        body,
+    })
+}
+
+fn format_review_comment_body(comment: &ReviewCommentDraft) -> Result<String> {
+    let location = match comment.line_range {
+        Some(range) => format!("{}:{}-{}", comment.file_path, range.start, range.end),
+        None => comment.file_path.clone(),
+    };
+    validate_text("review_comment.location", &location)?;
+    Ok(format!(
+        "Changebot review comment on `{location}` ({:?})\n\n{}",
+        comment.severity, comment.body
+    ))
+}
+
+pub fn send_bounded(
+    config: &GithubAdapterConfig,
+    transport: &dyn HttpTransport,
+    request: &HttpRequest,
+) -> Result<HttpResponse> {
+    config.validate()?;
+    let response = transport.send(request)?;
+    validate_response_size(config, response)
+}
+
+fn validate_response_size(
+    config: &GithubAdapterConfig,
+    response: HttpResponse,
+) -> Result<HttpResponse> {
+    if response.body.len() > config.max_response_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.response_body_bytes",
+            actual: capped_len_for_error(response.body.len()),
+            max: config.max_response_bytes,
+        });
+    }
+    Ok(response)
+}
+
+pub fn redact_request(request: &HttpRequest) -> HttpRequest {
+    let headers = request
+        .headers
+        .iter()
+        .map(|header| HttpHeader {
+            name: header.name.clone(),
+            value: if header.name.eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
+                SecretToken::redacted().to_owned()
+            } else {
+                header.value.clone()
+            },
+        })
+        .collect();
+
+    HttpRequest {
+        method: request.method.clone(),
+        url: request.url.clone(),
+        headers,
+        body: request.body.clone(),
+    }
+}
+
+fn capped_len_for_error(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+fn validate_api_base_url(value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed != value || trimmed.is_empty() {
+        return invalid_policy(
+            "github.api_base_url",
+            "must be non-empty without surrounding whitespace",
+        );
+    }
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return invalid_policy("github.api_base_url", "must start with http:// or https://");
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return invalid_policy("github.api_base_url", "must not include query or fragment");
+    }
+    Ok(())
+}
+
+fn validate_path_segment(field: &'static str, value: &str) -> Result<()> {
+    validate_text(field, value)?;
+    if value.contains('/') || value.contains('?') || value.contains('#') {
+        return invalid_policy(field, "must be a single URL path segment");
+    }
+    Ok(())
+}
+
+fn validate_text(field: &'static str, value: &str) -> Result<()> {
+    if value.trim() != value || value.is_empty() {
+        return invalid_policy(field, "must be non-empty without surrounding whitespace");
+    }
+    Ok(())
+}
+
+fn validate_capabilities(capabilities: ForgeCapabilities) -> Result<()> {
+    if capabilities.patch_series {
+        return Err(Error::CapabilityMismatch {
+            capability: "github.patch_series",
+        });
+    }
+    Ok(())
+}
+
+fn validate_comment_capability(capabilities: ForgeCapabilities) -> Result<()> {
+    if !capabilities.comments {
+        return Err(Error::CapabilityMismatch {
+            capability: "comments",
+        });
+    }
+    Ok(())
+}
+
+fn validate_publication_mode(capabilities: ForgeCapabilities, mode: PublicationMode) -> Result<()> {
+    match mode {
+        PublicationMode::DraftChangeRequest => {
+            if !capabilities.draft_change_requests {
+                return Err(Error::CapabilityMismatch {
+                    capability: "draft_change_requests",
+                });
+            }
+        }
+        PublicationMode::ReadyChangeRequest => {}
+        PublicationMode::PatchSeries => {
+            return Err(Error::CapabilityMismatch {
+                capability: "patch_series",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn invalid_policy<T>(field: &'static str, reason: &str) -> Result<T> {
+    Err(Error::InvalidPolicy {
+        field,
+        reason: reason.to_owned(),
+    })
+}
+
+pub fn parse_create_change_request_response(
+    response: &HttpResponse,
+) -> Result<ChangeRequestResult> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+
+    let parsed: GithubCreateChangeRequestResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "github.response.body",
+            reason: error.to_string(),
+        })?;
+
+    validate_text("github.response.html_url", &parsed.html_url)?;
+    Ok(ChangeRequestResult {
+        id: github_id_to_string(&parsed.id)?,
+        url: parsed.html_url,
+        is_draft: parsed.draft,
+    })
+}
+
+pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCommentResult> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: GithubCommentResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "github.response.body",
+            reason: error.to_string(),
+        })?;
+    validate_text("github.response.html_url", &parsed.html_url)?;
+    Ok(ReviewCommentResult {
+        id: github_id_to_string(&parsed.id)?,
+        url: parsed.html_url,
+    })
+}
+
+pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRequestRef> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: GithubPullResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "github.response.body",
+            reason: error.to_string(),
+        })?;
+    validate_text("github.response.title", &parsed.title)?;
+    let source_branch = parsed
+        .head
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "github.response.head",
+            reason: "missing pull head branch".to_owned(),
+        })?
+        .reference;
+    let target_branch = parsed
+        .base
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "github.response.base",
+            reason: "missing pull base branch".to_owned(),
+        })?
+        .reference;
+    validate_text("github.response.head.ref", &source_branch)?;
+    validate_text("github.response.base.ref", &target_branch)?;
+    Ok(ChangeRequestRef {
+        id: github_id_to_string(&parsed.number).or_else(|_| github_id_to_string(&parsed.id))?,
+        title: parsed.title,
+        source_branch,
+        target_branch,
+    })
+}
+
+pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
+    bounds.validate()?;
+    if diff.len() > bounds.max_generated_diff_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "review.diff_bytes",
+            actual: capped_len_for_error(diff.len()),
+            max: bounds.max_generated_diff_bytes,
+        });
+    }
+
+    let mut files = Vec::new();
+    let mut current: Option<DiffFileObservation> = None;
+    let mut total_hunks = 0u32;
+    let mut total_added_lines = 0u32;
+    let mut total_deleted_lines = 0u32;
+
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("diff --git a/") {
+            if let Some(file) = current.take() {
+                files.push(file);
+            }
+            if files.len() >= bounds.max_review_files as usize {
+                return Err(Error::BoundExceeded {
+                    field: "review.files",
+                    actual: capped_len_for_error(files.len().saturating_add(1)),
+                    max: bounds.max_review_files,
+                });
+            }
+            current = Some(DiffFileObservation {
+                path: parse_diff_git_path(path)?,
+                hunks: 0,
+                added_lines: 0,
+                deleted_lines: 0,
+                bytes: 0,
+            });
+            continue;
+        }
+
+        if let Some(file) = current.as_mut() {
+            file.bytes = file
+                .bytes
+                .saturating_add(u32::try_from(line.len()).unwrap_or(u32::MAX));
+            if line.starts_with("@@") {
+                file.hunks = file.hunks.saturating_add(1);
+                total_hunks = total_hunks.saturating_add(1);
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                file.added_lines = file.added_lines.saturating_add(1);
+                total_added_lines = total_added_lines.saturating_add(1);
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                file.deleted_lines = file.deleted_lines.saturating_add(1);
+                total_deleted_lines = total_deleted_lines.saturating_add(1);
+            }
+        }
+    }
+    if let Some(file) = current.take() {
+        files.push(file);
+    }
+
+    let total_lines = total_added_lines.saturating_add(total_deleted_lines);
+    if total_hunks > bounds.max_review_hunks {
+        return Err(Error::BoundExceeded {
+            field: "review.hunks",
+            actual: total_hunks,
+            max: bounds.max_review_hunks,
+        });
+    }
+    if total_lines > bounds.max_review_lines {
+        return Err(Error::BoundExceeded {
+            field: "review.lines",
+            actual: total_lines,
+            max: bounds.max_review_lines,
+        });
+    }
+
+    Ok(DiffObservation {
+        files,
+        total_hunks,
+        total_added_lines,
+        total_deleted_lines,
+        total_bytes: u32::try_from(diff.len()).unwrap_or(u32::MAX),
+    })
+}
+
+fn parse_diff_git_path(value: &str) -> Result<String> {
+    let Some((path, _right)) = value.split_once(" b/") else {
+        return invalid_policy("review.diff.file", "missing right-hand diff path");
+    };
+    validate_text("review.diff.file", path)?;
+    Ok(path.to_owned())
+}
+
+fn github_id_to_string(value: &serde_json::Value) -> Result<String> {
+    match value {
+        serde_json::Value::Number(number) => Ok(number.to_string()),
+        serde_json::Value::String(text) => {
+            validate_text("github.response.id", text)?;
+            Ok(text.clone())
+        }
+        _ => invalid_policy("github.response.id", "must be a string or number"),
+    }
+}
+
+fn validate_repository(config: &GithubAdapterConfig, repository: &RepositoryRef) -> Result<()> {
+    match repository.forge {
+        ForgeKind::GitHub => {}
+        _ => {
+            return Err(Error::CapabilityMismatch {
+                capability: "github.repository",
+            });
+        }
+    }
+    if repository.owner != config.owner {
+        return invalid_policy("repository.owner", "does not match Github adapter config");
+    }
+    if repository.name != config.repository {
+        return invalid_policy("repository.name", "does not match Github adapter config");
+    }
+    Ok(())
+}
+
+impl HttpTransport for UreqHttpTransport {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+        validate_text("github.http_method", &request.method)?;
+        validate_text("github.http_url", &request.url)?;
+        let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
+        let mut outbound = agent.request(&request.method, &request.url);
+        for header in &request.headers {
+            validate_text("github.http_header_name", &header.name)?;
+            outbound = outbound.set(&header.name, &header.value);
+        }
+        match outbound.send_string(&request.body) {
+            Ok(response) => response_to_http_response(response, None, self.max_response_bytes),
+            Err(ureq::Error::Status(status, response)) => {
+                response_to_http_response(response, Some(status), self.max_response_bytes)
+            }
+            Err(ureq::Error::Transport(error)) => Err(Error::InvalidPolicy {
+                field: "github.http_transport",
+                reason: format!("provider request failed: {error}"),
+            }),
+        }
+    }
+}
+
+fn response_to_http_response(
+    response: ureq::Response,
+    status_override: Option<u16>,
+    max_response_bytes: u32,
+) -> Result<HttpResponse> {
+    if max_response_bytes == 0 {
+        return Err(Error::InvalidBound {
+            field: "github.max_response_bytes",
+        });
+    }
+    let status = status_override.unwrap_or_else(|| response.status());
+    let mut body = String::new();
+    response
+        .into_reader()
+        .take(u64::from(max_response_bytes).saturating_add(1))
+        .read_to_string(&mut body)
+        .map_err(|error| map_io_error("github.response_body", error))?;
+    if body.len() > max_response_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.response_body_bytes",
+            actual: capped_len_for_error(body.len()),
+            max: max_response_bytes,
+        });
+    }
+    Ok(HttpResponse { status, body })
+}
+
+fn map_io_error(field: &'static str, error: io::Error) -> Error {
+    Error::InvalidPolicy {
+        field,
+        reason: error.to_string(),
+    }
+}
+
+impl<T> GithubForgeClient<T>
+where
+    T: HttpTransport,
+{
+    pub fn fetch_code_review_input(
+        &self,
+        forge: ForgeKind,
+        change_request_id: &str,
+        bounds: RunBounds,
+        policy: ReviewPolicy,
+        observed_at_unix_ms: u64,
+    ) -> Result<CodeReviewInput> {
+        self.config.validate()?;
+        bounds.validate()?;
+        validate_path_segment("review.change_request_id", change_request_id)?;
+        policy.validate_against_capabilities(self.config.capabilities)?;
+        let repository = RepositoryRef {
+            forge,
+            owner: self.config.owner.clone(),
+            name: self.config.repository.clone(),
+            default_branch: BranchName {
+                value: self.config.base_branch.clone(),
+            },
+        };
+        validate_repository(&self.config, &repository)?;
+        let token = self.config.token.resolve()?;
+        let metadata_request =
+            build_get_change_request_request(&self.config, change_request_id, &token)?;
+        let metadata_response = send_bounded(&self.config, &self.transport, &metadata_request)?;
+        let change_request = parse_change_request_response(&metadata_response)?;
+        let diff_request =
+            build_get_change_request_diff_request(&self.config, change_request_id, &token)?;
+        let diff_response = send_bounded(&self.config, &self.transport, &diff_request)?;
+        if diff_response.status < 200 || diff_response.status > 299 {
+            return Err(Error::InvalidPolicy {
+                field: "github.response.status",
+                reason: format!(
+                    "provider returned non-success status {}",
+                    diff_response.status
+                ),
+            });
+        }
+        let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        Ok(CodeReviewInput {
+            repository,
+            change_request,
+            diff,
+            deterministic_findings: Vec::new(),
+            policy,
+            bounds,
+            forge_capabilities: self.config.capabilities,
+            observed_at_unix_ms,
+        })
+    }
+}
+
+impl<T> ForgeClient for GithubForgeClient<T>
+where
+    T: HttpTransport,
+{
+    fn capabilities(&self, repository: &RepositoryRef) -> Result<ForgeCapabilities> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        Ok(self.config.capabilities)
+    }
+
+    fn open_change_request(
+        &self,
+        repository: &RepositoryRef,
+        draft: &ChangeRequestDraft,
+    ) -> Result<ChangeRequestResult> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        let token = self.config.token.resolve()?;
+        let request = build_create_change_request(&self.config, draft, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_create_change_request_response(&response)
+    }
+
+    fn publish_patch_series(
+        &self,
+        _repository: &RepositoryRef,
+        _branch_name: &str,
+        _updates: &[UpdateCandidate],
+    ) -> Result<PatchSeriesResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "patch_series",
+        })
+    }
+
+    fn post_review_comment(
+        &self,
+        repository: &RepositoryRef,
+        comment: &ReviewCommentDraft,
+    ) -> Result<ReviewCommentResult> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        validate_comment_capability(self.config.capabilities)?;
+        validate_path_segment(
+            "review_comment.change_request_id",
+            &comment.change_request_id,
+        )?;
+        validate_text("review_comment.file_path", &comment.file_path)?;
+        validate_text("review_comment.body", &comment.body)?;
+        let token = self.config.token.resolve()?;
+        let request = build_review_comment_request(&self.config, comment, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_review_comment_response(&response)
+    }
+
+    fn submit_review(
+        &self,
+        repository: &RepositoryRef,
+        summary: &ReviewSummaryDraft,
+    ) -> Result<ReviewSubmissionResult> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        validate_comment_capability(self.config.capabilities)?;
+        validate_path_segment(
+            "review_summary.change_request_id",
+            &summary.change_request_id,
+        )?;
+        validate_text("review_summary.body", &summary.body)?;
+        let token = self.config.token.resolve()?;
+        let request = build_review_summary_request(&self.config, summary, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        let comment = parse_review_comment_response(&response)?;
+        Ok(ReviewSubmissionResult {
+            id: comment.id,
+            url: comment.url,
+            finding_count: summary.finding_count,
+        })
+    }
+
+    fn publish_review_patch(
+        &self,
+        _repository: &RepositoryRef,
+        _patch: &ReviewPatchDraft,
+    ) -> Result<PatchSeriesResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "review_patch",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use changebot_core::{BranchName, LineRange, ReviewSeverity};
+
+    fn config() -> GithubAdapterConfig {
+        GithubAdapterConfig {
+            api_base_url: "https://forge.example".to_owned(),
+            owner: "acme".to_owned(),
+            repository: "project".to_owned(),
+            base_branch: "main".to_owned(),
+            head_branch: "changebot/update".to_owned(),
+            token: GithubTokenSource::Literal {
+                value: "secret-token".to_owned(),
+            },
+            capabilities: ForgeCapabilities {
+                draft_change_requests: true,
+                labels: true,
+                reviewers: false,
+                status_checks: true,
+                comments: true,
+                inline_review_comments: false,
+                review_submission: false,
+                auto_merge: false,
+                patch_series: false,
+            },
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
+    }
+
+    fn draft() -> ChangeRequestDraft {
+        ChangeRequestDraft {
+            title: "Update serde".to_owned(),
+            body: "Prepared by guarded isolated execution.".to_owned(),
+            branch_name: "changebot/update".to_owned(),
+            mode: PublicationMode::DraftChangeRequest,
+        }
+    }
+
+    fn review_comment() -> ReviewCommentDraft {
+        ReviewCommentDraft {
+            change_request_id: "7".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line_range: Some(LineRange { start: 3, end: 4 }),
+            body: "Preserve the explicit output bound.".to_owned(),
+            severity: ReviewSeverity::Warning,
+        }
+    }
+
+    fn review_summary() -> ReviewSummaryDraft {
+        ReviewSummaryDraft {
+            change_request_id: "7".to_owned(),
+            body: "Changebot found one bounded review item.".to_owned(),
+            finding_count: 1,
+        }
+    }
+
+    fn repository() -> RepositoryRef {
+        RepositoryRef {
+            forge: ForgeKind::GitHub,
+            owner: "acme".to_owned(),
+            name: "project".to_owned(),
+            default_branch: BranchName {
+                value: "main".to_owned(),
+            },
+        }
+    }
+
+    struct RecordingTransport {
+        response: HttpResponse,
+        requests: RefCell<Vec<HttpRequest>>,
+    }
+
+    struct QueueTransport {
+        responses: RefCell<Vec<HttpResponse>>,
+        requests: RefCell<Vec<HttpRequest>>,
+    }
+
+    impl QueueTransport {
+        fn new(responses: Vec<HttpResponse>) -> Self {
+            Self {
+                responses: RefCell::new(responses),
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for QueueTransport {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            self.requests.borrow_mut().push(request.clone());
+            if self.responses.borrow().is_empty() {
+                return invalid_policy("github.test.response", "missing queued response");
+            }
+            Ok(self.responses.borrow_mut().remove(0))
+        }
+    }
+
+    impl RecordingTransport {
+        fn new(response: HttpResponse) -> Self {
+            Self {
+                response,
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for RecordingTransport {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            self.requests.borrow_mut().push(request.clone());
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn github_config_validates_required_fields() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.validate().map_err(|error| error.to_string())?;
+
+        config.owner = "acme/team".to_owned();
+        let error = config
+            .validate()
+            .err()
+            .ok_or_else(|| "expected invalid owner".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.owner",
+                reason: "must be a single URL path segment".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn github_config_rejects_missing_env_token() -> core::result::Result<(), String> {
+        let source = GithubTokenSource::Env {
+            name: "CHANGEBOT_TEST_FORGEJO_TOKEN_SHOULD_NOT_EXIST".to_owned(),
+        };
+        let error = source
+            .resolve()
+            .err()
+            .ok_or_else(|| "expected missing env token".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.token.env",
+                reason: "environment variable is not set".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn create_change_request_mapping_is_bounded_and_neutral() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_create_change_request(&config, &draft(), &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/pulls"
+        );
+
+        let body: GithubCreateChangeRequestBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        assert_eq!(body.title, "Update serde");
+        assert_eq!(body.base, "main");
+        assert_eq!(body.head, "changebot/update");
+        assert!(body.draft);
+        Ok(())
+    }
+
+    #[test]
+    fn request_redaction_removes_authorization_token() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_create_change_request(&config, &draft(), &token)
+            .map_err(|error| error.to_string())?;
+        let redacted = redact_request(&request);
+
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|header| header.value.contains("secret-token"))
+        );
+        assert!(
+            !redacted
+                .headers
+                .iter()
+                .any(|header| header.value.contains("secret-token"))
+        );
+        assert!(
+            redacted
+                .headers
+                .iter()
+                .any(|header| header.value == SecretToken::redacted())
+        );
+        Ok(())
+    }
+
+    struct StaticTransport {
+        response: HttpResponse,
+    }
+
+    impl HttpTransport for StaticTransport {
+        fn send(&self, _request: &HttpRequest) -> Result<HttpResponse> {
+            Ok(self.response.clone())
+        }
+    }
+
+    #[test]
+    fn fake_transport_seam_returns_bounded_response() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_create_change_request(&config, &draft(), &token)
+            .map_err(|error| error.to_string())?;
+        let transport = StaticTransport {
+            response: HttpResponse {
+                status: 201,
+                body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\"}"
+                    .to_owned(),
+            },
+        };
+
+        let response =
+            send_bounded(&config, &transport, &request).map_err(|error| error.to_string())?;
+        assert_eq!(response.status, 201);
+        assert!(response.body.contains("html_url"));
+        Ok(())
+    }
+
+    #[test]
+    fn fake_transport_response_body_cap_fails_closed() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.max_response_bytes = 4;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_create_change_request(&config, &draft(), &token)
+            .map_err(|error| error.to_string())?;
+        let transport = StaticTransport {
+            response: HttpResponse {
+                status: 500,
+                body: "provider failure body".to_owned(),
+            },
+        };
+
+        let error = send_bounded(&config, &transport, &request)
+            .err()
+            .ok_or_else(|| "expected oversized response error".to_owned())?;
+        assert_eq!(
+            error,
+            Error::BoundExceeded {
+                field: "github.response_body_bytes",
+                actual: 21,
+                max: 4,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_opens_change_request_and_maps_neutral_result()
+    -> core::result::Result<(), String> {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\",\"draft\":true}".to_owned(),
+        });
+        let client = GithubForgeClient::new(config(), transport);
+
+        let result = client
+            .open_change_request(&repository(), &draft())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "7");
+        assert_eq!(result.url, "https://forge.example/acme/project/pulls/7");
+        assert!(result.is_draft);
+        assert_eq!(client.transport.requests.borrow().len(), 1);
+        let redacted = {
+            let requests = client.transport.requests.borrow();
+            let request = requests
+                .first()
+                .ok_or_else(|| "expected recorded request".to_owned())?;
+            redact_request(request)
+        };
+        assert!(redacted.headers.iter().any(|header| {
+            header.name.eq_ignore_ascii_case(AUTHORIZATION_HEADER)
+                && header.value == SecretToken::redacted()
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_rejects_repository_mismatch_before_sending() -> core::result::Result<(), String>
+    {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\"}"
+                .to_owned(),
+        });
+        let client = GithubForgeClient::new(config(), transport);
+        let mut repository = repository();
+        repository.name = "other".to_owned();
+
+        let error = client
+            .open_change_request(&repository, &draft())
+            .err()
+            .ok_or_else(|| "expected repository mismatch".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "repository.name",
+                reason: "does not match Github adapter config".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_rejects_missing_credentials_before_sending() -> core::result::Result<(), String>
+    {
+        let mut config = config();
+        config.token = GithubTokenSource::Env {
+            name: "CHANGEBOT_TEST_FORGEJO_OPEN_TOKEN_SHOULD_NOT_EXIST".to_owned(),
+        };
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\"}"
+                .to_owned(),
+        });
+        let client = GithubForgeClient::new(config, transport);
+
+        let error = client
+            .open_change_request(&repository(), &draft())
+            .err()
+            .ok_or_else(|| "expected missing credentials".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.token.env",
+                reason: "environment variable is not set".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_non_success_status_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 422,
+            body: "{\"message\":\"validation failed\"}".to_owned(),
+        };
+        let error = parse_create_change_request_response(&response)
+            .err()
+            .ok_or_else(|| "expected non-success error".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.response.status",
+                reason: "provider returned non-success status 422".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_provider_response_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 201,
+            body: "{\"html_url\":\"https://forge.example/acme/project/pulls/7\"}".to_owned(),
+        };
+        let error = parse_create_change_request_response(&response)
+            .err()
+            .ok_or_else(|| "expected malformed response error".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.response.body",
+                reason: "missing field `id` at line 1 column 57".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_comment_mapping_uses_issue_comment_endpoint() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_review_comment_request(&config, &review_comment(), &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/issues/7/comments"
+        );
+        let body: GithubCommentBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        assert!(body.body.contains("src/lib.rs:3-4"));
+        assert!(body.body.contains("Preserve the explicit output bound."));
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_posts_review_comment_and_maps_neutral_result()
+    -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = GithubForgeClient::new(config, transport);
+
+        let result = client
+            .post_review_comment(&repository(), &review_comment())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "11");
+        assert_eq!(
+            result.url,
+            "https://forge.example/acme/project/issues/7#comment-11"
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_submits_review_summary_as_provider_comment() -> core::result::Result<(), String>
+    {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":12,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-12\"}".to_owned(),
+        });
+        let client = GithubForgeClient::new(config(), transport);
+
+        let result = client
+            .submit_review(&repository(), &review_summary())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "12");
+        assert_eq!(result.finding_count, 1);
+        let body: GithubCommentBody = {
+            let requests = client.transport.requests.borrow();
+            let request = requests
+                .first()
+                .ok_or_else(|| "expected recorded request".to_owned())?;
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?
+        };
+        assert!(body.body.contains("Changebot review summary (1 findings)"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publication_rejects_comment_capability_before_sending()
+    -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.comments = false;
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = GithubForgeClient::new(config, transport);
+
+        let error = client
+            .post_review_comment(&repository(), &review_comment())
+            .err()
+            .ok_or_else(|| "expected unsupported comments".to_owned())?;
+        assert_eq!(
+            error,
+            Error::CapabilityMismatch {
+                capability: "comments",
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn review_publication_rejects_missing_token_before_sending() -> core::result::Result<(), String>
+    {
+        let mut config = config();
+        config.token = GithubTokenSource::Env {
+            name: "CHANGEBOT_TEST_FORGEJO_REVIEW_TOKEN_SHOULD_NOT_EXIST".to_owned(),
+        };
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = GithubForgeClient::new(config, transport);
+
+        let error = client
+            .submit_review(&repository(), &review_summary())
+            .err()
+            .ok_or_else(|| "expected missing credentials".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.token.env",
+                reason: "environment variable is not set".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_review_comment_response_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 201,
+            body: "{\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}"
+                .to_owned(),
+        };
+        let error = parse_review_comment_response(&response)
+            .err()
+            .ok_or_else(|| "expected malformed response".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.response.body",
+                reason: "missing field `id` at line 1 column 69".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_retrieval_fetches_metadata_and_diff_into_input() -> core::result::Result<(), String> {
+        let metadata = HttpResponse {
+            status: 200,
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+        };
+        let diff = HttpResponse {
+            status: 200,
+            body: "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+line\n"
+                .to_owned(),
+        };
+        let transport = QueueTransport::new(vec![metadata, diff]);
+        let client = GithubForgeClient::new(config(), transport);
+        let input = client
+            .fetch_code_review_input(
+                ForgeKind::GitHub,
+                "7",
+                RunBounds::conservative_default(),
+                ReviewPolicy {
+                    publish_inline_comments: false,
+                    allow_summary_fallback: true,
+                    request_hermes_for_complex_diff: true,
+                    min_comment_confidence: 70,
+                    max_repair_attempts: 1,
+                },
+                42,
+            )
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(input.repository.name, "project");
+        assert_eq!(input.change_request.id, "7");
+        assert_eq!(input.change_request.title, "Update serde");
+        assert_eq!(input.change_request.source_branch, "changebot/update");
+        assert_eq!(input.diff.total_hunks, 1);
+        assert_eq!(input.diff.total_added_lines, 2);
+        assert_eq!(input.diff.total_deleted_lines, 1);
+        assert_eq!(input.diff.files.len(), 1);
+        let file = input
+            .diff
+            .files
+            .first()
+            .ok_or_else(|| "expected one diff file".to_owned())?;
+        assert_eq!(file.path, "src/lib.rs");
+        assert_eq!(input.observed_at_unix_ms, 42);
+        let requests = client.transport.requests.borrow();
+        assert_eq!(requests.len(), 2);
+        let metadata_request = requests
+            .first()
+            .ok_or_else(|| "expected metadata request".to_owned())?;
+        let diff_request = requests
+            .get(1)
+            .ok_or_else(|| "expected diff request".to_owned())?;
+        assert_eq!(metadata_request.method, "GET");
+        assert_eq!(
+            metadata_request.url,
+            "https://forge.example/repos/acme/project/pulls/7"
+        );
+        assert_eq!(
+            diff_request.url,
+            "https://forge.example/repos/acme/project/pulls/7"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_retrieval_rejects_oversized_diff_before_input() -> core::result::Result<(), String> {
+        let metadata = HttpResponse {
+            status: 200,
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+        };
+        let mut bounds = RunBounds::conservative_default();
+        bounds.max_generated_diff_bytes = 4;
+        let transport = QueueTransport::new(vec![
+            metadata,
+            HttpResponse {
+                status: 200,
+                body: "diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b\n".to_owned(),
+            },
+        ]);
+        let client = GithubForgeClient::new(config(), transport);
+        let error = client
+            .fetch_code_review_input(
+                ForgeKind::GitHub,
+                "7",
+                bounds,
+                ReviewPolicy {
+                    publish_inline_comments: false,
+                    allow_summary_fallback: true,
+                    request_hermes_for_complex_diff: true,
+                    min_comment_confidence: 70,
+                    max_repair_attempts: 1,
+                },
+                42,
+            )
+            .err()
+            .ok_or_else(|| "expected oversized diff rejection".to_owned())?;
+        assert_eq!(
+            error,
+            Error::BoundExceeded {
+                field: "review.diff_bytes",
+                actual: 37,
+                max: 4,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_draft_mode_fails_closed() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.draft_change_requests = false;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let error = build_create_change_request(&config, &draft(), &token)
+            .err()
+            .ok_or_else(|| "expected unsupported draft mode".to_owned())?;
+        assert_eq!(
+            error,
+            Error::CapabilityMismatch {
+                capability: "draft_change_requests",
+            }
+        );
+        Ok(())
+    }
+    #[test]
+    fn github_diff_request_uses_diff_accept_header() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_get_change_request_diff_request(&config, "7", &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/pulls/7"
+        );
+        assert!(request.headers.iter().any(|header| {
+            header.name == "accept" && header.value == "application/vnd.github.v3.diff"
+        }));
+        Ok(())
+    }
+}

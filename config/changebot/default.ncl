@@ -39,6 +39,7 @@ let { OperatorConfig } = import "schema.ncl" in
     enabled = false,
     provider = null,
     forgejo = null,
+    github = null,
   },
   review = {
     tone = "concise, evidence-backed, forge-neutral, actionable",

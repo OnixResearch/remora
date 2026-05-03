@@ -10,7 +10,7 @@ nickel export config/changebot/default.ncl > /tmp/changebot-config.json
 changebot config --input /tmp/changebot-config.json
 ```
 
-The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null`; enabling Forgejo/Gitea publication requires explicit provider configuration and a token environment variable name.
+The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null` and `publication.github = null`; enabling Forgejo/Gitea or GitHub publication requires explicit provider configuration and a token environment variable name.
 
 For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --config <exported-config.json> --state-dir <per-run-dir> --root <repo>
@@ -29,7 +29,7 @@ runs; the shell calls `hermes --oneshot` and rejects malformed or mismatched JSO
 responses before downstream automation can use them.
 
 Use `changebot review-fetch --config <exported-config.json> --change-request <id>
---output <review-input.json>` to fetch bounded Forgejo/Gitea review metadata and
+--output <review-input.json>` to fetch bounded Forgejo/Gitea or GitHub review metadata and
 diff observations into neutral `CodeReviewInput`; it validates config and bounds
 before token resolution. Use `changebot review --input <review-input.json>
 --config <exported-config.json> --dry-run` to plan review-side shell runs from
@@ -40,19 +40,19 @@ resolution. `changebot review-orchestrate --config <exported-config.json>
 --state-dir <dir> (--input <review-input.json> | --change-request <id>)` writes
 fixed scheduler artifacts for review input, Hermes requests, review report,
 optional Hermes/publication reports, and the top-level orchestration report.
-`--publish-execute` requires enabled Forgejo/Gitea publication config,
+`--publish-execute` requires enabled Forgejo/Gitea or GitHub publication config,
 checks repository identity and supported effects before token resolution, then
 publishes neutral review comments and summaries as bounded authenticated
 issue-thread comments. Inline provider review threads are deferred until the
 neutral input contains provider-specific commit/position metadata.
 
-When enabling Forgejo/Gitea publication, set only the environment variable name
+When enabling Forgejo/Gitea or GitHub publication, set only the environment variable name
 in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
 value in the runtime environment and out of Nickel, exported JSON, execution
 reports, logs, and docs. Run `changebot apply --dry-run` first, then use guarded
 `apply --execute --isolated-worktree <path> --push-remote <configured-remote>`
-when Forgejo/Gitea publication needs the prepared branch to exist remotely;
+when provider publication needs the prepared branch to exist remotely;
 Changebot does not infer remotes. Run `changebot publish --dry-run` against that
 saved report before `changebot publish --execute`. Prepared ChangeRequests
 should be published only from reports that include successful check, commit,
-bounded changed-file, and Forgejo/Gitea pushed-ref evidence.
+bounded changed-file, and provider pushed-ref evidence.

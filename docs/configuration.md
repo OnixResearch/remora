@@ -70,7 +70,7 @@ changebot review \
   --dry-run
 ```
 
-`changebot review-fetch` consumes the same explicit Forgejo/Gitea config and a
+`changebot review-fetch` consumes the same explicit Forgejo/Gitea or GitHub config and a
 `--change-request <id>` to produce bounded neutral `CodeReviewInput` JSON. It
 validates config, bounds, and request parameters before token resolution, fetches
 metadata and diff responses through the bounded shell, and can write the input
@@ -85,7 +85,7 @@ cron-friendly review run under `--state-dir`, either from `--input <json>` or by
 fetching `--change-request <id>`, and writes fixed review input, Hermes request,
 review report, optional Hermes report, optional publication report, and top-level
 orchestration artifacts. `--publish-execute` requires an
-explicit exported config with enabled Forgejo/Gitea publication, validates the
+explicit exported config with enabled Forgejo/Gitea or GitHub publication, validates the
 review repository and effect support before resolving the token, then maps neutral
 review feedback to bounded authenticated issue-comment requests. Inline provider
 review threads remain a future change requiring explicit provider commit/position
@@ -95,7 +95,7 @@ metadata.
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.
 
-Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
+Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. To publish to GitHub, choose `provider = "GitHub"` and provide the same explicit fields under `publication.github` (for example `api_base_url = "https://api.github.com"`). Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
 
 Example Forgejo/Gitea publication block:
 
@@ -121,12 +121,12 @@ plans, execution reports, docs, or logs.
 
 Operators should run `apply --dry-run` before any guarded `apply --execute`, save
 the apply JSON output, pass `--push-remote <configured-remote-name>` when
-Forgejo/Gitea publication needs a remote head branch, run `publish --dry-run
+provider publication needs a remote head branch, run `publish --dry-run
 --execution-report <apply-output> --config <config>` to revalidate publication
 evidence without resolving tokens, and only then run `publish --execute` from
 the same report. Publication is allowed only from execution reports that contain
 successful check evidence, prepared commit evidence, bounded changed-file
-evidence, and pushed-ref evidence for Forgejo/Gitea. The configured
+evidence, and pushed-ref evidence for provider publication. The configured
 `head_branch` must match the prepared draft branch and pushed ref.
 
 Nickel must not replace `changebot-core` validation for Hermes responses, planning invariants, capability checks, or bounded fail-closed behavior.

@@ -70,7 +70,7 @@ validators. Optional `--binary`, `--model`, `--provider`, and `--toolsets`
 arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
 
-Use `changebot review-fetch` to retrieve Forgejo/Gitea review inputs through the
+Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the
 bounded shell before planning a review. It requires `--config`,
 `--change-request <id>`, and optionally `--output <review-input.json>`. The
 command validates exported config, provider selection, bounds, and request
@@ -91,7 +91,7 @@ it requires `--config`, `--state-dir`, and exactly one of `--input <json>` or
 `--change-request <id>`, writes fixed bounded artifacts under the state
 directory, and only runs Hermes or review publication when `--hermes-*` or
 `--publish-*` flags are explicitly present. `--publish-execute` requires explicit enabled provider config, validates
-that the review repository matches the configured Forgejo/Gitea repository, then
+that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated issue-thread comments for
 neutral review comments and summaries. It fails closed for missing config,
 disabled publication, repository mismatch, unsupported provider patch effects,
@@ -100,7 +100,7 @@ threads until Changebot has provider-specific commit/position metadata.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
-## Forgejo/Gitea publication
+## Forgejo/Gitea and GitHub publication
 
 Provider publication is disabled by default and MUST be enabled explicitly in
 the exported operator config. Changebot must not infer a forge, repository, or
@@ -119,6 +119,27 @@ publication = {
     base_branch = "main",
     head_branch = "changebot/update-example",
     token_env = "CHANGEBOT_FORGE_TOKEN",
+    max_response_bytes = 16384,
+  },
+  github = null,
+}
+```
+
+Minimal Nickel shape for GitHub publication uses the same explicit fields under
+`github` and leaves `forgejo` null:
+
+```nickel
+publication = {
+  enabled = true,
+  provider = "GitHub",
+  forgejo = null,
+  github = {
+    api_base_url = "https://api.github.com",
+    owner = "example-owner",
+    repository = "example-repo",
+    base_branch = "main",
+    head_branch = "changebot/update-example",
+    token_env = "CHANGEBOT_GITHUB_TOKEN",
     max_response_bytes = 16384,
   },
 }
@@ -169,14 +190,14 @@ changebot orchestrate \
 ```
 
 Use `--publish-execute` only after the corresponding dry-run artifact has been
-inspected. The publish stage reuses the same guarded evidence and Forgejo/Gitea
+inspected. The publish stage reuses the same guarded evidence and provider
 pushed-ref readiness gates as `changebot publish`.
 
 Dry-run first is mandatory operator practice. Inspect the JSON execution plan
 before `apply --execute`, including preflight status, command count, mutating command
 count, deferred effects, and prepared ChangeRequest draft shape. Non-dry-run
 execution remains guarded by `--isolated-worktree` and refuses direct workspace
-mutation. Add `--push-remote <configured-remote-name>` when Forgejo/Gitea
+mutation. Add `--push-remote <configured-remote-name>` when provider
 publication needs the prepared branch to exist remotely; Changebot does not
 infer `origin` or accept credential-bearing remote URLs. After guarded execution,
 run `publish --dry-run` first to revalidate provider policy, configured head
@@ -190,7 +211,7 @@ Prepared ChangeRequests may be published only after guarded execution records:
 - passing preflight checks,
 - bounded changed-file and diff-stat evidence,
 - a prepared commit id on the expected branch,
-- pushed-ref evidence for Forgejo/Gitea publication, matching `refs/heads/<branch>`,
+- pushed-ref evidence for provider publication, matching `refs/heads/<branch>`,
 - successful required check evidence,
 - a prepared ChangeRequest draft linked to that evidence.
 

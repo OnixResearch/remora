@@ -2,6 +2,7 @@ pub mod cargo;
 pub mod commands;
 pub mod forge_contract;
 pub mod forgejo;
+pub mod github;
 pub mod hermes;
 pub mod publication;
 pub mod shell;
