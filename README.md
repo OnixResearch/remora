@@ -22,6 +22,22 @@ changebot plan --input plan-input.json --config /tmp/changebot-config.json
 See [`docs/configuration.md`](docs/configuration.md) for the boundary between
 Nickel policy and Rust core validation.
 
+Hermes cron can use `changebot orchestrate` to persist scheduler-friendly stage
+artifacts without shell path plumbing:
+
+```bash
+changebot orchestrate \
+  --plan-input plan-input.json \
+  --config /tmp/changebot-config.json \
+  --state-dir /tmp/changebot-runs/$(date -u +%Y%m%dT%H%M%SZ) \
+  --root <repo> \
+  --dry-run
+```
+
+The command writes fixed JSON artifact names in the explicit state directory:
+`plan.json`, `apply-report.json`, optional `scan-report.json`, optional
+`publish-report.json`, and `orchestration-report.json`.
+
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run
 `apply --dry-run` first, save guarded `apply --execute` output, pass

@@ -29,6 +29,21 @@ A planning run can consume the same exported config:
 changebot plan --input plan-input.json --config /tmp/changebot-config.json
 ```
 
+Hermes cron can use the same config with persisted per-run artifacts:
+
+```bash
+changebot orchestrate \
+  --plan-input plan-input.json \
+  --config /tmp/changebot-config.json \
+  --state-dir /tmp/changebot-runs/<run-id> \
+  --root <repo> \
+  --dry-run
+```
+
+`orchestrate` writes fixed JSON filenames under the explicit state directory
+and does not infer output locations, remotes, providers, tokens, or publication
+policy from the ambient environment.
+
 ## Boundary rule
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.

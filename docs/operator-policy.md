@@ -22,8 +22,22 @@ changebot plan --input <plan-input.json>
 
 changebot apply --plan <plan.json> --dry-run
 
+changebot orchestrate \
+  --plan-input <plan-input.json> \
+  --config <operator-config.json> \
+  --state-dir <per-run-state-dir> \
+  --root <repo> \
+  --dry-run
+
 changebot report --plan <plan.json>
 ```
+
+For Hermes cron, prefer `orchestrate` when a run should persist deterministic
+stage artifacts. It writes `plan.json`, `apply-report.json`, optional
+`scan-report.json`, optional `publish-report.json`, and
+`orchestration-report.json` under the explicit `--state-dir`. Use a per-run
+state directory; Changebot intentionally does not invent output locations or
+infer remotes/tokens from ambient environment state.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
@@ -79,6 +93,25 @@ changebot publish \
   --config /tmp/changebot-config.json \
   --execute
 ```
+
+The same apply/publish flow can be run with persisted stage artifacts for cron:
+
+```bash
+changebot orchestrate \
+  --plan-input plan-input.json \
+  --config /tmp/changebot-config.json \
+  --state-dir /tmp/changebot-runs/<run-id> \
+  --root <repo> \
+  --execute \
+  --isolated-worktree /tmp/changebot-worktrees/<repo>-update \
+  --base-ref main \
+  --push-remote origin \
+  --publish-dry-run
+```
+
+Use `--publish-execute` only after the corresponding dry-run artifact has been
+inspected. The publish stage reuses the same guarded evidence and Forgejo/Gitea
+pushed-ref readiness gates as `changebot publish`.
 
 Dry-run first is mandatory operator practice. Inspect the JSON execution plan
 before `apply --execute`, including preflight status, command count, mutating command

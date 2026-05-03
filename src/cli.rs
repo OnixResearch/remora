@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_CLI_ARGS: usize = 32;
 const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
+const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -61,6 +62,32 @@ struct PublishReport {
     provider: ProviderKind,
     repository: RepositoryRef,
     publication: PreparedPublicationReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    scan_report_path: Option<String>,
+    plan_path: String,
+    apply_report_path: String,
+    publish_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OrchestrationStageReport {
+    name: String,
+    status: String,
+    artifact_path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishStageMode {
+    DryRun,
+    Execute,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +149,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
+        "orchestrate" => run_orchestrate(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
         "report" => run_report(rest_args(args)?),
         unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
@@ -152,30 +180,42 @@ fn run_scan(args: &[String]) -> Result<String> {
 fn run_plan(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let input_path = require_path(&options, "--input")?;
-    let input: PlanInputFile = read_json_file(&input_path)?;
     let config = read_optional_operator_config(&options)?;
-    let bounds = config
-        .as_ref()
-        .map_or_else(RunBounds::conservative_default, |value| value.bounds);
+    let plan = plan_from_input_file(&input_path, config.as_ref())?;
+    to_json(&plan)
+}
+
+fn plan_from_input_file(
+    input_path: &PathBuf,
+    config: Option<&OperatorConfig>,
+) -> Result<changebot_core::UpdatePlan> {
+    let input: PlanInputFile = read_json_file(input_path)?;
+    plan_from_input(input, config)
+}
+
+fn plan_from_input(
+    input: PlanInputFile,
+    config: Option<&OperatorConfig>,
+) -> Result<changebot_core::UpdatePlan> {
+    let bounds = config.map_or_else(RunBounds::conservative_default, |value| value.bounds);
     let policy = input.policy.unwrap_or_else(|| {
         config
-            .as_ref()
-            .map_or_else(default_update_policy, |value| value.update_policy.clone())
+            .map(|value| value.update_policy.clone())
+            .unwrap_or_else(default_update_policy)
     });
     let forge_capabilities = input.forge_capabilities.unwrap_or_else(|| {
         config
-            .as_ref()
-            .map_or_else(default_forge_capabilities, |value| value.forge_capabilities)
+            .map(|value| value.forge_capabilities)
+            .unwrap_or_else(default_forge_capabilities)
     });
-    let plan = plan_update_run(PlanningInput {
+    plan_update_run(PlanningInput {
         repository: input.repository,
         candidates: input.candidates,
         policy,
         bounds,
         forge_capabilities,
         observed_at_unix_ms: input.observed_at_unix_ms,
-    })?;
-    to_json(&plan)
+    })
 }
 
 fn run_apply(args: &[String]) -> Result<String> {
@@ -278,6 +318,15 @@ fn run_publish(args: &[String]) -> Result<String> {
     let apply_report: ApplyReport = read_json_file(&input_path)?;
     let config: OperatorConfig = read_json_file(&config_path)?;
     validate_operator_config(&config)?;
+    let report = publish_from_apply_report(&apply_report, &config, is_dry_run)?;
+    to_json(&report)
+}
+
+fn publish_from_apply_report(
+    apply_report: &ApplyReport,
+    config: &OperatorConfig,
+    is_dry_run: bool,
+) -> Result<PublishReport> {
     let execution_report = apply_report.execution_report.as_ref().ok_or_else(|| {
         changebot_core::Error::InvalidPolicy {
             field: "publish.execution_report",
@@ -308,14 +357,13 @@ fn run_publish(args: &[String]) -> Result<String> {
         let forge = ForgejoForgeClient::new(adapter_config, transport);
         publish_prepared_change_requests(&repository, execution_report, &forge)?
     };
-    let report = PublishReport {
+    Ok(PublishReport {
         command: "publish".to_owned(),
-        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
         provider,
         repository,
         publication,
-    };
-    to_json(&report)
+    })
 }
 
 fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
@@ -326,6 +374,134 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn run_orchestrate(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_apply_mode(is_dry_run, should_execute, &options)?;
+    let publish_mode = parse_publish_stage_mode(&options, should_execute)?;
+    let plan_input_path = require_path(&options, "--plan-input")?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let root = require_path(&options, "--root")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+
+    let mut stages = Vec::with_capacity(4);
+    let scan_report_path = if let Some(scan_root) = options.path_value("--scan-root")? {
+        let limits = CargoDiscoveryLimits {
+            max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
+            max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
+        };
+        let discovery = CargoManifestDiscovery::new(scan_root.clone(), limits)?;
+        let manifests = discovery.discover()?;
+        let report = ScanReport {
+            command: "scan".to_owned(),
+            root: scan_root.display().to_string(),
+            manifest_count: bounded_u32(manifests.len())?,
+            manifests,
+        };
+        let path = state_dir.join("scan-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("scan", &path));
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+
+    let plan = plan_from_input_file(&plan_input_path, Some(&config))?;
+    let plan_path = state_dir.join("plan.json");
+    write_json_file(&plan_path, &plan)?;
+    stages.push(orchestration_stage("plan", &plan_path));
+
+    let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
+    let execution_report = if should_execute {
+        Some(execute_command_execution_plan(
+            &execution_plan,
+            CommandRunnerLimits::conservative_default(),
+        )?)
+    } else {
+        None
+    };
+    let apply_report = ApplyReport {
+        command: "apply".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        effect_count: bounded_u32(plan.effects.len())?,
+        effects: plan.effects,
+        execution_plan,
+        execution_report,
+    };
+    let apply_report_path = state_dir.join("apply-report.json");
+    write_json_file(&apply_report_path, &apply_report)?;
+    stages.push(orchestration_stage("apply", &apply_report_path));
+
+    let publish_report_path = if let Some(mode) = publish_mode {
+        let publish_report = publish_from_apply_report(
+            &apply_report,
+            &config,
+            matches!(mode, PublishStageMode::DryRun),
+        )?;
+        let path = state_dir.join("publish-report.json");
+        write_json_file(&path, &publish_report)?;
+        stages.push(orchestration_stage("publish", &path));
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+
+    let report = OrchestrationReport {
+        command: "orchestrate".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        scan_report_path,
+        plan_path: plan_path.display().to_string(),
+        apply_report_path: apply_report_path.display().to_string(),
+        publish_report_path,
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    let orchestration_report_path = state_dir.join("orchestration-report.json");
+    write_json_file(&orchestration_report_path, &report)?;
+    to_json(&report)
+}
+
+fn parse_publish_stage_mode(
+    options: &ParsedOptions<'_>,
+    should_execute_apply: bool,
+) -> Result<Option<PublishStageMode>> {
+    let dry_run = options.has_flag("--publish-dry-run");
+    let execute = options.has_flag("--publish-execute");
+    if dry_run && execute {
+        return invalid_policy(
+            "publish_stage_mode",
+            "orchestrate requires at most one of --publish-dry-run or --publish-execute",
+        );
+    }
+    if (dry_run || execute) && !should_execute_apply {
+        return invalid_policy(
+            "publish_stage_mode",
+            "publish stages require orchestrate --execute so guarded apply evidence exists",
+        );
+    }
+    Ok(match (dry_run, execute) {
+        (true, false) => Some(PublishStageMode::DryRun),
+        (false, true) => Some(PublishStageMode::Execute),
+        _ => None,
+    })
+}
+
+fn orchestration_stage(name: &str, path: &Path) -> OrchestrationStageReport {
+    OrchestrationStageReport {
+        name: name.to_owned(),
+        status: "ok".to_owned(),
+        artifact_path: path.display().to_string(),
+    }
 }
 
 fn require_enabled_publication(policy: &ProviderPublicationPolicy) -> Result<ProviderKind> {
@@ -637,6 +813,24 @@ where
     })
 }
 
+fn write_json_file<T>(path: &Path, value: &T) -> Result<()>
+where
+    T: Serialize,
+{
+    let content = to_json(value)?;
+    if content.len() > MAX_OUTPUT_FILE_BYTES {
+        return Err(changebot_core::Error::BoundExceeded {
+            field: "output_file_bytes",
+            actual: u32::try_from(content.len()).unwrap_or(u32::MAX),
+            max: u32::try_from(MAX_OUTPUT_FILE_BYTES).unwrap_or(u32::MAX),
+        });
+    }
+    fs::write(path, content).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "output_file",
+        reason: error.to_string(),
+    })
+}
+
 fn rest_args(args: &[String]) -> Result<&[String]> {
     args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
         field: "argument",
@@ -837,7 +1031,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--publish-dry-run | --publish-execute]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -894,6 +1088,16 @@ mod tests {
             },
             update_kind: UpdateKind::Patch,
             risk: RiskLevel::Low,
+        }
+    }
+
+    fn sample_plan_input_file() -> PlanInputFile {
+        PlanInputFile {
+            repository: default_repository(),
+            candidates: vec![sample_candidate()],
+            policy: None,
+            forge_capabilities: None,
+            observed_at_unix_ms: 1,
         }
     }
 
@@ -1027,6 +1231,7 @@ mod tests {
         let output = run_cli(&string_args(&["help"]))?;
         assert!(output.contains("scan --root"));
         assert!(output.contains("apply --plan"));
+        assert!(output.contains("orchestrate --plan-input"));
         Ok(())
     }
 
@@ -1105,6 +1310,123 @@ mod tests {
         let error = run_cli(&args);
         let _ = fs::remove_file(&temp_path);
         assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn orchestrate_dry_run_persists_stage_artifacts() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-orchestrate-root");
+        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-state");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let plan_input_path = root.join("plan-input.json");
+        let config_path = root.join("config.json");
+        fs::write(&plan_input_path, to_json(&sample_plan_input_file())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&config_path, to_json(&sample_operator_config())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "orchestrate",
+            "--plan-input",
+            &plan_input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--root",
+            &root.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+
+        assert!(output.contains("\"command\": \"orchestrate\""));
+        assert!(output.contains("\"stage_count\": 2"));
+        assert!(state_dir.join("plan.json").exists());
+        assert!(state_dir.join("apply-report.json").exists());
+        assert!(state_dir.join("orchestration-report.json").exists());
+        assert!(!state_dir.join("publish-report.json").exists());
+        let persisted_apply =
+            fs::read_to_string(state_dir.join("apply-report.json")).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test_file",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert!(persisted_apply.contains("\"mode\": \"dry-run\""));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn orchestrate_rejects_publish_stage_without_execute_apply() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-orchestrate-publish-root");
+        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-publish-state");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let plan_input_path = root.join("plan-input.json");
+        let config_path = root.join("config.json");
+        fs::write(&plan_input_path, to_json(&sample_plan_input_file())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&config_path, to_json(&sample_enabled_publication_config())?).map_err(
+            |error| changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            },
+        )?;
+        let args = string_args(&[
+            "orchestrate",
+            "--plan-input",
+            &plan_input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--root",
+            &root.display().to_string(),
+            "--dry-run",
+            "--publish-dry-run",
+        ]);
+
+        let error = run_cli(&args)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_orchestrate",
+                reason: "expected publish stage without execute apply to fail".to_owned(),
+            })?;
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publish_stage_mode",
+                reason:
+                    "publish stages require orchestrate --execute so guarded apply evidence exists"
+                        .to_owned(),
+            }
+        );
         Ok(())
     }
 
