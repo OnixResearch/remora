@@ -19,7 +19,7 @@ pub struct CheckRunResult {
     pub stderr: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ChangeRequestResult {
     pub id: String,
     pub url: String,

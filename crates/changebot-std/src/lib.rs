@@ -2,6 +2,7 @@ pub mod cargo;
 pub mod commands;
 pub mod forge_contract;
 pub mod forgejo;
+pub mod publication;
 pub mod shell;
 
 #[cfg(test)]
@@ -11,6 +12,7 @@ pub use cargo::*;
 pub use commands::*;
 pub use forge_contract::*;
 pub use forgejo::*;
+pub use publication::*;
 pub use shell::*;
 
 pub fn run() -> changebot_core::error::Result<String> {
