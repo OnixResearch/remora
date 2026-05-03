@@ -149,6 +149,8 @@ pub struct CodeReviewInput {
     pub change_request: ChangeRequestRef,
     pub diff: DiffObservation,
     pub deterministic_findings: Vec<ReviewFinding>,
+    #[serde(default)]
+    pub ci_failures: Vec<CheckFailureObservation>,
     pub policy: ReviewPolicy,
     pub bounds: RunBounds,
     pub forge_capabilities: ForgeCapabilities,
@@ -217,6 +219,25 @@ pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
         effects.push(Effect::AskHermes {
             request: review_request(&input.change_request, &input.diff, input.bounds),
         });
+    }
+
+    validate_count(
+        "ci_failures",
+        input.ci_failures.len(),
+        input.bounds.max_review_comments,
+    )?;
+    for failure in &input.ci_failures {
+        validate_check_failure(failure, input.bounds)?;
+        if failure.repair_attempts >= input.policy.max_repair_attempts {
+            effects.push(Effect::EscalateReview {
+                reason: String::from("CI repair attempt limit reached"),
+                findings: alloc::vec![ci_failure_finding(failure)],
+            });
+        } else {
+            effects.push(Effect::AskHermes {
+                request: ci_failure_request(&input.change_request, failure, input.bounds),
+            });
+        }
     }
 
     for finding in input.deterministic_findings {

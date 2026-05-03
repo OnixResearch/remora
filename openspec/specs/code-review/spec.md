@@ -5,15 +5,13 @@ TBD - created by archiving change define-hermes-changebot-architecture. Update P
 ## Requirements
 ### Requirement: Code Review Workflow [r[code-review.workflow]]
 
-The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, produces bounded review findings, and exposes shell commands for provider-backed review input retrieval, scheduler-friendly review orchestration, review planning, Hermes-assisted review requests, neutral dry-run publication of review effects, and explicit provider-backed review publication execution.
+The system MUST support a forge-agnostic code review workflow that analyzes change request diffs, bounded deterministic findings, and bounded CI/check failure observations; produces bounded review findings/comments/summaries; may request Hermes reasoning for complex diffs and CI failures; and can escalate low-confidence or exhausted-repair cases without publishing unsafe comments.
 
-#### Scenario: Scheduler-friendly review orchestration [r[code-review.workflow.scenario.review-orchestration]]
-
-- GIVEN an explicit state directory and exactly one review input source, either a saved `CodeReviewInput` file or an enabled Forgejo/Gitea or GitHub config plus change-request id
-- WHEN the operator runs review orchestration
-- THEN Changebot MUST persist fixed bounded artifacts for the review input, review report, extracted Hermes requests, optional Hermes report, optional publication report, and top-level orchestration report
-- AND it MUST keep Hermes execution and review publication as explicit opt-in stages
-- AND it MUST fail closed for missing config, conflicting input sources, malformed inputs, oversized artifacts, unsupported providers, and publication or Hermes mode conflicts
+#### Scenario: Provider check failures produce triage effects [r[code-review.workflow.scenario.provider-check-failures]]
+- GIVEN a bounded code review input containing failed check observations below the repair attempt limit
+- WHEN the review plan is created
+- THEN the plan MUST include bounded Hermes CI-failure explanation requests for those failures
+- AND the plan MUST reject failures whose log excerpts exceed configured CI log bounds
 
 ### Requirement: Review Findings and Comments [r[code-review.findings-comments]]
 

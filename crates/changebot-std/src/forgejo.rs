@@ -817,6 +817,7 @@ where
             change_request,
             diff,
             deterministic_findings: Vec::new(),
+            ci_failures: Vec::new(),
             policy,
             bounds,
             forge_capabilities: self.config.capabilities,

@@ -26,6 +26,7 @@ pub fn startup_message() -> &'static str {
 mod tests {
     use alloc::string::String;
     use alloc::vec;
+    use alloc::vec::Vec;
 
     use super::*;
 
@@ -200,6 +201,7 @@ mod tests {
             change_request: change_request(),
             diff: complex_diff(),
             deterministic_findings: vec![review_finding(90)],
+            ci_failures: Vec::new(),
             policy: review_policy(),
             bounds: RunBounds::conservative_default(),
             forge_capabilities: ForgeCapabilities::full_review_forge(),
@@ -240,6 +242,7 @@ mod tests {
                 ..complex_diff()
             },
             deterministic_findings: vec![review_finding(90)],
+            ci_failures: Vec::new(),
             policy: review_policy(),
             bounds: RunBounds {
                 max_generated_diff_bytes: 64,
@@ -287,6 +290,7 @@ mod tests {
             change_request: change_request(),
             diff: simple_diff(),
             deterministic_findings: vec![review_finding(40)],
+            ci_failures: Vec::new(),
             policy: review_policy(),
             bounds: RunBounds::conservative_default(),
             forge_capabilities: ForgeCapabilities::full_review_forge(),
@@ -362,6 +366,37 @@ mod tests {
                 max: 5,
             })
         ));
+    }
+
+    #[test]
+    fn review_plan_requests_hermes_for_provider_check_failures() {
+        let input = CodeReviewInput {
+            repository: repository(),
+            change_request: change_request(),
+            diff: simple_diff(),
+            deterministic_findings: Vec::new(),
+            ci_failures: vec![check_failure(0)],
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_code_review_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert!(plan.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::AskHermes {
+                request: HermesRequest {
+                    purpose: HermesPurpose::ExplainCheckFailure,
+                    ..
+                }
+            }
+        )));
     }
 
     #[test]

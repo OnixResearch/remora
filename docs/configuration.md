@@ -73,9 +73,8 @@ changebot review \
 `changebot review-fetch` consumes the same explicit Forgejo/Gitea or GitHub config and a
 `--change-request <id>` to produce bounded neutral `CodeReviewInput` JSON. It
 validates config, bounds, and request parameters before token resolution, fetches
-metadata and diff responses through the bounded shell, and can write the input
-with `--output <review-input.json>`. `changebot review` accepts bounded
-`CodeReviewInput` JSON, returns a review plan
+change-request metadata, raw diff data, and (for GitHub) pull-request head
+check-run summaries, then maps them into neutral `CodeReviewInput` JSON, returns a review plan
 and extracted Hermes requests, and requires an explicit mode for side effects.
 `--hermes-dry-run` validates planned review model requests without launching
 Hermes, `--hermes-execute` runs the bounded Hermes CLI client, and

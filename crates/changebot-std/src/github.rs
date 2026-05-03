@@ -3,10 +3,10 @@ use std::io::{self, Read};
 use std::time::Duration;
 
 use changebot_core::{
-    BranchName, ChangeRequestDraft, ChangeRequestRef, CodeReviewInput, DiffFileObservation,
-    DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef, Result,
-    ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
-    UpdateCandidate,
+    BranchName, ChangeRequestDraft, ChangeRequestRef, CheckFailureObservation, CodeReviewInput,
+    DiffFileObservation, DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft,
+    RunBounds, UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +108,31 @@ struct GithubPullResponse {
 struct GithubPullBranch {
     #[serde(rename = "ref")]
     reference: String,
+    #[serde(default)]
+    sha: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubCheckRunsResponse {
+    #[serde(default)]
+    check_runs: Vec<GithubCheckRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubCheckRun {
+    name: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    output: Option<GithubCheckRunOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubCheckRunOutput {
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
 
 pub struct GithubForgeClient<T> {
@@ -331,6 +356,30 @@ pub fn build_get_change_request_diff_request(
     })
 }
 
+pub fn build_get_check_runs_request(
+    config: &GithubAdapterConfig,
+    head_sha: &str,
+    token: &SecretToken,
+    bounds: RunBounds,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    bounds.validate()?;
+    validate_path_segment("review.head_sha", head_sha)?;
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/commits/{}/check-runs?per_page={}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            head_sha,
+            bounds.max_review_comments
+        ),
+        headers: github_json_headers(token),
+        body: String::new(),
+    })
+}
+
 fn authorization_headers(token: &SecretToken) -> Vec<HttpHeader> {
     vec![HttpHeader {
         name: AUTHORIZATION_HEADER.to_owned(),
@@ -347,6 +396,19 @@ fn github_diff_headers(token: &SecretToken) -> Vec<HttpHeader> {
         HttpHeader {
             name: "accept".to_owned(),
             value: "application/vnd.github.v3.diff".to_owned(),
+        },
+    ]
+}
+
+fn github_json_headers(token: &SecretToken) -> Vec<HttpHeader> {
+    vec![
+        HttpHeader {
+            name: AUTHORIZATION_HEADER.to_owned(),
+            value: token.authorization_value(),
+        },
+        HttpHeader {
+            name: "accept".to_owned(),
+            value: "application/vnd.github+json".to_owned(),
         },
     ]
 }
@@ -566,17 +628,7 @@ pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCo
 }
 
 pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRequestRef> {
-    if response.status < 200 || response.status > 299 {
-        return Err(Error::InvalidPolicy {
-            field: "github.response.status",
-            reason: format!("provider returned non-success status {}", response.status),
-        });
-    }
-    let parsed: GithubPullResponse =
-        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
-            field: "github.response.body",
-            reason: error.to_string(),
-        })?;
+    let parsed = parse_pull_response(response)?;
     validate_text("github.response.title", &parsed.title)?;
     let source_branch = parsed
         .head
@@ -600,6 +652,118 @@ pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRe
         source_branch,
         target_branch,
     })
+}
+
+fn parse_pull_response(response: &HttpResponse) -> Result<GithubPullResponse> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+        field: "github.response.body",
+        reason: error.to_string(),
+    })
+}
+
+fn parse_change_request_head_sha(response: &HttpResponse) -> Result<String> {
+    let parsed = parse_pull_response(response)?;
+    let sha = parsed
+        .head
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "github.response.head",
+            reason: "missing pull head branch".to_owned(),
+        })?
+        .sha
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "github.response.head.sha",
+            reason: "missing pull head sha".to_owned(),
+        })?;
+    validate_path_segment("github.response.head.sha", &sha)?;
+    Ok(sha)
+}
+
+pub fn parse_check_failures_response(
+    response: &HttpResponse,
+    bounds: RunBounds,
+) -> Result<Vec<CheckFailureObservation>> {
+    bounds.validate()?;
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: GithubCheckRunsResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "github.response.body",
+            reason: error.to_string(),
+        })?;
+    if parsed.check_runs.len() > bounds.max_review_comments as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.check_runs",
+            actual: capped_len_for_error(parsed.check_runs.len()),
+            max: bounds.max_review_comments,
+        });
+    }
+    let mut failures = Vec::new();
+    for run in parsed.check_runs {
+        validate_text("github.check_run.name", &run.name)?;
+        let conclusion = run.conclusion.unwrap_or_default();
+        if !is_failed_check_conclusion(&conclusion) {
+            continue;
+        }
+        if failures.len() >= bounds.max_review_comments as usize {
+            return Err(Error::BoundExceeded {
+                field: "github.check_failures",
+                actual: capped_len_for_error(failures.len().saturating_add(1)),
+                max: bounds.max_review_comments,
+            });
+        }
+        let excerpt = check_run_excerpt(run.output.as_ref(), bounds)?;
+        failures.push(CheckFailureObservation {
+            check_name: run.name,
+            exit_code: 1,
+            log_bytes: u32::try_from(excerpt.len()).unwrap_or(u32::MAX),
+            log_excerpt: excerpt,
+            repair_attempts: 0,
+        });
+    }
+    Ok(failures)
+}
+
+fn is_failed_check_conclusion(conclusion: &str) -> bool {
+    matches!(
+        conclusion,
+        "failure" | "timed_out" | "cancelled" | "action_required"
+    )
+}
+
+fn check_run_excerpt(output: Option<&GithubCheckRunOutput>, bounds: RunBounds) -> Result<String> {
+    let mut excerpt = String::new();
+    if let Some(output) = output {
+        if let Some(summary) = output.summary.as_ref() {
+            excerpt.push_str(summary);
+        }
+        if let Some(text) = output.text.as_ref() {
+            if !excerpt.is_empty() {
+                excerpt.push('\n');
+            }
+            excerpt.push_str(text);
+        }
+    }
+    if excerpt.is_empty() {
+        excerpt.push_str("GitHub check run failed without bounded output text.");
+    }
+    if excerpt.len() > bounds.max_ci_log_context_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.check_log_excerpt_bytes",
+            actual: capped_len_for_error(excerpt.len()),
+            max: bounds.max_ci_log_context_bytes,
+        });
+    }
+    Ok(excerpt)
 }
 
 pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
@@ -809,6 +973,7 @@ where
             build_get_change_request_request(&self.config, change_request_id, &token)?;
         let metadata_response = send_bounded(&self.config, &self.transport, &metadata_request)?;
         let change_request = parse_change_request_response(&metadata_response)?;
+        let head_sha = parse_change_request_head_sha(&metadata_response)?;
         let diff_request =
             build_get_change_request_diff_request(&self.config, change_request_id, &token)?;
         let diff_response = send_bounded(&self.config, &self.transport, &diff_request)?;
@@ -822,11 +987,15 @@ where
             });
         }
         let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        let checks_request = build_get_check_runs_request(&self.config, &head_sha, &token, bounds)?;
+        let checks_response = send_bounded(&self.config, &self.transport, &checks_request)?;
+        let ci_failures = parse_check_failures_response(&checks_response, bounds)?;
         Ok(CodeReviewInput {
             repository,
             change_request,
             diff,
             deterministic_findings: Vec::new(),
+            ci_failures,
             policy,
             bounds,
             forge_capabilities: self.config.capabilities,
@@ -1456,14 +1625,18 @@ mod tests {
     fn review_retrieval_fetches_metadata_and_diff_into_input() -> core::result::Result<(), String> {
         let metadata = HttpResponse {
             status: 200,
-            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\",\"sha\":\"abc123\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
         };
         let diff = HttpResponse {
             status: 200,
             body: "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1,1 +1,2 @@\n-old\n+new\n+line\n"
                 .to_owned(),
         };
-        let transport = QueueTransport::new(vec![metadata, diff]);
+        let checks = HttpResponse {
+            status: 200,
+            body: "{\"check_runs\":[{\"name\":\"ci/test\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"tests failed\",\"text\":\"cargo test failed\"}},{\"name\":\"fmt\",\"conclusion\":\"success\"}]}".to_owned(),
+        };
+        let transport = QueueTransport::new(vec![metadata, diff, checks]);
         let client = GithubForgeClient::new(config(), transport);
         let input = client
             .fetch_code_review_input(
@@ -1489,6 +1662,13 @@ mod tests {
         assert_eq!(input.diff.total_added_lines, 2);
         assert_eq!(input.diff.total_deleted_lines, 1);
         assert_eq!(input.diff.files.len(), 1);
+        assert_eq!(input.ci_failures.len(), 1);
+        let failure = input
+            .ci_failures
+            .first()
+            .ok_or_else(|| "expected check failure".to_owned())?;
+        assert_eq!(failure.check_name, "ci/test");
+        assert!(failure.log_excerpt.contains("cargo test failed"));
         let file = input
             .diff
             .files
@@ -1497,13 +1677,16 @@ mod tests {
         assert_eq!(file.path, "src/lib.rs");
         assert_eq!(input.observed_at_unix_ms, 42);
         let requests = client.transport.requests.borrow();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
         let metadata_request = requests
             .first()
             .ok_or_else(|| "expected metadata request".to_owned())?;
         let diff_request = requests
             .get(1)
             .ok_or_else(|| "expected diff request".to_owned())?;
+        let checks_request = requests
+            .get(2)
+            .ok_or_else(|| "expected checks request".to_owned())?;
         assert_eq!(metadata_request.method, "GET");
         assert_eq!(
             metadata_request.url,
@@ -1513,6 +1696,10 @@ mod tests {
             diff_request.url,
             "https://forge.example/repos/acme/project/pulls/7"
         );
+        assert_eq!(
+            checks_request.url,
+            "https://forge.example/repos/acme/project/commits/abc123/check-runs?per_page=32"
+        );
         Ok(())
     }
 
@@ -1520,7 +1707,7 @@ mod tests {
     fn review_retrieval_rejects_oversized_diff_before_input() -> core::result::Result<(), String> {
         let metadata = HttpResponse {
             status: 200,
-            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
+            body: "{\"id\":17,\"number\":7,\"title\":\"Update serde\",\"head\":{\"ref\":\"changebot/update\",\"sha\":\"abc123\"},\"base\":{\"ref\":\"main\"}}".to_owned(),
         };
         let mut bounds = RunBounds::conservative_default();
         bounds.max_generated_diff_bytes = 4;
@@ -1575,6 +1762,78 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn github_check_failures_are_bounded_and_filtered() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: "{\"check_runs\":[{\"name\":\"ci/test\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"tests failed\"}},{\"name\":\"fmt\",\"conclusion\":\"success\"}]}".to_owned(),
+        };
+
+        let failures = parse_check_failures_response(&response, RunBounds::conservative_default())
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(failures.len(), 1);
+        let failure = failures
+            .first()
+            .ok_or_else(|| "expected check failure".to_owned())?;
+        assert_eq!(failure.check_name, "ci/test");
+        assert_eq!(failure.exit_code, 1);
+        assert_eq!(failure.log_excerpt, "tests failed");
+        Ok(())
+    }
+
+    #[test]
+    fn github_check_failures_reject_too_many_runs() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: "{\"check_runs\":[{\"name\":\"one\",\"conclusion\":\"success\"},{\"name\":\"two\",\"conclusion\":\"success\"}]}".to_owned(),
+        };
+        let bounds = RunBounds {
+            max_review_comments: 1,
+            ..RunBounds::conservative_default()
+        };
+
+        let error = parse_check_failures_response(&response, bounds)
+            .err()
+            .ok_or_else(|| "expected too many check runs".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "github.check_runs",
+                actual: 2,
+                max: 1,
+            }
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn github_check_failures_reject_oversized_excerpt() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: "{\"check_runs\":[{\"name\":\"ci/test\",\"conclusion\":\"failure\",\"output\":{\"summary\":\"too long\"}}]}".to_owned(),
+        };
+        let bounds = RunBounds {
+            max_ci_log_context_bytes: 4,
+            ..RunBounds::conservative_default()
+        };
+
+        let error = parse_check_failures_response(&response, bounds)
+            .err()
+            .ok_or_else(|| "expected oversized check excerpt".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "github.check_log_excerpt_bytes",
+                actual: 8,
+                max: 4,
+            }
+        ));
+        Ok(())
+    }
+
     #[test]
     fn github_diff_request_uses_diff_accept_header() -> core::result::Result<(), String> {
         let config = config();

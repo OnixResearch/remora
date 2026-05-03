@@ -2038,6 +2038,7 @@ mod tests {
                 confidence: 95,
                 suggested_remediation: Some("Keep the cap close to the write.".to_owned()),
             }],
+            ci_failures: Vec::new(),
             policy: ReviewPolicy {
                 publish_inline_comments: true,
                 allow_summary_fallback: true,
