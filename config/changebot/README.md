@@ -10,7 +10,7 @@ nickel export config/changebot/default.ncl > /tmp/changebot-config.json
 changebot config --input /tmp/changebot-config.json
 ```
 
-The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null` and `publication.github = null`; enabling Forgejo/Gitea or GitHub publication requires explicit provider configuration and a token environment variable name.
+The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null` and `publication.github = null`; enabling Forgejo/Gitea or GitHub publication requires explicit provider configuration and a token environment variable name. Scheduled review iteration is disabled by default with `schedule.enabled = false`; enabling it requires explicit repositories, change-request ids, run limits, and retention policy.
 
 For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --config <exported-config.json> --state-dir <per-run-dir> --root <repo>
@@ -40,6 +40,11 @@ resolution. `changebot review-orchestrate --config <exported-config.json>
 --state-dir <dir> (--input <review-input.json> | --change-request <id>)` writes
 fixed scheduler artifacts for review input, Hermes requests, review report,
 optional Hermes/publication reports, and the top-level orchestration report.
+Use `changebot review-schedule --config <exported-config.json> --state-dir <dir>
+--dry-run` to iterate the explicit configured schedule queue without provider
+calls. Use `--execute` only after dry-run review; it acquires
+`review-schedule.lock`, processes bounded child `runs/` directories, writes
+`review-schedule-report.json`, and applies configured retention.
 `--publish-execute` requires enabled Forgejo/Gitea or GitHub publication config,
 checks repository identity and supported effects before token resolution, then
 publishes neutral review comments and summaries as bounded authenticated

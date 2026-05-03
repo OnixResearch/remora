@@ -111,6 +111,14 @@ it writes fixed `review-input.json`, `review-hermes-requests.json`,
 under an explicit `--state-dir`. It accepts exactly one input source,
 `--change-request <id>` for provider-backed fetch or `--input <json>` for a saved
 review input, and keeps Hermes/publication stages behind explicit flags.
+`review-schedule` is the multi-repository cron wrapper around review orchestration:
+it requires explicit `schedule` entries in the exported operator config, creates a
+local lockfile under `--state-dir`, processes at most
+`schedule.max_runs_per_invocation` configured change requests into
+`runs/<safe-repo-and-cr-id>/`, writes `review-schedule-report.json`, and prunes
+old child run directories according to `schedule.retention_run_count`. In
+`--dry-run` mode it writes planned per-item artifacts without resolving provider
+tokens or calling providers.
 `--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported

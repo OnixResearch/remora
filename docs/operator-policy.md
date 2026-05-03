@@ -102,6 +102,27 @@ disabled publication, repository mismatch, unsupported provider patch effects,
 missing credentials, or provider errors. It does not claim inline provider review
 threads until Changebot has provider-specific commit/position metadata.
 
+For scheduled review cron runs across multiple explicit repositories, configure
+`schedule.enabled = true`, bounded `max_runs_per_invocation`,
+`retention_run_count`, and a list of repository entries with provider config plus
+explicit `change_requests`. Then run:
+
+```bash
+changebot review-schedule \
+  --config /tmp/changebot-config.json \
+  --state-dir /var/lib/changebot/review-schedule \
+  --dry-run
+```
+
+`review-schedule --dry-run` validates the queue, acquires the local state-dir
+lock, writes `review-schedule-report.json` and per-item planned artifacts, and
+does not resolve provider tokens or fetch providers. `--execute` fetches and
+orchestrates each configured change request into a bounded child `runs/`
+directory, continuing through per-item failures and recording them in the top
+level report. A pre-existing `review-schedule.lock` fails closed before work
+starts. Retention removes only excess child directories under `runs/` and records
+removed paths.
+
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
 ## Forgejo/Gitea and GitHub publication

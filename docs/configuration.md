@@ -96,6 +96,8 @@ Nickel is for typed, mergeable project/operator policy: bounds presets, update g
 
 Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. To publish to GitHub, choose `provider = "GitHub"` and provide the same explicit fields under `publication.github` (for example `api_base_url = "https://api.github.com"`). Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
 
+Scheduled review iteration is also explicit Nickel policy. Leave `schedule.enabled = false` for no cron queue. To enable it, set `schedule.enabled = true`, a positive `max_runs_per_invocation`, `retention_run_count`, and bounded `repositories` entries with exactly one provider config plus explicit `change_requests`. `changebot review-schedule --dry-run` validates and writes schedule artifacts without provider calls; `--execute` fetches each configured change request and records per-item success/failure.
+
 Example Forgejo/Gitea publication block:
 
 ```nickel

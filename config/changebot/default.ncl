@@ -50,4 +50,10 @@ let { OperatorConfig } = import "schema.ncl" in
     separate_security_updates = true,
     max_updates_per_change_request = 4,
   },
+  schedule = {
+    enabled = false,
+    max_runs_per_invocation = 1,
+    retention_run_count = 8,
+    repositories = [],
+  },
 } | OperatorConfig

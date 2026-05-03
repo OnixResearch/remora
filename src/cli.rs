@@ -134,6 +134,31 @@ struct ReviewOrchestrationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    lock_path: String,
+    run_count: u32,
+    planned_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    removed_run_dirs: Vec<String>,
+    runs: Vec<ReviewScheduleRunReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleRunReport {
+    provider: ProviderKind,
+    repository: RepositoryRef,
+    change_request_id: String,
+    state_dir: String,
+    status: String,
+    review_report_path: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OrchestrationStageReport {
     name: String,
     status: String,
@@ -195,6 +220,8 @@ struct OperatorConfig {
     publication: ProviderPublicationPolicy,
     review: ReviewOperatorPolicy,
     grouping: GroupingPolicy,
+    #[serde(default)]
+    schedule: ReviewSchedulePolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +263,22 @@ struct GroupingPolicy {
     max_updates_per_change_request: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+struct ReviewSchedulePolicy {
+    enabled: bool,
+    max_runs_per_invocation: u32,
+    retention_run_count: u32,
+    repositories: Vec<ScheduledReviewRepository>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScheduledReviewRepository {
+    provider: ProviderKind,
+    forgejo: Option<ForgejoPublicationConfig>,
+    github: Option<ForgejoPublicationConfig>,
+    change_requests: Vec<String>,
+}
+
 pub fn run_cli(args: &[String]) -> Result<String> {
     validate_arg_count(args)?;
     let Some(command) = args.first().map(String::as_str) else {
@@ -251,6 +294,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
         "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
+        "review-schedule" => run_review_schedule(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
@@ -666,6 +710,438 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     let orchestration_report_path = state_dir.join("review-orchestration-report.json");
     write_json_file(&orchestration_report_path, &orchestration_report)?;
     to_json(&orchestration_report)
+}
+
+fn run_review_schedule(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    match (is_dry_run, should_execute) {
+        (true, true) | (false, false) => {
+            return invalid_policy(
+                "review_schedule.mode",
+                "review-schedule requires exactly one of --dry-run or --execute",
+            );
+        }
+        _ => {}
+    }
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config_path = require_path(&options, "--config")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    if !config.schedule.enabled {
+        return invalid_policy(
+            "schedule.enabled",
+            "review schedule must be enabled explicitly",
+        );
+    }
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+    let lock_path = state_dir.join("review-schedule.lock");
+    let _lock = ReviewScheduleLock::acquire(&lock_path)?;
+    let runs_dir = state_dir.join("runs");
+    fs::create_dir_all(&runs_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "review_schedule.runs_dir",
+        reason: error.to_string(),
+    })?;
+
+    let publish_mode = parse_review_publish_stage_mode(&options)?;
+    let hermes_mode = parse_hermes_stage_mode(&options)?;
+    let observed = observed_at_unix_ms(&options)?;
+    let entries = scheduled_review_entries(&config)?;
+    let mut reports = Vec::new();
+    let max_runs = config.schedule.max_runs_per_invocation as usize;
+    let mut skipped = 0usize;
+    for (index, entry) in entries.iter().enumerate() {
+        if reports.len() >= max_runs {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        let run_dir = runs_dir.join(scheduled_run_dir_name(index, entry)?);
+        fs::create_dir_all(&run_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "review_schedule.run_dir",
+            reason: error.to_string(),
+        })?;
+        let report = if is_dry_run {
+            let planned = ReviewScheduleRunReport {
+                provider: entry.repository.provider,
+                repository: scheduled_repository_ref(entry),
+                change_request_id: entry.change_request_id.clone(),
+                state_dir: run_dir.display().to_string(),
+                status: "planned".to_owned(),
+                review_report_path: None,
+                error: None,
+            };
+            let path = run_dir.join("review-schedule-item.json");
+            write_json_file(&path, &planned)?;
+            planned
+        } else {
+            run_scheduled_review_entry(
+                &config,
+                entry,
+                &run_dir,
+                observed,
+                hermes_mode,
+                publish_mode,
+            )
+        };
+        reports.push(report);
+    }
+    let removed_run_dirs =
+        apply_review_schedule_retention(&runs_dir, config.schedule.retention_run_count)?;
+    let failed_count = reports
+        .iter()
+        .filter(|report| report.status == "failed")
+        .count();
+    let report = ReviewScheduleReport {
+        command: "review-schedule".to_owned(),
+        mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        lock_path: lock_path.display().to_string(),
+        run_count: bounded_u32(reports.len())?,
+        planned_count: bounded_u32(
+            reports
+                .iter()
+                .filter(|report| report.status == "planned")
+                .count(),
+        )?,
+        failed_count: bounded_u32(failed_count)?,
+        skipped_count: bounded_u32(skipped)?,
+        removed_run_dirs,
+        runs: reports,
+    };
+    let report_path = state_dir.join("review-schedule-report.json");
+    write_json_file(&report_path, &report)?;
+    to_json(&report)
+}
+
+struct ReviewScheduleLock {
+    path: PathBuf,
+}
+
+impl ReviewScheduleLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_file) => {
+                fs::write(path, format!("pid={}\n", std::process::id())).map_err(|error| {
+                    changebot_core::Error::InvalidPolicy {
+                        field: "review_schedule.lock",
+                        reason: error.to_string(),
+                    }
+                })?;
+                Ok(Self {
+                    path: path.to_path_buf(),
+                })
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => invalid_policy(
+                "review_schedule.lock",
+                "another scheduled review run is already active",
+            ),
+            Err(error) => Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.lock",
+                reason: error.to_string(),
+            }),
+        }
+    }
+}
+
+impl Drop for ReviewScheduleLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ScheduledReviewEntry<'a> {
+    repository: &'a ScheduledReviewRepository,
+    provider_config: &'a ForgejoPublicationConfig,
+    change_request_id: String,
+}
+
+fn scheduled_review_entries(config: &OperatorConfig) -> Result<Vec<ScheduledReviewEntry<'_>>> {
+    let mut entries = Vec::new();
+    for repository in &config.schedule.repositories {
+        let provider_config = scheduled_provider_config(repository)?;
+        for change_request_id in &repository.change_requests {
+            validate_non_empty_cli("schedule.change_requests", change_request_id)?;
+            if entries.len() >= config.bounds.max_queued_change_requests as usize {
+                return Err(changebot_core::Error::BoundExceeded {
+                    field: "schedule.change_requests",
+                    actual: bounded_u32(entries.len().saturating_add(1))?,
+                    max: config.bounds.max_queued_change_requests,
+                });
+            }
+            entries.push(ScheduledReviewEntry {
+                repository,
+                provider_config,
+                change_request_id: change_request_id.clone(),
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn scheduled_provider_config(
+    repository: &ScheduledReviewRepository,
+) -> Result<&ForgejoPublicationConfig> {
+    match repository.provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            repository
+                .forgejo
+                .as_ref()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "schedule.repositories.forgejo",
+                    reason: "scheduled Forgejo/Gitea repository requires explicit configuration"
+                        .to_owned(),
+                })
+        }
+        ProviderKind::GitHub => {
+            repository
+                .github
+                .as_ref()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "schedule.repositories.github",
+                    reason: "scheduled GitHub repository requires explicit configuration"
+                        .to_owned(),
+                })
+        }
+    }
+}
+
+fn scheduled_repository_ref(entry: &ScheduledReviewEntry<'_>) -> RepositoryRef {
+    RepositoryRef {
+        forge: forge_kind_for_provider(entry.repository.provider),
+        owner: entry.provider_config.owner.clone(),
+        name: entry.provider_config.repository.clone(),
+        default_branch: BranchName {
+            value: entry.provider_config.base_branch.clone(),
+        },
+    }
+}
+
+fn run_scheduled_review_entry(
+    base_config: &OperatorConfig,
+    entry: &ScheduledReviewEntry<'_>,
+    run_dir: &Path,
+    observed_at_unix_ms: u64,
+    hermes_mode: Option<HermesStageMode>,
+    publish_mode: Option<PublishStageMode>,
+) -> ReviewScheduleRunReport {
+    let mut item_config = base_config.clone();
+    item_config.publication = ProviderPublicationPolicy {
+        enabled: true,
+        provider: Some(entry.repository.provider),
+        forgejo: match entry.repository.provider {
+            ProviderKind::Forgejo | ProviderKind::Gitea => Some(entry.provider_config.clone()),
+            ProviderKind::GitHub => None,
+        },
+        github: match entry.repository.provider {
+            ProviderKind::GitHub => Some(entry.provider_config.clone()),
+            ProviderKind::Forgejo | ProviderKind::Gitea => None,
+        },
+    };
+    let result = run_review_orchestration_from_input(
+        &item_config,
+        "schedule-provider-fetch",
+        run_dir,
+        fetch_review_input_from_provider(
+            &item_config,
+            &entry.change_request_id,
+            observed_at_unix_ms,
+        ),
+        hermes_mode,
+        publish_mode,
+    );
+    match result {
+        Ok(report) => ReviewScheduleRunReport {
+            provider: entry.repository.provider,
+            repository: scheduled_repository_ref(entry),
+            change_request_id: entry.change_request_id.clone(),
+            state_dir: run_dir.display().to_string(),
+            status: "ok".to_owned(),
+            review_report_path: Some(report.review_report_path),
+            error: None,
+        },
+        Err(error) => ReviewScheduleRunReport {
+            provider: entry.repository.provider,
+            repository: scheduled_repository_ref(entry),
+            change_request_id: entry.change_request_id.clone(),
+            state_dir: run_dir.display().to_string(),
+            status: "failed".to_owned(),
+            review_report_path: None,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+fn run_review_orchestration_from_input(
+    config: &OperatorConfig,
+    input_source: &str,
+    state_dir: &Path,
+    input: Result<CodeReviewInput>,
+    hermes_mode: Option<HermesStageMode>,
+    publish_mode: Option<PublishStageMode>,
+) -> Result<ReviewOrchestrationReport> {
+    let input = input?;
+    if input.bounds != config.bounds {
+        return invalid_policy(
+            "review_orchestrate.config.bounds",
+            "review input bounds must match operator config bounds",
+        );
+    }
+    fs::create_dir_all(state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "review_orchestrate.state_dir",
+        reason: error.to_string(),
+    })?;
+    let forge_capabilities = input.forge_capabilities;
+    let mut stages = Vec::with_capacity(6);
+    let review_input_path = state_dir.join("review-input.json");
+    write_json_file(&review_input_path, &input)?;
+    stages.push(orchestration_stage("review-input", &review_input_path));
+
+    let plan = plan_code_review_run(input)?;
+    let hermes_requests = extract_hermes_requests("review-orchestrate", &plan.effects)?;
+    let hermes_requests_path = state_dir.join("review-hermes-requests.json");
+    write_json_file(&hermes_requests_path, &hermes_requests)?;
+    stages.push(orchestration_stage(
+        "review-hermes-requests",
+        &hermes_requests_path,
+    ));
+
+    let hermes_report = if let Some(mode) = hermes_mode {
+        let client = HermesCliClient::new(HermesCliConfig::default_for_bounds(config.bounds));
+        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+        let path = state_dir.join("review-hermes-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-hermes", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let publication_report = if let Some(mode) = publish_mode {
+        let report = match mode {
+            PublishStageMode::DryRun => {
+                publish_review_effects_dry_run(&plan.repository, forge_capabilities, &plan.effects)?
+            }
+            PublishStageMode::Execute => {
+                publish_review_effects_execute(&plan.repository, Some(config), &plan.effects)?
+            }
+        };
+        let path = state_dir.join("review-publish-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-publish", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let report = ReviewRunReport {
+        command: "review".to_owned(),
+        mode: "orchestrate".to_owned(),
+        repository: plan.repository.clone(),
+        change_request_id: plan.change_request.id.clone(),
+        finding_count: bounded_u32(plan.findings.len())?,
+        effect_count: bounded_u32(plan.effects.len())?,
+        plan,
+        hermes_requests,
+        hermes_report: hermes_report.as_ref().map(|(_path, report)| report.clone()),
+        publication_report: publication_report
+            .as_ref()
+            .map(|(_path, report)| report.clone()),
+    };
+    let review_report_path = state_dir.join("review-report.json");
+    write_json_file(&review_report_path, &report)?;
+    stages.push(orchestration_stage("review", &review_report_path));
+
+    let orchestration_report = ReviewOrchestrationReport {
+        command: "review-orchestrate".to_owned(),
+        input_source: input_source.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        review_input_path: review_input_path.display().to_string(),
+        review_report_path: review_report_path.display().to_string(),
+        hermes_requests_path: hermes_requests_path.display().to_string(),
+        hermes_report_path: hermes_report.map(|(path, _report)| path),
+        publish_report_path: publication_report.map(|(path, _report)| path),
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    let orchestration_report_path = state_dir.join("review-orchestration-report.json");
+    write_json_file(&orchestration_report_path, &orchestration_report)?;
+    Ok(orchestration_report)
+}
+
+fn scheduled_run_dir_name(index: usize, entry: &ScheduledReviewEntry<'_>) -> Result<String> {
+    Ok(format!(
+        "{:04}-{}-{}-{}",
+        index,
+        safe_path_component(&entry.provider_config.owner)?,
+        safe_path_component(&entry.provider_config.repository)?,
+        safe_path_component(&entry.change_request_id)?
+    ))
+}
+
+fn safe_path_component(value: &str) -> Result<String> {
+    validate_non_empty_cli("review_schedule.path_component", value)?;
+    let mut output = String::new();
+    for ch in value.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            output.push(ch);
+        } else {
+            output.push('-');
+        }
+    }
+    if output.len() > 64 {
+        output.truncate(64);
+    }
+    Ok(output)
+}
+
+fn apply_review_schedule_retention(runs_dir: &Path, keep: u32) -> Result<Vec<String>> {
+    if keep == 0 {
+        return Ok(Vec::new());
+    }
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(runs_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "review_schedule.retention",
+        reason: error.to_string(),
+    })? {
+        let entry = entry.map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "review_schedule.retention",
+            reason: error.to_string(),
+        })?;
+        let file_type =
+            entry
+                .file_type()
+                .map_err(|error| changebot_core::Error::InvalidPolicy {
+                    field: "review_schedule.retention",
+                    reason: error.to_string(),
+                })?;
+        if file_type.is_dir() {
+            dirs.push(entry.path());
+        }
+    }
+    dirs.sort();
+    let keep = keep as usize;
+    if dirs.len() <= keep {
+        return Ok(Vec::new());
+    }
+    let remove_count = dirs.len() - keep;
+    let mut removed = Vec::new();
+    for path in dirs.into_iter().take(remove_count) {
+        fs::remove_dir_all(&path).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "review_schedule.retention",
+            reason: error.to_string(),
+        })?;
+        removed.push(path.display().to_string());
+    }
+    Ok(removed)
 }
 
 fn fetch_review_input_from_provider(
@@ -1722,6 +2198,74 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
             "grouping and update policy must agree on security update isolation",
         );
     }
+    validate_review_schedule_policy(config)?;
+    Ok(())
+}
+
+fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
+    if !config.schedule.enabled {
+        if !config.schedule.repositories.is_empty() {
+            return invalid_policy(
+                "schedule.repositories",
+                "disabled review schedule must not include repositories",
+            );
+        }
+        return Ok(());
+    }
+    if config.schedule.max_runs_per_invocation == 0 {
+        return invalid_policy(
+            "schedule.max_runs_per_invocation",
+            "max runs per invocation must be positive",
+        );
+    }
+    if config.schedule.max_runs_per_invocation > config.bounds.max_queued_change_requests {
+        return invalid_policy(
+            "schedule.max_runs_per_invocation",
+            "max runs per invocation must not exceed max_queued_change_requests",
+        );
+    }
+    if config.schedule.repositories.is_empty() {
+        return invalid_policy(
+            "schedule.repositories",
+            "enabled review schedule requires at least one repository",
+        );
+    }
+    if config.schedule.repositories.len() > config.bounds.max_repositories as usize {
+        return Err(changebot_core::Error::BoundExceeded {
+            field: "schedule.repositories",
+            actual: bounded_u32(config.schedule.repositories.len())?,
+            max: config.bounds.max_repositories,
+        });
+    }
+    for repository in &config.schedule.repositories {
+        let provider_config = scheduled_provider_config(repository)?;
+        match repository.provider {
+            ProviderKind::Forgejo | ProviderKind::Gitea => {
+                if repository.github.is_some() {
+                    return invalid_policy(
+                        "schedule.repositories.github",
+                        "Forgejo/Gitea schedule entries must not include GitHub config",
+                    );
+                }
+                validate_provider_publication_config("publication.forgejo", provider_config)?;
+            }
+            ProviderKind::GitHub => {
+                if repository.forgejo.is_some() {
+                    return invalid_policy(
+                        "schedule.repositories.forgejo",
+                        "GitHub schedule entries must not include Forgejo config",
+                    );
+                }
+                validate_provider_publication_config("publication.github", provider_config)?;
+            }
+        }
+        if repository.change_requests.is_empty() {
+            return invalid_policy(
+                "schedule.change_requests",
+                "scheduled repository requires at least one change request",
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1910,7 +2454,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1954,6 +2498,7 @@ mod tests {
                 separate_security_updates: true,
                 max_updates_per_change_request: 4,
             },
+            schedule: ReviewSchedulePolicy::default(),
         }
     }
 
@@ -2192,6 +2737,32 @@ mod tests {
         Ok(path)
     }
 
+    fn sample_schedule_config() -> OperatorConfig {
+        let mut config = sample_operator_config();
+        config.forge_capabilities = ForgeCapabilities::full_review_forge();
+        config.update_policy.publication_mode = PublicationMode::DraftChangeRequest;
+        config.schedule = ReviewSchedulePolicy {
+            enabled: true,
+            max_runs_per_invocation: 1,
+            retention_run_count: 2,
+            repositories: vec![ScheduledReviewRepository {
+                provider: ProviderKind::GitHub,
+                forgejo: None,
+                github: Some(ForgejoPublicationConfig {
+                    api_base_url: "https://api.github.com".to_owned(),
+                    owner: "acme".to_owned(),
+                    repository: "project".to_owned(),
+                    base_branch: "main".to_owned(),
+                    head_branch: "changebot/update".to_owned(),
+                    token_env: "CHANGEBOT_GITHUB_TOKEN_NOT_SET".to_owned(),
+                    max_response_bytes: 16384,
+                }),
+                change_requests: vec!["7".to_owned(), "8".to_owned()],
+            }],
+        };
+        config
+    }
+
     #[test]
     fn help_lists_cron_safe_commands() -> Result<()> {
         let output = run_cli(&string_args(&["help"]))?;
@@ -2200,8 +2771,97 @@ mod tests {
         assert!(output.contains("orchestrate --plan-input"));
         assert!(output.contains("review-fetch --config"));
         assert!(output.contains("review-orchestrate --config"));
+        assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_dry_run_writes_planned_items_and_retains_runs() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-cli-review-schedule-state");
+        let _ = fs::remove_dir_all(&state_dir);
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-config.json",
+            &sample_schedule_config(),
+        )?;
+        let old_a = state_dir.join("runs/0000-aaa-old");
+        let old_b = state_dir.join("runs/9999-old-b");
+        fs::create_dir_all(&old_a).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        fs::create_dir_all(&old_b).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+            "--observed-at-unix-ms",
+            "1",
+        ]))?;
+        let _ = fs::remove_file(&config_path);
+
+        assert!(output.contains("\"command\": \"review-schedule\""));
+        assert!(output.contains("\"mode\": \"dry-run\""));
+        assert!(output.contains("\"run_count\": 1"));
+        assert!(output.contains("\"planned_count\": 1"));
+        assert!(output.contains("\"skipped_count\": 1"));
+        assert!(state_dir.join("review-schedule-report.json").exists());
+        assert!(
+            state_dir
+                .join("runs/0000-acme-project-7/review-schedule-item.json")
+                .exists()
+        );
+        assert!(!old_a.exists());
+        assert!(old_b.exists());
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_lock_rejects_overlap() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-cli-review-schedule-lock");
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        fs::write(state_dir.join("review-schedule.lock"), "existing\n").map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_lock",
+                reason: error.to_string(),
+            }
+        })?;
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-lock-config.json",
+            &sample_schedule_config(),
+        )?;
+
+        let result = run_cli(&string_args(&[
+            "review-schedule",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+        ]));
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.lock",
+                ..
+            })
+        ));
         Ok(())
     }
 

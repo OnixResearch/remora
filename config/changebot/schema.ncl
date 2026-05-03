@@ -17,6 +17,14 @@ let Confidence =
       'Error { message = "expected an integer confidence between 0 and 100" }
   )
 in
+let NonNegative =
+  std.contract.from_validator (fun value =>
+    if std.is_number value && std.number.is_integer value && value >= 0 then
+      'Ok
+    else
+      'Error { message = "expected a non-negative integer" }
+  )
+in
 let NonEmptyString =
   std.contract.from_validator (fun value =>
     if std.is_string value && std.string.length value > 0 then
@@ -35,6 +43,13 @@ in
 let ProviderKind =
   std.contract.any_of [
     (std.contract.from_predicate (fun value => value == null)),
+    (std.contract.from_predicate (fun value => value == "Forgejo")),
+    (std.contract.from_predicate (fun value => value == "Gitea")),
+    (std.contract.from_predicate (fun value => value == "GitHub")),
+  ]
+in
+let ScheduledProviderKind =
+  std.contract.any_of [
     (std.contract.from_predicate (fun value => value == "Forgejo")),
     (std.contract.from_predicate (fun value => value == "Gitea")),
     (std.contract.from_predicate (fun value => value == "GitHub")),
@@ -109,6 +124,18 @@ in
       | {
         separate_security_updates | Bool,
         max_updates_per_change_request | Positive,
+      },
+    schedule
+      | {
+        enabled | Bool,
+        max_runs_per_invocation | Positive,
+        retention_run_count | NonNegative,
+        repositories | Array {
+          provider | ScheduledProviderKind,
+          forgejo | ForgejoPublicationConfig,
+          github | ForgejoPublicationConfig,
+          change_requests | Array NonEmptyString,
+        },
       },
   },
 }
