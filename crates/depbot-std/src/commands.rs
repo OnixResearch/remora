@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use depbot_core::{Ecosystem, Effect, Error, Result, UpdateCandidate};
+use depbot_core::{ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +12,7 @@ pub struct ExecutableEffectPlan {
     pub effect_kind: String,
     pub commands: Vec<ExecutableCommand>,
     pub deferred_reason: Option<String>,
+    pub change_request_draft: Option<ChangeRequestDraft>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +124,20 @@ pub struct CommandExecutionReport {
     pub preflight: WorkspacePreflightReport,
     pub results: Vec<PhasedCommandExecutionResult>,
     pub workspace_summary: Option<WorkspaceMutationSummary>,
+    pub change_request_drafts: Vec<PreparedChangeRequestDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedChangeRequestDraft {
+    pub effect_index: u32,
+    pub title: String,
+    pub body: String,
+    pub branch_name: String,
+    pub mode: depbot_core::PublicationMode,
+    pub changed_file_count: u32,
+    pub changed_files: Vec<String>,
+    pub diff_stat: String,
+    pub diff_stat_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +218,7 @@ pub fn execute_command_execution_plan(
             preflight: plan.preflight.clone(),
             results: Vec::new(),
             workspace_summary: None,
+            change_request_drafts: Vec::new(),
         });
     }
 
@@ -239,10 +255,12 @@ pub fn execute_command_execution_plan(
             preflight: plan.preflight.clone(),
             results,
             workspace_summary: None,
+            change_request_drafts: Vec::new(),
         });
     }
 
     let workspace_summary = summarize_execution_workspace(plan, limits)?;
+    let change_request_drafts = prepare_change_request_drafts(plan, workspace_summary.as_ref())?;
     status = run_command_slice(
         &plan.cleanup_commands,
         CommandExecutionPhase::Cleanup,
@@ -255,7 +273,57 @@ pub fn execute_command_execution_plan(
         preflight: plan.preflight.clone(),
         results,
         workspace_summary,
+        change_request_drafts,
     })
+}
+
+fn prepare_change_request_drafts(
+    plan: &CommandExecutionPlan,
+    summary: Option<&WorkspaceMutationSummary>,
+) -> Result<Vec<PreparedChangeRequestDraft>> {
+    let mut drafts = Vec::new();
+    for effect in &plan.effects {
+        let Some(draft) = &effect.change_request_draft else {
+            continue;
+        };
+        validate_non_empty("change_request.title", &draft.title)?;
+        validate_non_empty("change_request.body", &draft.body)?;
+        validate_non_empty("change_request.branch_name", &draft.branch_name)?;
+        let (changed_file_count, changed_files, diff_stat, diff_stat_bytes) = match summary {
+            Some(value) => (
+                value.changed_file_count,
+                value.changed_files.clone(),
+                value.diff_stat.clone(),
+                value.diff_stat_bytes,
+            ),
+            None => (0, Vec::new(), String::new(), 0),
+        };
+        drafts.push(PreparedChangeRequestDraft {
+            effect_index: effect.effect_index,
+            title: draft.title.clone(),
+            body: change_request_body_with_evidence(draft, summary),
+            branch_name: draft.branch_name.clone(),
+            mode: draft.mode,
+            changed_file_count,
+            changed_files,
+            diff_stat,
+            diff_stat_bytes,
+        });
+    }
+    Ok(drafts)
+}
+
+fn change_request_body_with_evidence(
+    draft: &ChangeRequestDraft,
+    summary: Option<&WorkspaceMutationSummary>,
+) -> String {
+    let Some(value) = summary else {
+        return draft.body.clone();
+    };
+    format!(
+        "{}\n\nVerified workspace summary:\n- changed files: {}\n```\n{}\n```",
+        draft.body, value.changed_file_count, value.diff_stat
+    )
 }
 
 fn run_effect_commands(
@@ -722,6 +790,7 @@ fn plan_executable_effect(
                 effect_kind: "RunChecks".to_owned(),
                 commands,
                 deferred_reason: None,
+                change_request_draft: None,
             })
         }
         Effect::ProducePatchSeries {
@@ -748,13 +817,10 @@ fn plan_executable_effect(
                 effect_kind: "ProducePatchSeries".to_owned(),
                 commands: vec![command],
                 deferred_reason: None,
+                change_request_draft: None,
             })
         }
-        Effect::OpenChangeRequest { .. } => deferred(
-            effect_index,
-            "OpenChangeRequest",
-            "requires a concrete forge client",
-        ),
+        Effect::OpenChangeRequest { draft } => plan_change_request_draft(effect_index, draft),
         Effect::AskHermes { .. } => deferred(effect_index, "AskHermes", "requires a Hermes client"),
         Effect::EscalateForHumanReview { .. } => deferred(
             effect_index,
@@ -782,6 +848,22 @@ fn plan_executable_effect(
             "requires an escalation sink",
         ),
     }
+}
+
+fn plan_change_request_draft(
+    effect_index: u32,
+    draft: &ChangeRequestDraft,
+) -> Result<ExecutableEffectPlan> {
+    validate_non_empty("change_request.title", &draft.title)?;
+    validate_non_empty("change_request.body", &draft.body)?;
+    validate_non_empty("change_request.branch_name", &draft.branch_name)?;
+    Ok(ExecutableEffectPlan {
+        effect_index,
+        effect_kind: "PrepareChangeRequestDraft".to_owned(),
+        commands: Vec::new(),
+        deferred_reason: None,
+        change_request_draft: Some(draft.clone()),
+    })
 }
 
 fn plan_update_branch(
@@ -818,6 +900,7 @@ fn plan_update_branch(
         effect_kind: "WriteUpdateBranch".to_owned(),
         commands,
         deferred_reason: None,
+        change_request_draft: None,
     })
 }
 
@@ -1025,6 +1108,7 @@ fn deferred(effect_index: u32, effect_kind: &str, reason: &str) -> Result<Execut
         effect_kind: effect_kind.to_owned(),
         commands: Vec::new(),
         deferred_reason: Some(reason.to_owned()),
+        change_request_draft: None,
     })
 }
 
@@ -1376,12 +1460,14 @@ mod tests {
     fn preflight_blocks_deferred_effects() -> std::result::Result<(), String> {
         let root = create_test_directory("preflight_blocks_deferred_effects")?;
         initialize_git_repository(&root)?;
-        let effects = vec![Effect::OpenChangeRequest {
-            draft: depbot_core::ChangeRequestDraft {
-                title: "Update serde".to_owned(),
-                body: "Generated by depbot.".to_owned(),
-                branch_name: "depbot/check".to_owned(),
-                mode: PublicationMode::PatchSeries,
+        let effects = vec![Effect::AskHermes {
+            request: depbot_core::HermesRequest {
+                purpose: depbot_core::HermesPurpose::AssessUpdateRisk,
+                prompt: "assess update risk".to_owned(),
+                context: "serde 1.0.0 -> 1.0.1".to_owned(),
+                response_schema: "risk".to_owned(),
+                max_context_bytes: 1024,
+                max_attempts: 1,
             },
         }];
 
@@ -1501,6 +1587,7 @@ mod tests {
                     true,
                 )],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             vec![test_shell_command(
                 &root,
@@ -1556,6 +1643,7 @@ mod tests {
                     true,
                 )],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             true,
         );
@@ -1596,6 +1684,14 @@ mod tests {
                     command: "cargo check --manifest-path Cargo.toml --offline".to_owned(),
                 }],
             },
+            Effect::OpenChangeRequest {
+                draft: ChangeRequestDraft {
+                    title: "Update dep-fixture".to_owned(),
+                    body: "Generated by depbot.".to_owned(),
+                    branch_name: "depbot/dep-fixture-git".to_owned(),
+                    mode: PublicationMode::DraftChangeRequest,
+                },
+            },
         ];
         let execution_plan = build_isolated_git_worktree_execution_plan(
             &fixture.app_root,
@@ -1631,6 +1727,14 @@ mod tests {
         assert_eq!(summary.changed_file_count, 1);
         assert_eq!(summary.changed_files, vec!["Cargo.lock".to_owned()]);
         assert!(summary.diff_stat.contains("Cargo.lock"));
+        assert_eq!(report.change_request_drafts.len(), 1);
+        let Some(draft) = report.change_request_drafts.first() else {
+            return Err("missing prepared change request draft".to_owned());
+        };
+        assert_eq!(draft.title, "Update dep-fixture");
+        assert_eq!(draft.branch_name, "depbot/dep-fixture-git");
+        assert_eq!(draft.changed_file_count, 1);
+        assert!(draft.body.contains("Verified workspace summary"));
         assert!(!worktree_root.exists());
         fs::remove_dir_all(fixture.app_root).map_err(|error| error.to_string())?;
         fs::remove_dir_all(fixture.dependency_root).map_err(|error| error.to_string())?;
@@ -1652,6 +1756,7 @@ mod tests {
                     true,
                 )],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             Vec::new(),
         );
@@ -1679,6 +1784,7 @@ mod tests {
                 effect_kind: "RunChecks".to_owned(),
                 commands: vec![test_shell_command(&root, "exit 9", false)],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             vec![test_shell_command(
                 &root,
@@ -1717,6 +1823,7 @@ mod tests {
                 effect_kind: "RunChecks".to_owned(),
                 commands: vec![test_shell_command(&root, "printf abcdef", false)],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             Vec::new(),
         );
@@ -1754,6 +1861,7 @@ mod tests {
                 effect_kind: "RunChecks".to_owned(),
                 commands: vec![test_shell_command(&root, "sleep 1", false)],
                 deferred_reason: None,
+                change_request_draft: None,
             }],
             vec![test_shell_command(
                 &root,
@@ -1785,8 +1893,10 @@ mod tests {
     }
 
     #[test]
-    fn plans_check_commands_and_defers_forge_effects() -> std::result::Result<(), String> {
-        let root = create_test_directory("plans_check_commands_and_defers_forge_effects")?;
+    fn plans_check_commands_and_prepares_change_request_drafts() -> std::result::Result<(), String>
+    {
+        let root =
+            create_test_directory("plans_check_commands_and_prepares_change_request_drafts")?;
         let effects = vec![
             Effect::RunChecks {
                 branch_name: "depbot/check".to_owned(),
@@ -1823,8 +1933,10 @@ mod tests {
         let Some(forge_plan) = plans.get(1) else {
             return Err("missing forge plan".to_owned());
         };
+        assert_eq!(forge_plan.effect_kind, "PrepareChangeRequestDraft");
         assert!(forge_plan.commands.is_empty());
-        assert!(forge_plan.deferred_reason.is_some());
+        assert!(forge_plan.deferred_reason.is_none());
+        assert!(forge_plan.change_request_draft.is_some());
 
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
