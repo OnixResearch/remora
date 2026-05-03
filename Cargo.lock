@@ -27,6 +27,7 @@ name = "depbot-std"
 version = "0.1.0"
 dependencies = [
  "depbot-core",
+ "serde",
  "snafu",
  "toml_edit",
 ]

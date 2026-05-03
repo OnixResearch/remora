@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 depbot-core = { path = "../depbot-core" }
+serde = { version = "1", features = ["derive"] }
 snafu = "0.8"
 toml_edit = "0.22"
 

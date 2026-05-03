@@ -18,6 +18,7 @@
 - [x] Add invalid-path tests for oversized diffs, unsupported inline-comment capabilities, and low-confidence findings. Covers `r[code-review.workflow]` and `r[code-review.findings-comments]`.
 - [x] Add Hermes review response validation and CI repair-attempt exhaustion tests. Covers `r[code-review.hermes-assisted]` and `r[code-review.ci-failure-triage]`.
 - [x] Implement the first ecosystem discovery adapter behind the shell boundary. Covers `r[dependency-updates.manifest-discovery]` with bounded Cargo manifest discovery, dependency extraction, lockfile relationship detection, and parser diagnostics.
+- [x] Add bounded executable shell command planning for dependency update effects. Covers `r[architecture.imperative-shell-boundary]` and `r[dependency-updates.executable-update-effects]` with Git branch, Cargo update, check, and patch-series command descriptions surfaced through `apply --dry-run`.
 - [x] Implement one forge adapter contract test using neutral `ChangeRequest` behavior rather than GitHub-only names. Covers `r[forge-integration.neutral-model]` with an in-memory forge contract fixture for change requests, review comments/submissions, and unsupported capability failures.
 
 ## Phase 4: Hermes Orchestration

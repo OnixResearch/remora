@@ -47,6 +47,24 @@ The system MUST select verification commands from explicit project policy and de
 - THEN required checks from the plan have run or are recorded as intentionally unavailable
 - AND failed checks prevent automatic publication unless policy explicitly allows draft publication
 
+### Requirement: Executable Update Effects [r[dependency-updates.executable-update-effects]]
+
+The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed.
+
+#### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
+
+- GIVEN a dependency update plan with a Cargo update branch effect, check effect, and patch-series effect
+- WHEN `depbot apply --dry-run` evaluates the plan
+- THEN it reports the Git branch command, Cargo update commands, check commands, and patch-series command that would run
+- AND forge, Hermes, and escalation effects remain explicitly deferred until concrete clients are configured
+
+#### Scenario: Unsupported executable update fails closed [r[dependency-updates.executable-update-effects.scenario.unsupported-update]]
+
+- GIVEN an executable update branch effect containing an unsupported ecosystem or unsafe manifest path
+- WHEN the shell builds executable command plans
+- THEN it returns a structured policy error
+- AND it does not produce a command that could mutate the workspace
+
 ### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
 
 The core SHALL group updates according to explicit policy, ecosystem compatibility, risk level, and configured batch limits.

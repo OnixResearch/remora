@@ -1,4 +1,5 @@
 pub mod cargo;
+pub mod commands;
 pub mod forge_contract;
 pub mod shell;
 
@@ -6,6 +7,7 @@ pub mod shell;
 mod test_support;
 
 pub use cargo::*;
+pub use commands::*;
 pub use forge_contract::*;
 pub use shell::*;
 

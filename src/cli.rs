@@ -5,7 +5,10 @@ use depbot_core::{
     BranchName, CheckCommand, Effect, ForgeCapabilities, ForgeKind, PlanningInput, PublicationMode,
     RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
 };
-use depbot_std::{CargoDiscoveryLimits, CargoManifestDiscovery};
+use depbot_std::{
+    CargoDiscoveryLimits, CargoManifestDiscovery, ExecutableEffectPlan, ExecutablePlanLimits,
+    plan_executable_effects,
+};
 use serde::{Deserialize, Serialize};
 
 const MAX_CLI_ARGS: usize = 32;
@@ -41,6 +44,7 @@ struct ApplyReport {
     mode: String,
     effect_count: u32,
     effects: Vec<Effect>,
+    executable_effects: Vec<ExecutableEffectPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,13 +145,22 @@ fn run_apply(args: &[String]) -> Result<String> {
         );
     }
     let input_path = require_path(&options, "--plan")?;
+    let root = options
+        .path_value("--root")?
+        .unwrap_or_else(|| PathBuf::from("."));
     let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
     let effect_count = bounded_u32(plan.effects.len())?;
+    let executable_effects = plan_executable_effects(
+        &root,
+        &plan.effects,
+        ExecutablePlanLimits::conservative_default(),
+    )?;
     let report = ApplyReport {
         command: "apply".to_owned(),
         mode: "dry-run".to_owned(),
         effect_count,
         effects: plan.effects,
+        executable_effects,
     };
     to_json(&report)
 }
@@ -408,7 +421,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run [--root <path>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -544,6 +557,44 @@ mod tests {
         let error = run_cli(&args);
         let _ = fs::remove_file(&temp_path);
         assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn apply_dry_run_reports_executable_update_commands() -> Result<()> {
+        let root = std::env::temp_dir().join("depbot-cli-apply-executable");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let temp_path = root.join("depbot-plan.json");
+        let plan = plan_update_run(PlanningInput {
+            repository: default_repository(),
+            candidates: vec![sample_candidate()],
+            policy: default_update_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::plain_git(),
+            observed_at_unix_ms: 1,
+        })?;
+        let json = to_json(&plan)?;
+        fs::write(&temp_path, json).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&[
+            "apply",
+            "--plan",
+            &temp_path.display().to_string(),
+            "--dry-run",
+            "--root",
+            &root.display().to_string(),
+        ]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_dir_all(&root);
+        assert!(output.contains("executable_effects"));
+        assert!(output.contains("cargo"));
+        assert!(output.contains("--precise"));
         Ok(())
     }
 
