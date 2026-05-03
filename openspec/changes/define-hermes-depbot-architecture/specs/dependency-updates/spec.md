@@ -49,7 +49,7 @@ The system MUST select verification commands from explicit project policy and de
 
 ### Requirement: Executable Update Effects [r[dependency-updates.executable-update-effects]]
 
-The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. Direct workspace mutation MUST remain disabled for guarded execution. When executing a preflighted plan, the CLI MUST require an explicit isolated Git worktree, MUST record bounded setup, effect, and cleanup command results, MUST preserve a bounded changed-file and diff-stat summary before cleanup, MUST prepare forge-neutral change request draft data from verified execution evidence without publishing it, and MUST attempt configured cleanup after setup or effect failure.
+The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. Direct workspace mutation MUST remain disabled for guarded execution. When executing a preflighted plan, the CLI MUST require an explicit isolated Git worktree, MUST record bounded setup, effect, and cleanup command results, MUST preserve a bounded changed-file and diff-stat summary before cleanup, MUST prepare a deterministic Git commit for changed isolated worktrees when change request draft data is present, MUST prepare forge-neutral change request draft data from verified execution evidence without publishing it, and MUST attempt configured cleanup after setup or effect failure.
 
 #### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
 
@@ -93,7 +93,7 @@ The shell MUST translate dependency update effects into bounded executable comma
 - WHEN the operator omits `--isolated-worktree`
 - THEN the CLI fails closed before running commands
 - AND when an isolated worktree is provided and preflight is ready, the CLI runs setup/effect/cleanup through the bounded command runner and returns a structured execution report
-- AND it includes a bounded changed-file list, diff stat, and prepared forge-neutral change request drafts captured before isolated worktree cleanup
+- AND it includes a bounded changed-file list, diff stat, deterministic prepared commit metadata, and prepared forge-neutral change request drafts captured before isolated worktree cleanup
 
 #### Scenario: Isolated Cargo update execution mutates lockfiles and runs checks [r[dependency-updates.executable-update-effects.scenario.real-cargo-update]]
 
@@ -101,7 +101,15 @@ The shell MUST translate dependency update effects into bounded executable comma
 - WHEN guarded isolated execution runs the plan
 - THEN the shell executes `cargo update --manifest-path ... --package ... --precise ...` in the isolated worktree
 - AND it runs configured check commands after the update command
-- AND the execution report records the changed lockfile and prepared change request draft evidence before cleanup
+- AND the execution report records the changed lockfile, prepared Git commit metadata, and prepared change request draft evidence before cleanup
+
+#### Scenario: Change request drafts are prepared from execution evidence [r[dependency-updates.executable-update-effects.scenario.change-request-draft-evidence]]
+
+- GIVEN guarded isolated execution succeeds with an `OpenChangeRequest` effect and workspace changes
+- WHEN the shell prepares local publication evidence
+- THEN it creates one deterministic Git commit on the requested update branch before cleanup
+- AND the execution report includes the commit id, branch name, subject, and committed file count
+- AND each prepared forge-neutral draft includes the commit id and prepared branch evidence without publishing to a provider-specific forge
 
 ### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
 

@@ -124,6 +124,7 @@ pub struct CommandExecutionReport {
     pub preflight: WorkspacePreflightReport,
     pub results: Vec<PhasedCommandExecutionResult>,
     pub workspace_summary: Option<WorkspaceMutationSummary>,
+    pub prepared_commit: Option<PreparedGitCommit>,
     pub change_request_drafts: Vec<PreparedChangeRequestDraft>,
 }
 
@@ -138,6 +139,16 @@ pub struct PreparedChangeRequestDraft {
     pub changed_files: Vec<String>,
     pub diff_stat: String,
     pub diff_stat_bytes: u32,
+    pub commit_id: Option<String>,
+    pub prepared_branch_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedGitCommit {
+    pub branch_name: String,
+    pub commit_id: String,
+    pub subject: String,
+    pub committed_file_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,6 +229,7 @@ pub fn execute_command_execution_plan(
             preflight: plan.preflight.clone(),
             results: Vec::new(),
             workspace_summary: None,
+            prepared_commit: None,
             change_request_drafts: Vec::new(),
         });
     }
@@ -255,12 +267,28 @@ pub fn execute_command_execution_plan(
             preflight: plan.preflight.clone(),
             results,
             workspace_summary: None,
+            prepared_commit: None,
             change_request_drafts: Vec::new(),
         });
     }
 
     let workspace_summary = summarize_execution_workspace(plan, limits)?;
-    let change_request_drafts = prepare_change_request_drafts(plan, workspace_summary.as_ref())?;
+    let prepared_commit =
+        match prepare_isolated_git_commit(plan, workspace_summary.as_ref(), limits) {
+            Ok(value) => value,
+            Err(error) => {
+                let _cleanup_status = run_command_slice(
+                    &plan.cleanup_commands,
+                    CommandExecutionPhase::Cleanup,
+                    None,
+                    limits,
+                    &mut results,
+                )?;
+                return Err(error);
+            }
+        };
+    let change_request_drafts =
+        prepare_change_request_drafts(plan, workspace_summary.as_ref(), prepared_commit.as_ref())?;
     status = run_command_slice(
         &plan.cleanup_commands,
         CommandExecutionPhase::Cleanup,
@@ -273,6 +301,7 @@ pub fn execute_command_execution_plan(
         preflight: plan.preflight.clone(),
         results,
         workspace_summary,
+        prepared_commit,
         change_request_drafts,
     })
 }
@@ -280,6 +309,7 @@ pub fn execute_command_execution_plan(
 fn prepare_change_request_drafts(
     plan: &CommandExecutionPlan,
     summary: Option<&WorkspaceMutationSummary>,
+    prepared_commit: Option<&PreparedGitCommit>,
 ) -> Result<Vec<PreparedChangeRequestDraft>> {
     let mut drafts = Vec::new();
     for effect in &plan.effects {
@@ -308,9 +338,131 @@ fn prepare_change_request_drafts(
             changed_files,
             diff_stat,
             diff_stat_bytes,
+            commit_id: prepared_commit.map(|commit| commit.commit_id.clone()),
+            prepared_branch_name: prepared_commit.map(|commit| commit.branch_name.clone()),
         });
     }
     Ok(drafts)
+}
+
+fn prepare_isolated_git_commit(
+    plan: &CommandExecutionPlan,
+    summary: Option<&WorkspaceMutationSummary>,
+    limits: CommandRunnerLimits,
+) -> Result<Option<PreparedGitCommit>> {
+    let Some(isolation) = &plan.isolation else {
+        return Ok(None);
+    };
+    let Some(summary) = summary else {
+        return Ok(None);
+    };
+    if summary.changed_file_count == 0 {
+        return Ok(None);
+    }
+    if !plan
+        .effects
+        .iter()
+        .any(|effect| effect.change_request_draft.is_some())
+    {
+        return Ok(None);
+    }
+    let branch_name = first_change_request_branch(plan)?;
+    let subject = generated_commit_subject(plan)?;
+    let root = Path::new(&isolation.worktree_root);
+    validate_existing_root(root)?;
+    run_git_checked(root, &["add", "--all"], limits.max_stderr_bytes)?;
+    run_git_checked(
+        root,
+        &[
+            "-c",
+            "user.name=Depbot",
+            "-c",
+            "user.email=depbot@example.invalid",
+            "commit",
+            "-m",
+            &subject,
+        ],
+        limits.max_stderr_bytes,
+    )?;
+    let commit_id = git_output_text(root, &["rev-parse", "HEAD"], limits.max_stdout_bytes)?;
+    let actual_branch =
+        git_output_text(root, &["branch", "--show-current"], limits.max_stdout_bytes)?;
+    validate_non_empty("prepared_commit.commit_id", commit_id.trim())?;
+    validate_non_empty("prepared_commit.branch_name", actual_branch.trim())?;
+    if actual_branch.trim() != branch_name {
+        return Err(Error::InvalidPolicy {
+            field: "prepared_commit.branch_name",
+            reason: format!(
+                "prepared branch `{}` did not match draft branch `{branch_name}`",
+                actual_branch.trim()
+            ),
+        });
+    }
+    Ok(Some(PreparedGitCommit {
+        branch_name,
+        commit_id: commit_id.trim().to_owned(),
+        subject,
+        committed_file_count: summary.changed_file_count,
+    }))
+}
+
+fn first_change_request_branch(plan: &CommandExecutionPlan) -> Result<String> {
+    let mut branch_name = None;
+    for effect in &plan.effects {
+        let Some(draft) = &effect.change_request_draft else {
+            continue;
+        };
+        validate_non_empty("change_request.branch_name", &draft.branch_name)?;
+        if let Some(existing) = &branch_name {
+            if existing != &draft.branch_name {
+                return Err(Error::InvalidPolicy {
+                    field: "change_request.branch_name",
+                    reason: "multiple change request branches in one execution report".to_owned(),
+                });
+            }
+        } else {
+            branch_name = Some(draft.branch_name.clone());
+        }
+    }
+    branch_name.ok_or_else(|| Error::InvalidPolicy {
+        field: "change_request.branch_name",
+        reason: "missing change request draft for commit preparation".to_owned(),
+    })
+}
+
+fn generated_commit_subject(plan: &CommandExecutionPlan) -> Result<String> {
+    for effect in &plan.effects {
+        let Some(draft) = &effect.change_request_draft else {
+            continue;
+        };
+        validate_non_empty("change_request.title", &draft.title)?;
+        return Ok(format!("depbot: {}", draft.title));
+    }
+    Err(Error::InvalidPolicy {
+        field: "change_request.title",
+        reason: "missing change request draft for commit message".to_owned(),
+    })
+}
+
+fn run_git_checked(root: &Path, args: &[&str], max_stderr_bytes: u32) -> Result<()> {
+    validate_existing_root(root)?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "git.commit",
+            reason: error.to_string(),
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::InvalidPolicy {
+        field: "git.commit",
+        reason: bounded_output_text(output.stderr, max_stderr_bytes)?
+            .trim()
+            .to_owned(),
+    })
 }
 
 fn change_request_body_with_evidence(
@@ -1727,6 +1879,13 @@ mod tests {
         assert_eq!(summary.changed_file_count, 1);
         assert_eq!(summary.changed_files, vec!["Cargo.lock".to_owned()]);
         assert!(summary.diff_stat.contains("Cargo.lock"));
+        let Some(prepared_commit) = report.prepared_commit.as_ref() else {
+            return Err("missing prepared git commit".to_owned());
+        };
+        assert_eq!(prepared_commit.branch_name, "depbot/dep-fixture-git");
+        assert_eq!(prepared_commit.committed_file_count, 1);
+        assert_eq!(prepared_commit.subject, "depbot: Update dep-fixture");
+        assert_eq!(prepared_commit.commit_id.len(), 40);
         assert_eq!(report.change_request_drafts.len(), 1);
         let Some(draft) = report.change_request_drafts.first() else {
             return Err("missing prepared change request draft".to_owned());
@@ -1734,10 +1893,77 @@ mod tests {
         assert_eq!(draft.title, "Update dep-fixture");
         assert_eq!(draft.branch_name, "depbot/dep-fixture-git");
         assert_eq!(draft.changed_file_count, 1);
+        assert_eq!(
+            draft.commit_id.as_deref(),
+            Some(prepared_commit.commit_id.as_str())
+        );
+        assert_eq!(
+            draft.prepared_branch_name.as_deref(),
+            Some("depbot/dep-fixture-git")
+        );
         assert!(draft.body.contains("Verified workspace summary"));
         assert!(!worktree_root.exists());
         fs::remove_dir_all(fixture.app_root).map_err(|error| error.to_string())?;
         fs::remove_dir_all(fixture.dependency_root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_commit_preparation_for_multiple_draft_branches() -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_commit_preparation_for_multiple_draft_branches")?;
+        let plan = ready_isolated_test_plan(
+            &root,
+            &root.with_extension("multi-branch-worktree"),
+            vec![
+                ExecutableEffectPlan {
+                    effect_index: 0,
+                    effect_kind: "PrepareChangeRequestDraft".to_owned(),
+                    commands: Vec::new(),
+                    deferred_reason: None,
+                    change_request_draft: Some(ChangeRequestDraft {
+                        title: "Update first".to_owned(),
+                        body: "Generated by depbot.".to_owned(),
+                        branch_name: "depbot/first".to_owned(),
+                        mode: PublicationMode::DraftChangeRequest,
+                    }),
+                },
+                ExecutableEffectPlan {
+                    effect_index: 1,
+                    effect_kind: "PrepareChangeRequestDraft".to_owned(),
+                    commands: Vec::new(),
+                    deferred_reason: None,
+                    change_request_draft: Some(ChangeRequestDraft {
+                        title: "Update second".to_owned(),
+                        body: "Generated by depbot.".to_owned(),
+                        branch_name: "depbot/second".to_owned(),
+                        mode: PublicationMode::DraftChangeRequest,
+                    }),
+                },
+            ],
+            false,
+        );
+        let summary = WorkspaceMutationSummary {
+            root: root.to_string_lossy().into_owned(),
+            changed_file_count: 1,
+            changed_files: vec!["Cargo.lock".to_owned()],
+            diff_stat: " Cargo.lock | 2 +-".to_owned(),
+            diff_stat_bytes: 19,
+        };
+
+        let result = prepare_isolated_git_commit(
+            &plan,
+            Some(&summary),
+            CommandRunnerLimits::conservative_default(),
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::InvalidPolicy {
+                field: "change_request.branch_name",
+                ..
+            })
+        ));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
 
