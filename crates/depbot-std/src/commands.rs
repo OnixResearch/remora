@@ -837,7 +837,7 @@ fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<Executa
             "update".to_owned(),
             "--manifest-path".to_owned(),
             manifest_path.to_string_lossy().into_owned(),
-            "-p".to_owned(),
+            "--package".to_owned(),
             update.dependency.value.clone(),
             "--precise".to_owned(),
             update.target_version.value.clone(),
@@ -1256,6 +1256,7 @@ mod tests {
             return Err("missing cargo update command".to_owned());
         };
         assert_eq!(update_command.program, "cargo");
+        assert!(update_command.args.iter().any(|arg| arg == "--package"));
         assert!(update_command.args.iter().any(|arg| arg == "--precise"));
         assert!(update_command.mutates_workspace);
 
@@ -1576,6 +1577,67 @@ mod tests {
     }
 
     #[test]
+    fn isolated_execution_runs_real_cargo_update_and_checks() -> std::result::Result<(), String> {
+        let fixture = create_local_git_cargo_update_fixture()?;
+        let worktree_root = fixture.app_root.with_extension("cargo-update-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let mut update = sample_cargo_update();
+        update.dependency.value = "dep-fixture".to_owned();
+        update.current_version.value = fixture.old_revision.clone();
+        update.target_version.value = fixture.new_revision.clone();
+        let effects = vec![
+            Effect::WriteUpdateBranch {
+                branch_name: "depbot/dep-fixture-git".to_owned(),
+                updates: vec![update],
+            },
+            Effect::RunChecks {
+                branch_name: "depbot/dep-fixture-git".to_owned(),
+                checks: vec![CheckCommand {
+                    command: "cargo check --manifest-path Cargo.toml --offline".to_owned(),
+                }],
+            },
+        ];
+        let execution_plan = build_isolated_git_worktree_execution_plan(
+            &fixture.app_root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+            GitWorktreeIsolationRequest {
+                worktree_root: worktree_root.clone(),
+                base_ref: "HEAD".to_owned(),
+                cleanup_on_completion: true,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+        let report = execute_command_execution_plan(
+            &execution_plan,
+            CommandRunnerLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Succeeded);
+        assert!(report.results.iter().any(|result| {
+            result.phase == CommandExecutionPhase::Effect
+                && result.result.command.program == "cargo"
+                && result.result.command.args.iter().any(|arg| arg == "update")
+        }));
+        assert!(report.results.iter().any(|result| {
+            result.phase == CommandExecutionPhase::Effect
+                && result.result.command.description.contains("run checks")
+        }));
+        let Some(summary) = report.workspace_summary else {
+            return Err("missing workspace summary".to_owned());
+        };
+        assert_eq!(summary.changed_file_count, 1);
+        assert_eq!(summary.changed_files, vec!["Cargo.lock".to_owned()]);
+        assert!(summary.diff_stat.contains("Cargo.lock"));
+        assert!(!worktree_root.exists());
+        fs::remove_dir_all(fixture.app_root).map_err(|error| error.to_string())?;
+        fs::remove_dir_all(fixture.dependency_root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn command_runner_blocks_when_preflight_blocked() -> std::result::Result<(), String> {
         let root = create_test_directory("command_runner_blocks_when_preflight_blocked")?;
         let mut plan = ready_test_plan(
@@ -1768,6 +1830,105 @@ mod tests {
         Ok(())
     }
 
+    struct LocalCargoUpdateFixture {
+        app_root: PathBuf,
+        dependency_root: PathBuf,
+        old_revision: String,
+        new_revision: String,
+    }
+
+    fn create_local_git_cargo_update_fixture()
+    -> std::result::Result<LocalCargoUpdateFixture, String> {
+        let dependency_root = create_test_directory("local_git_dependency_fixture")?;
+        let app_root = create_test_directory("local_git_app_fixture")?;
+        let old_revision = initialize_dependency_fixture(&dependency_root)?;
+        let new_revision = update_dependency_fixture(&dependency_root)?;
+        run_git(&dependency_root, &["checkout", "-q", &old_revision])?;
+        initialize_app_fixture(&app_root, &dependency_root)?;
+        run_git(&dependency_root, &["checkout", "-q", &new_revision])?;
+        Ok(LocalCargoUpdateFixture {
+            app_root,
+            dependency_root,
+            old_revision,
+            new_revision,
+        })
+    }
+
+    fn initialize_dependency_fixture(root: &Path) -> std::result::Result<String, String> {
+        fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"dep-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[lib]\npath = \"src/lib.rs\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n")
+            .map_err(|error| error.to_string())?;
+        initialize_git_repository(root)?;
+        run_git(root, &["add", "."])?;
+        commit_fixture(root, "initial dependency fixture")?;
+        git_stdout(root, &["rev-parse", "HEAD"])
+    }
+
+    fn update_dependency_fixture(root: &Path) -> std::result::Result<String, String> {
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 2 }\n")
+            .map_err(|error| error.to_string())?;
+        run_git(root, &["add", "src/lib.rs"])?;
+        commit_fixture(root, "update dependency fixture")?;
+        git_stdout(root, &["rev-parse", "HEAD"])
+    }
+
+    fn initialize_app_fixture(
+        app_root: &Path,
+        dependency_root: &Path,
+    ) -> std::result::Result<(), String> {
+        fs::create_dir_all(app_root.join("src")).map_err(|error| error.to_string())?;
+        fs::write(
+            app_root.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"app-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ndep-fixture = {{ git = \"file://{}\" }}\n",
+                dependency_root.display()
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(
+            app_root.join("src/lib.rs"),
+            "pub fn app_value() -> u32 { dep_fixture::value() }\n",
+        )
+        .map_err(|error| error.to_string())?;
+        run_cargo(app_root, &["generate-lockfile"])?;
+        initialize_git_repository(app_root)?;
+        run_git(app_root, &["add", "."])?;
+        commit_fixture(app_root, "initial app fixture")
+    }
+
+    fn commit_fixture(root: &Path, message: &str) -> std::result::Result<(), String> {
+        run_git(
+            root,
+            &[
+                "-c",
+                "user.name=Depbot Test",
+                "-c",
+                "user.email=depbot@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                message,
+            ],
+        )
+    }
+
+    fn run_cargo(root: &Path, args: &[&str]) -> std::result::Result<(), String> {
+        let output = Command::new("cargo")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+
     fn sample_cargo_update() -> UpdateCandidate {
         UpdateCandidate {
             dependency: DependencyName {
@@ -1917,6 +2078,19 @@ mod tests {
             ],
         )?;
         Ok(())
+    }
+
+    fn git_stdout(root: &Path, args: &[&str]) -> std::result::Result<String, String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 
     fn run_git(root: &Path, args: &[&str]) -> std::result::Result<(), String> {
