@@ -17,5 +17,7 @@ in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
 value in the runtime environment and out of Nickel, exported JSON, execution
 reports, logs, and docs. Run `changebot apply --dry-run` first, then use guarded
 `apply --execute --isolated-worktree <path>` only after inspecting the execution
-plan. Prepared ChangeRequests should be published only from reports that include
-successful check, commit, and bounded changed-file evidence.
+plan and saving the apply JSON output. Run `changebot publish --dry-run` against
+that saved report before `changebot publish --execute`. Prepared ChangeRequests
+should be published only from reports that include successful check, commit, and
+bounded changed-file evidence.

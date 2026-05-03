@@ -2,14 +2,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use changebot_core::{
-    BranchName, CheckCommand, Effect, ForgeCapabilities, ForgeKind, PlanningInput, PublicationMode,
-    RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
+    BranchName, ChangeRequestDraft, CheckCommand, Effect, ForgeCapabilities, ForgeKind,
+    PlanningInput, PublicationMode, RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft,
+    ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
 };
 use changebot_std::{
-    CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, CommandExecutionReport,
-    CommandRunnerLimits, ExecutablePlanLimits, GitWorktreeIsolationRequest,
+    CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
+    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgejoAdapterConfig,
+    ForgejoForgeClient, ForgejoTokenSource, GitWorktreeIsolationRequest, PatchSeriesResult,
+    PreparedPublicationReport, ReviewCommentResult, ReviewSubmissionResult, UreqHttpTransport,
     build_command_execution_plan, build_isolated_git_worktree_execution_plan,
-    execute_command_execution_plan,
+    execute_command_execution_plan, publish_prepared_change_requests,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +51,15 @@ struct ApplyReport {
     effects: Vec<Effect>,
     execution_plan: CommandExecutionPlan,
     execution_report: Option<CommandExecutionReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PublishReport {
+    command: String,
+    mode: String,
+    provider: ProviderKind,
+    repository: RepositoryRef,
+    publication: PreparedPublicationReport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +120,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "scan" => run_scan(rest_args(args)?),
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
+        "publish" => run_publish(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
         "report" => run_report(rest_args(args)?),
         unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
@@ -233,6 +246,174 @@ fn build_apply_execution_plan(
         cleanup_on_completion: !options.has_flag("--keep-worktree"),
     };
     build_isolated_git_worktree_execution_plan(root, effects, limits, isolation)
+}
+
+fn run_publish(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_publish_mode(is_dry_run, should_execute)?;
+    let input_path = require_path(&options, "--execution-report")?;
+    let config_path = require_path(&options, "--config")?;
+    let apply_report: ApplyReport = read_json_file(&input_path)?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    let execution_report = apply_report.execution_report.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publish.execution_report",
+            reason: "publish requires an apply --execute report with execution_report evidence"
+                .to_owned(),
+        }
+    })?;
+    let provider = require_enabled_publication(&config.publication)?;
+    let forgejo_config = config.publication.forgejo.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publication.forgejo",
+            reason: "enabled Forgejo/Gitea publication requires explicit configuration".to_owned(),
+        }
+    })?;
+    let repository = repository_from_publication(provider, forgejo_config);
+    let adapter_config = forgejo_adapter_config(forgejo_config, config.forge_capabilities);
+    let publication = if is_dry_run {
+        let forge = DryRunForge {
+            capabilities: adapter_config.capabilities,
+        };
+        publish_prepared_change_requests(&repository, execution_report, &forge)?
+    } else {
+        let transport = UreqHttpTransport::new(
+            std::time::Duration::from_secs(30),
+            forgejo_config.max_response_bytes,
+        );
+        let forge = ForgejoForgeClient::new(adapter_config, transport);
+        publish_prepared_change_requests(&repository, execution_report, &forge)?
+    };
+    let report = PublishReport {
+        command: "publish".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        provider,
+        repository,
+        publication,
+    };
+    to_json(&report)
+}
+
+fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "publish_mode",
+            "publish requires exactly one of --dry-run or --execute",
+        );
+    }
+    Ok(())
+}
+
+fn require_enabled_publication(policy: &ProviderPublicationPolicy) -> Result<ProviderKind> {
+    if !policy.enabled {
+        return invalid_policy(
+            "publication.enabled",
+            "publication must be enabled explicitly",
+        );
+    }
+    policy.provider.ok_or(changebot_core::Error::InvalidPolicy {
+        field: "publication.provider",
+        reason: "enabled publication requires a provider".to_owned(),
+    })
+}
+
+fn repository_from_publication(
+    provider: ProviderKind,
+    config: &ForgejoPublicationConfig,
+) -> RepositoryRef {
+    RepositoryRef {
+        forge: match provider {
+            ProviderKind::Forgejo => ForgeKind::Forgejo,
+            ProviderKind::Gitea => ForgeKind::Gitea,
+        },
+        owner: config.owner.clone(),
+        name: config.repository.clone(),
+        default_branch: BranchName {
+            value: config.base_branch.clone(),
+        },
+    }
+}
+
+fn forgejo_adapter_config(
+    config: &ForgejoPublicationConfig,
+    capabilities: ForgeCapabilities,
+) -> ForgejoAdapterConfig {
+    ForgejoAdapterConfig {
+        api_base_url: config.api_base_url.clone(),
+        owner: config.owner.clone(),
+        repository: config.repository.clone(),
+        base_branch: config.base_branch.clone(),
+        head_branch: config.head_branch.clone(),
+        token: ForgejoTokenSource::Env {
+            name: config.token_env.clone(),
+        },
+        capabilities,
+        max_response_bytes: config.max_response_bytes,
+    }
+}
+
+struct DryRunForge {
+    capabilities: ForgeCapabilities,
+}
+
+impl changebot_std::ForgeClient for DryRunForge {
+    fn capabilities(&self, _repository: &RepositoryRef) -> Result<ForgeCapabilities> {
+        Ok(self.capabilities)
+    }
+
+    fn open_change_request(
+        &self,
+        _repository: &RepositoryRef,
+        draft: &ChangeRequestDraft,
+    ) -> Result<ChangeRequestResult> {
+        Ok(ChangeRequestResult {
+            id: format!("dry-run:{}", draft.branch_name),
+            url: format!("dry-run://changebot/change-requests/{}", draft.branch_name),
+            is_draft: draft.mode == PublicationMode::DraftChangeRequest,
+        })
+    }
+
+    fn publish_patch_series(
+        &self,
+        _repository: &RepositoryRef,
+        _branch_name: &str,
+        _updates: &[UpdateCandidate],
+    ) -> Result<PatchSeriesResult> {
+        invalid_policy(
+            "publish.dry_run",
+            "patch-series publication is not part of dry-run",
+        )
+    }
+
+    fn post_review_comment(
+        &self,
+        _repository: &RepositoryRef,
+        _comment: &ReviewCommentDraft,
+    ) -> Result<ReviewCommentResult> {
+        invalid_policy("publish.dry_run", "review comments are not part of dry-run")
+    }
+
+    fn submit_review(
+        &self,
+        _repository: &RepositoryRef,
+        _summary: &ReviewSummaryDraft,
+    ) -> Result<ReviewSubmissionResult> {
+        invalid_policy(
+            "publish.dry_run",
+            "review submission is not part of dry-run",
+        )
+    }
+
+    fn publish_review_patch(
+        &self,
+        _repository: &RepositoryRef,
+        _patch: &ReviewPatchDraft,
+    ) -> Result<PatchSeriesResult> {
+        invalid_policy("publish.dry_run", "review patches are not part of dry-run")
+    }
 }
 
 fn run_config(args: &[String]) -> Result<String> {
@@ -565,7 +746,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -573,6 +754,12 @@ fn help_text() -> String {
 mod tests {
     use super::*;
     use changebot_core::{DependencyName, Ecosystem, RiskLevel, UpdateKind, VersionText};
+    use changebot_std::{
+        CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
+        CommandExecutionStatus, ExecutableCommand, PhasedCommandExecutionResult,
+        PreflightCheckStatus, PreflightStatus, PreparedChangeRequestDraft, PreparedGitCommit,
+        WorkspaceMutationSummary, WorkspacePreflightCheck, WorkspacePreflightReport,
+    };
 
     fn string_args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
@@ -616,6 +803,122 @@ mod tests {
             update_kind: UpdateKind::Patch,
             risk: RiskLevel::Low,
         }
+    }
+
+    fn sample_enabled_publication_config() -> OperatorConfig {
+        let mut config = sample_operator_config();
+        config.forge_capabilities = ForgeCapabilities::full_review_forge();
+        config.update_policy.publication_mode = PublicationMode::DraftChangeRequest;
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::Forgejo),
+            forgejo: Some(ForgejoPublicationConfig {
+                api_base_url: "https://forge.example".to_owned(),
+                owner: "acme".to_owned(),
+                repository: "project".to_owned(),
+                base_branch: "main".to_owned(),
+                head_branch: "changebot/update".to_owned(),
+                token_env: "CHANGEBOT_FORGEJO_TOKEN_NOT_SET".to_owned(),
+                max_response_bytes: 16384,
+            }),
+        };
+        config
+    }
+
+    fn successful_apply_report() -> ApplyReport {
+        ApplyReport {
+            command: "apply".to_owned(),
+            mode: "execute".to_owned(),
+            effect_count: 1,
+            effects: Vec::new(),
+            execution_plan: CommandExecutionPlan {
+                preflight: WorkspacePreflightReport {
+                    status: PreflightStatus::Ready,
+                    root: "/tmp/changebot-test".to_owned(),
+                    command_count: 1,
+                    mutating_command_count: 1,
+                    checks: vec![WorkspacePreflightCheck {
+                        name: "git_available".to_owned(),
+                        status: PreflightCheckStatus::Pass,
+                        detail: "git found".to_owned(),
+                    }],
+                },
+                setup_commands: Vec::new(),
+                effects: Vec::new(),
+                cleanup_commands: Vec::new(),
+                isolation: None,
+            },
+            execution_report: Some(CommandExecutionReport {
+                status: CommandExecutionRunStatus::Succeeded,
+                preflight: WorkspacePreflightReport {
+                    status: PreflightStatus::Ready,
+                    root: "/tmp/changebot-test".to_owned(),
+                    command_count: 1,
+                    mutating_command_count: 1,
+                    checks: vec![WorkspacePreflightCheck {
+                        name: "git_available".to_owned(),
+                        status: PreflightCheckStatus::Pass,
+                        detail: "git found".to_owned(),
+                    }],
+                },
+                results: vec![PhasedCommandExecutionResult {
+                    phase: CommandExecutionPhase::Effect,
+                    effect_index: Some(1),
+                    result: CommandExecutionResult {
+                        command: ExecutableCommand {
+                            program: "cargo".to_owned(),
+                            args: vec!["check".to_owned()],
+                            working_directory: "/tmp/changebot-test".to_owned(),
+                            description: "run checks on `changebot/update`".to_owned(),
+                            mutates_workspace: false,
+                        },
+                        status: CommandExecutionStatus::Succeeded,
+                        exit_code: Some(0),
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    },
+                }],
+                workspace_summary: Some(WorkspaceMutationSummary {
+                    root: "/tmp/changebot-test".to_owned(),
+                    changed_file_count: 1,
+                    changed_files: vec!["Cargo.lock".to_owned()],
+                    diff_stat: "Cargo.lock | 2 +-".to_owned(),
+                    diff_stat_bytes: 18,
+                }),
+                prepared_commit: Some(PreparedGitCommit {
+                    branch_name: "changebot/update".to_owned(),
+                    commit_id: "abc123".to_owned(),
+                    subject: "Update serde".to_owned(),
+                    committed_file_count: 1,
+                }),
+                change_request_drafts: vec![PreparedChangeRequestDraft {
+                    effect_index: 2,
+                    title: "Update serde".to_owned(),
+                    body: "Prepared by guarded execution.".to_owned(),
+                    branch_name: "changebot/update".to_owned(),
+                    mode: PublicationMode::DraftChangeRequest,
+                    changed_file_count: 1,
+                    changed_files: vec!["Cargo.lock".to_owned()],
+                    diff_stat: "Cargo.lock | 2 +-".to_owned(),
+                    diff_stat_bytes: 18,
+                    commit_id: Some("abc123".to_owned()),
+                    prepared_branch_name: Some("changebot/update".to_owned()),
+                }],
+            }),
+        }
+    }
+
+    fn write_temp_json<T: Serialize>(name: &str, value: &T) -> Result<PathBuf> {
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, to_json(value)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        Ok(path)
     }
 
     #[test]
@@ -938,6 +1241,112 @@ mod tests {
             field: "test_dir",
             reason: error.to_string(),
         })?;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_dry_run_validates_execution_report_without_token() -> Result<()> {
+        let report_path = write_temp_json(
+            "changebot-cli-publish-report.json",
+            &successful_apply_report(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-publish-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let args = string_args(&[
+            "publish",
+            "--execution-report",
+            &report_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+
+        let _ = fs::remove_file(report_path);
+        let _ = fs::remove_file(config_path);
+        assert!(output.contains("\"command\": \"publish\""));
+        assert!(output.contains("\"mode\": \"dry-run\""));
+        assert!(output.contains("dry-run://changebot/change-requests/changebot/update"));
+        assert!(output.contains("\"status\": \"Published\""));
+        Ok(())
+    }
+
+    #[test]
+    fn publish_rejects_disabled_publication() -> Result<()> {
+        let report_path = write_temp_json(
+            "changebot-cli-publish-disabled-report.json",
+            &successful_apply_report(),
+        )?;
+        let config_path = write_temp_json(
+            "changebot-cli-publish-disabled-config.json",
+            &sample_operator_config(),
+        )?;
+        let args = string_args(&[
+            "publish",
+            "--execution-report",
+            &report_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let error = run_cli(&args)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected disabled publication to fail".to_owned(),
+            })?;
+
+        let _ = fs::remove_file(report_path);
+        let _ = fs::remove_file(config_path);
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.enabled",
+                reason: "publication must be enabled explicitly".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publish_requires_apply_execute_report() -> Result<()> {
+        let mut report = successful_apply_report();
+        report.execution_report = None;
+        let report_path = write_temp_json("changebot-cli-publish-missing-report.json", &report)?;
+        let config_path = write_temp_json(
+            "changebot-cli-publish-missing-config.json",
+            &sample_enabled_publication_config(),
+        )?;
+        let args = string_args(&[
+            "publish",
+            "--execution-report",
+            &report_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let error = run_cli(&args)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_publish",
+                reason: "expected missing execution report to fail".to_owned(),
+            })?;
+
+        let _ = fs::remove_file(report_path);
+        let _ = fs::remove_file(config_path);
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publish.execution_report",
+                reason: "publish requires an apply --execute report with execution_report evidence"
+                    .to_owned(),
+            }
+        );
         Ok(())
     }
 

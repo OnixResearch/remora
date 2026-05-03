@@ -1,4 +1,6 @@
 use std::env;
+use std::io::{self, Read};
+use std::time::Duration;
 
 use changebot_core::{
     ChangeRequestDraft, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef,
@@ -81,6 +83,30 @@ struct ForgejoCreateChangeRequestResponse {
 pub struct ForgejoForgeClient<T> {
     pub config: ForgejoAdapterConfig,
     pub transport: T,
+}
+
+#[derive(Debug, Clone)]
+pub struct UreqHttpTransport {
+    timeout: Duration,
+    max_response_bytes: u32,
+}
+
+impl Default for UreqHttpTransport {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
+    }
+}
+
+impl UreqHttpTransport {
+    pub const fn new(timeout: Duration, max_response_bytes: u32) -> Self {
+        Self {
+            timeout,
+            max_response_bytes,
+        }
+    }
 }
 
 impl<T> ForgejoForgeClient<T> {
@@ -200,6 +226,13 @@ pub fn send_bounded(
 ) -> Result<HttpResponse> {
     config.validate()?;
     let response = transport.send(request)?;
+    validate_response_size(config, response)
+}
+
+fn validate_response_size(
+    config: &ForgejoAdapterConfig,
+    response: HttpResponse,
+) -> Result<HttpResponse> {
     if response.body.len() > config.max_response_bytes as usize {
         return Err(Error::BoundExceeded {
             field: "forgejo.response_body_bytes",
@@ -357,6 +390,63 @@ fn validate_repository(config: &ForgejoAdapterConfig, repository: &RepositoryRef
         return invalid_policy("repository.name", "does not match Forgejo adapter config");
     }
     Ok(())
+}
+
+impl HttpTransport for UreqHttpTransport {
+    fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+        validate_text("forgejo.http_method", &request.method)?;
+        validate_text("forgejo.http_url", &request.url)?;
+        let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
+        let mut outbound = agent.request(&request.method, &request.url);
+        for header in &request.headers {
+            validate_text("forgejo.http_header_name", &header.name)?;
+            outbound = outbound.set(&header.name, &header.value);
+        }
+        match outbound.send_string(&request.body) {
+            Ok(response) => response_to_http_response(response, None, self.max_response_bytes),
+            Err(ureq::Error::Status(status, response)) => {
+                response_to_http_response(response, Some(status), self.max_response_bytes)
+            }
+            Err(ureq::Error::Transport(error)) => Err(Error::InvalidPolicy {
+                field: "forgejo.http_transport",
+                reason: format!("provider request failed: {error}"),
+            }),
+        }
+    }
+}
+
+fn response_to_http_response(
+    response: ureq::Response,
+    status_override: Option<u16>,
+    max_response_bytes: u32,
+) -> Result<HttpResponse> {
+    if max_response_bytes == 0 {
+        return Err(Error::InvalidBound {
+            field: "forgejo.max_response_bytes",
+        });
+    }
+    let status = status_override.unwrap_or_else(|| response.status());
+    let mut body = String::new();
+    response
+        .into_reader()
+        .take(u64::from(max_response_bytes).saturating_add(1))
+        .read_to_string(&mut body)
+        .map_err(|error| map_io_error("forgejo.response_body", error))?;
+    if body.len() > max_response_bytes as usize {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.response_body_bytes",
+            actual: capped_len_for_error(body.len()),
+            max: max_response_bytes,
+        });
+    }
+    Ok(HttpResponse { status, body })
+}
+
+fn map_io_error(field: &'static str, error: io::Error) -> Error {
+    Error::InvalidPolicy {
+        field,
+        reason: error.to_string(),
+    }
 }
 
 impl<T> ForgeClient for ForgejoForgeClient<T>
