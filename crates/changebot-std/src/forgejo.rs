@@ -1,7 +1,15 @@
 use std::env;
 
-use changebot_core::{ChangeRequestDraft, Error, ForgeCapabilities, PublicationMode, Result};
+use changebot_core::{
+    ChangeRequestDraft, Error, ForgeCapabilities, ForgeKind, PublicationMode, RepositoryRef,
+    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft, UpdateCandidate,
+};
 use serde::{Deserialize, Serialize};
+
+use crate::shell::{
+    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentResult,
+    ReviewSubmissionResult,
+};
 
 pub const DEFAULT_MAX_RESPONSE_BYTES: u32 = 16 * 1024;
 const AUTHORIZATION_HEADER: &str = "authorization";
@@ -60,6 +68,25 @@ struct ForgejoCreateChangeRequestBody {
     base: String,
     head: String,
     draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoCreateChangeRequestResponse {
+    id: serde_json::Value,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+}
+
+pub struct ForgejoForgeClient<T> {
+    pub config: ForgejoAdapterConfig,
+    pub transport: T,
+}
+
+impl<T> ForgejoForgeClient<T> {
+    pub const fn new(config: ForgejoAdapterConfig, transport: T) -> Self {
+        Self { config, transport }
+    }
 }
 
 impl ForgejoAdapterConfig {
@@ -279,9 +306,130 @@ fn invalid_policy<T>(field: &'static str, reason: &str) -> Result<T> {
     })
 }
 
+pub fn parse_create_change_request_response(
+    response: &HttpResponse,
+) -> Result<ChangeRequestResult> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+
+    let parsed: ForgejoCreateChangeRequestResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+
+    validate_text("forgejo.response.html_url", &parsed.html_url)?;
+    Ok(ChangeRequestResult {
+        id: forgejo_id_to_string(&parsed.id)?,
+        url: parsed.html_url,
+        is_draft: parsed.draft,
+    })
+}
+
+fn forgejo_id_to_string(value: &serde_json::Value) -> Result<String> {
+    match value {
+        serde_json::Value::Number(number) => Ok(number.to_string()),
+        serde_json::Value::String(text) => {
+            validate_text("forgejo.response.id", text)?;
+            Ok(text.clone())
+        }
+        _ => invalid_policy("forgejo.response.id", "must be a string or number"),
+    }
+}
+
+fn validate_repository(config: &ForgejoAdapterConfig, repository: &RepositoryRef) -> Result<()> {
+    match repository.forge {
+        ForgeKind::Forgejo | ForgeKind::Gitea => {}
+        _ => {
+            return Err(Error::CapabilityMismatch {
+                capability: "forgejo.repository",
+            });
+        }
+    }
+    if repository.owner != config.owner {
+        return invalid_policy("repository.owner", "does not match Forgejo adapter config");
+    }
+    if repository.name != config.repository {
+        return invalid_policy("repository.name", "does not match Forgejo adapter config");
+    }
+    Ok(())
+}
+
+impl<T> ForgeClient for ForgejoForgeClient<T>
+where
+    T: HttpTransport,
+{
+    fn capabilities(&self, repository: &RepositoryRef) -> Result<ForgeCapabilities> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        Ok(self.config.capabilities)
+    }
+
+    fn open_change_request(
+        &self,
+        repository: &RepositoryRef,
+        draft: &ChangeRequestDraft,
+    ) -> Result<ChangeRequestResult> {
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        let token = self.config.token.resolve()?;
+        let request = build_create_change_request(&self.config, draft, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_create_change_request_response(&response)
+    }
+
+    fn publish_patch_series(
+        &self,
+        _repository: &RepositoryRef,
+        _branch_name: &str,
+        _updates: &[UpdateCandidate],
+    ) -> Result<PatchSeriesResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "patch_series",
+        })
+    }
+
+    fn post_review_comment(
+        &self,
+        _repository: &RepositoryRef,
+        _comment: &ReviewCommentDraft,
+    ) -> Result<ReviewCommentResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "review_comments",
+        })
+    }
+
+    fn submit_review(
+        &self,
+        _repository: &RepositoryRef,
+        _summary: &ReviewSummaryDraft,
+    ) -> Result<ReviewSubmissionResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "review_submission",
+        })
+    }
+
+    fn publish_review_patch(
+        &self,
+        _repository: &RepositoryRef,
+        _patch: &ReviewPatchDraft,
+    ) -> Result<PatchSeriesResult> {
+        Err(Error::CapabilityMismatch {
+            capability: "review_patch",
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+    use changebot_core::BranchName;
 
     fn config() -> ForgejoAdapterConfig {
         ForgejoAdapterConfig {
@@ -314,6 +462,38 @@ mod tests {
             body: "Prepared by guarded isolated execution.".to_owned(),
             branch_name: "changebot/update".to_owned(),
             mode: PublicationMode::DraftChangeRequest,
+        }
+    }
+
+    fn repository() -> RepositoryRef {
+        RepositoryRef {
+            forge: ForgeKind::Forgejo,
+            owner: "acme".to_owned(),
+            name: "project".to_owned(),
+            default_branch: BranchName {
+                value: "main".to_owned(),
+            },
+        }
+    }
+
+    struct RecordingTransport {
+        response: HttpResponse,
+        requests: RefCell<Vec<HttpRequest>>,
+    }
+
+    impl RecordingTransport {
+        fn new(response: HttpResponse) -> Self {
+            Self {
+                response,
+                requests: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for RecordingTransport {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
+            self.requests.borrow_mut().push(request.clone());
+            Ok(self.response.clone())
         }
     }
 
@@ -461,6 +641,130 @@ mod tests {
                 field: "forgejo.response_body_bytes",
                 actual: 21,
                 max: 4,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_opens_change_request_and_maps_neutral_result()
+    -> core::result::Result<(), String> {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\",\"draft\":true}".to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config(), transport);
+
+        let result = client
+            .open_change_request(&repository(), &draft())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "7");
+        assert_eq!(result.url, "https://forge.example/acme/project/pulls/7");
+        assert!(result.is_draft);
+        assert_eq!(client.transport.requests.borrow().len(), 1);
+        let redacted = {
+            let requests = client.transport.requests.borrow();
+            let request = requests
+                .first()
+                .ok_or_else(|| "expected recorded request".to_owned())?;
+            redact_request(request)
+        };
+        assert!(redacted.headers.iter().any(|header| {
+            header.name.eq_ignore_ascii_case(AUTHORIZATION_HEADER)
+                && header.value == SecretToken::redacted()
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_rejects_repository_mismatch_before_sending() -> core::result::Result<(), String>
+    {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\"}"
+                .to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config(), transport);
+        let mut repository = repository();
+        repository.name = "other".to_owned();
+
+        let error = client
+            .open_change_request(&repository, &draft())
+            .err()
+            .ok_or_else(|| "expected repository mismatch".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "repository.name",
+                reason: "does not match Forgejo adapter config".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_rejects_missing_credentials_before_sending() -> core::result::Result<(), String>
+    {
+        let mut config = config();
+        config.token = ForgejoTokenSource::Env {
+            name: "CHANGEBOT_TEST_FORGEJO_OPEN_TOKEN_SHOULD_NOT_EXIST".to_owned(),
+        };
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":7,\"html_url\":\"https://forge.example/acme/project/pulls/7\"}"
+                .to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config, transport);
+
+        let error = client
+            .open_change_request(&repository(), &draft())
+            .err()
+            .ok_or_else(|| "expected missing credentials".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.token.env",
+                reason: "environment variable is not set".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_non_success_status_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 422,
+            body: "{\"message\":\"validation failed\"}".to_owned(),
+        };
+        let error = parse_create_change_request_response(&response)
+            .err()
+            .ok_or_else(|| "expected non-success error".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.response.status",
+                reason: "provider returned non-success status 422".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_provider_response_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 201,
+            body: "{\"html_url\":\"https://forge.example/acme/project/pulls/7\"}".to_owned(),
+        };
+        let error = parse_create_change_request_response(&response)
+            .err()
+            .ok_or_else(|| "expected malformed response error".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.response.body",
+                reason: "missing field `id` at line 1 column 57".to_owned(),
             }
         );
         Ok(())

@@ -7,8 +7,8 @@
 
 - [x] Add shell-local Forgejo/Gitea adapter configuration types and validation for API base URL, owner/repository, base branch, head branch, token source, and enabled publication modes. Covers `r[forge-integration.forgejo-change-request-adapter]`.
 - [x] Add a bounded HTTP transport seam and Forgejo/Gitea request/response mapping tests without live network access. Covers `r[forge-integration.forgejo-change-request-adapter.scenario.maps-draft]`.
-- [ ] Implement `ForgeClient::open_change_request` for the Forgejo/Gitea adapter using neutral `ChangeRequestDraft` input and neutral `ChangeRequestResult` output.
-- [ ] Add invalid-path tests for missing credentials, malformed provider responses, overlarge error bodies, non-success statuses, unsupported draft mode, and secret redaction. Covers `r[forge-integration.provider-publication-safety]`.
+- [x] Implement `ForgeClient::open_change_request` for the Forgejo/Gitea adapter using neutral `ChangeRequestDraft` input and neutral `ChangeRequestResult` output.
+- [x] Add invalid-path tests for missing credentials, malformed provider responses, overlarge error bodies, non-success statuses, unsupported draft mode, and secret redaction. Covers `r[forge-integration.provider-publication-safety]`.
 
 ## Phase 3: CLI / Policy Wiring
 
