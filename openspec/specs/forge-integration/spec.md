@@ -119,7 +119,7 @@ The shell MUST fail closed before real forge publication unless an explicit prov
 
 ### Requirement: GitHub ChangeRequest Adapter [r[forge-integration.github-change-request-adapter]]
 
-The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, and bounded check-run retrieval to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`.
+The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, and bounded open pull request discovery to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`.
 
 #### Scenario: Fetch pull request check failures [r[forge-integration.github-change-request-adapter.scenario.fetch-check-failures]]
 - GIVEN an explicitly configured GitHub provider and a pull request head commit SHA from provider metadata
@@ -127,3 +127,25 @@ The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, 
 - THEN the adapter MUST retrieve check runs for the head commit using a bounded provider request
 - AND it MUST include only non-success check runs as bounded neutral check failure observations
 - AND it MUST fail closed when the check-run response or mapped failure count exceeds configured bounds
+
+### Requirement: Provider Open Change Request Discovery [r[forge-integration.provider-open-change-request-discovery]]
+
+Provider adapters MUST support optional bounded discovery of open change request ids for scheduled review without exposing provider-specific API details to the deterministic core.
+
+#### Scenario: GitHub open pull request discovery [r[forge-integration.provider-open-change-request-discovery.scenario.github]]
+
+- GIVEN a GitHub scheduled repository with an explicit base branch and discovery limit
+- WHEN discovery executes
+- THEN the shell adapter MUST request one bounded page of open pull requests for that base branch and parse only bounded neutral change request ids
+
+#### Scenario: Forgejo or Gitea open pull request discovery [r[forge-integration.provider-open-change-request-discovery.scenario.forgejo-gitea]]
+
+- GIVEN a Forgejo or Gitea scheduled repository with an explicit base branch and discovery limit
+- WHEN discovery executes
+- THEN the shell adapter MUST request one bounded page of open pull requests for that base branch and parse only bounded neutral change request ids
+
+#### Scenario: Oversized provider discovery response fails closed [r[forge-integration.provider-open-change-request-discovery.scenario.oversized]]
+
+- GIVEN a provider returns more ids than the configured discovery limit or operator queue bound
+- WHEN the response is parsed
+- THEN the adapter MUST fail closed before schedule expansion

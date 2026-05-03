@@ -134,6 +134,12 @@ in
           provider | ScheduledProviderKind,
           forgejo | ForgejoPublicationConfig,
           github | ForgejoPublicationConfig,
+          discover_open_change_requests | Bool,
+          discovery_base_branch | std.contract.any_of [
+            (std.contract.from_predicate (fun value => value == null)),
+            NonEmptyString,
+          ],
+          discovery_limit | NonNegative,
           change_requests | Array NonEmptyString,
         },
       },

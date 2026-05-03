@@ -119,6 +119,12 @@ struct GithubCheckRunsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct GithubListPullResponseItem {
+    id: serde_json::Value,
+    number: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct GithubCheckRun {
     name: String,
     #[serde(default)]
@@ -374,6 +380,38 @@ pub fn build_get_check_runs_request(
             config.repository,
             head_sha,
             bounds.max_review_comments
+        ),
+        headers: github_json_headers(token),
+        body: String::new(),
+    })
+}
+
+pub fn build_list_open_change_requests_request(
+    config: &GithubAdapterConfig,
+    base_branch: &str,
+    limit: u32,
+    bounds: RunBounds,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    bounds.validate()?;
+    validate_text("github.discovery.base_branch", base_branch)?;
+    if limit == 0 || limit > bounds.max_queued_change_requests {
+        return Err(Error::BoundExceeded {
+            field: "github.discovery.limit",
+            actual: limit,
+            max: bounds.max_queued_change_requests,
+        });
+    }
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/pulls?state=open&base={}&per_page={}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            base_branch,
+            limit
         ),
         headers: github_json_headers(token),
         body: String::new(),
@@ -684,6 +722,46 @@ fn parse_change_request_head_sha(response: &HttpResponse) -> Result<String> {
     Ok(sha)
 }
 
+pub fn parse_open_change_request_ids_response(
+    response: &HttpResponse,
+    limit: u32,
+    bounds: RunBounds,
+) -> Result<Vec<String>> {
+    bounds.validate()?;
+    if limit == 0 || limit > bounds.max_queued_change_requests {
+        return Err(Error::BoundExceeded {
+            field: "github.discovery.limit",
+            actual: limit,
+            max: bounds.max_queued_change_requests,
+        });
+    }
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "github.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: Vec<GithubListPullResponseItem> =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "github.response.body",
+            reason: error.to_string(),
+        })?;
+    if parsed.len() > limit as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.discovery.change_requests",
+            actual: capped_len_for_error(parsed.len()),
+            max: limit,
+        });
+    }
+    let mut ids = Vec::new();
+    for item in parsed {
+        let id = github_id_to_string(&item.number).or_else(|_| github_id_to_string(&item.id))?;
+        validate_path_segment("github.discovery.change_request_id", &id)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 pub fn parse_check_failures_response(
     response: &HttpResponse,
     bounds: RunBounds,
@@ -947,6 +1025,26 @@ impl<T> GithubForgeClient<T>
 where
     T: HttpTransport,
 {
+    pub fn list_open_change_request_ids(
+        &self,
+        base_branch: &str,
+        limit: u32,
+        bounds: RunBounds,
+    ) -> Result<Vec<String>> {
+        self.config.validate()?;
+        bounds.validate()?;
+        let token = self.config.token.resolve()?;
+        let request = build_list_open_change_requests_request(
+            &self.config,
+            base_branch,
+            limit,
+            bounds,
+            &token,
+        )?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_open_change_request_ids_response(&response, limit, bounds)
+    }
+
     pub fn fetch_code_review_input(
         &self,
         forge: ForgeKind,
@@ -1849,6 +1947,56 @@ mod tests {
         assert!(request.headers.iter().any(|header| {
             header.name == "accept" && header.value == "application/vnd.github.v3.diff"
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn github_discovers_open_change_request_ids_with_bounds() -> core::result::Result<(), String> {
+        let client = GithubForgeClient::new(
+            config(),
+            RecordingTransport::new(HttpResponse {
+                status: 200,
+                body: r#"[{"id":70,"number":7},{"id":80,"number":8}]"#.to_owned(),
+            }),
+        );
+
+        let ids = client
+            .list_open_change_request_ids("main", 2, RunBounds::conservative_default())
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(ids, vec!["7".to_owned(), "8".to_owned()]);
+        let requests = client.transport.requests.borrow();
+        let request = requests
+            .first()
+            .ok_or_else(|| "missing discovery request".to_owned())?;
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/pulls?state=open&base=main&per_page=2"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn github_discovery_rejects_more_ids_than_limit() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: r#"[{"id":70,"number":7},{"id":80,"number":8}]"#.to_owned(),
+        };
+
+        let error =
+            parse_open_change_request_ids_response(&response, 1, RunBounds::conservative_default())
+                .err()
+                .ok_or_else(|| "expected discovery bound error".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "github.discovery.change_requests",
+                actual: 2,
+                max: 1,
+            }
+        ));
         Ok(())
     }
 }

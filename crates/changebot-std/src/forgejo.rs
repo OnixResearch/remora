@@ -105,6 +105,12 @@ struct ForgejoPullResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoListPullResponseItem {
+    id: serde_json::Value,
+    number: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ForgejoPullBranch {
     #[serde(rename = "ref")]
     reference: String,
@@ -325,6 +331,38 @@ pub fn build_get_change_request_diff_request(
             config.owner,
             config.repository,
             change_request_id
+        ),
+        headers: authorization_headers(token),
+        body: String::new(),
+    })
+}
+
+pub fn build_list_open_change_requests_request(
+    config: &ForgejoAdapterConfig,
+    base_branch: &str,
+    limit: u32,
+    bounds: RunBounds,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    bounds.validate()?;
+    validate_text("forgejo.discovery.base_branch", base_branch)?;
+    if limit == 0 || limit > bounds.max_queued_change_requests {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.discovery.limit",
+            actual: limit,
+            max: bounds.max_queued_change_requests,
+        });
+    }
+    Ok(HttpRequest {
+        method: "GET".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/pulls?state=open&base={}&limit={}",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            base_branch,
+            limit
         ),
         headers: authorization_headers(token),
         body: String::new(),
@@ -592,6 +630,46 @@ pub fn parse_change_request_response(response: &HttpResponse) -> Result<ChangeRe
     })
 }
 
+pub fn parse_open_change_request_ids_response(
+    response: &HttpResponse,
+    limit: u32,
+    bounds: RunBounds,
+) -> Result<Vec<String>> {
+    bounds.validate()?;
+    if limit == 0 || limit > bounds.max_queued_change_requests {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.discovery.limit",
+            actual: limit,
+            max: bounds.max_queued_change_requests,
+        });
+    }
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: Vec<ForgejoListPullResponseItem> =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+    if parsed.len() > limit as usize {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.discovery.change_requests",
+            actual: capped_len_for_error(parsed.len()),
+            max: limit,
+        });
+    }
+    let mut ids = Vec::new();
+    for item in parsed {
+        let id = forgejo_id_to_string(&item.number).or_else(|_| forgejo_id_to_string(&item.id))?;
+        validate_path_segment("forgejo.discovery.change_request_id", &id)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
     bounds.validate()?;
     if diff.len() > bounds.max_generated_diff_bytes as usize {
@@ -773,6 +851,26 @@ impl<T> ForgejoForgeClient<T>
 where
     T: HttpTransport,
 {
+    pub fn list_open_change_request_ids(
+        &self,
+        base_branch: &str,
+        limit: u32,
+        bounds: RunBounds,
+    ) -> Result<Vec<String>> {
+        self.config.validate()?;
+        bounds.validate()?;
+        let token = self.config.token.resolve()?;
+        let request = build_list_open_change_requests_request(
+            &self.config,
+            base_branch,
+            limit,
+            bounds,
+            &token,
+        )?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_open_change_request_ids_response(&response, limit, bounds)
+    }
+
     pub fn fetch_code_review_input(
         &self,
         forge: ForgeKind,
@@ -1564,6 +1662,56 @@ mod tests {
                 capability: "draft_change_requests",
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_discovers_open_change_request_ids_with_bounds() -> core::result::Result<(), String> {
+        let client = ForgejoForgeClient::new(
+            config(),
+            RecordingTransport::new(HttpResponse {
+                status: 200,
+                body: r#"[{"id":70,"number":7},{"id":80,"number":8}]"#.to_owned(),
+            }),
+        );
+
+        let ids = client
+            .list_open_change_request_ids("main", 2, RunBounds::conservative_default())
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(ids, vec!["7".to_owned(), "8".to_owned()]);
+        let requests = client.transport.requests.borrow();
+        let request = requests
+            .first()
+            .ok_or_else(|| "missing discovery request".to_owned())?;
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.url,
+            "https://forge.example/api/v1/repos/acme/project/pulls?state=open&base=main&limit=2"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_discovery_rejects_more_ids_than_limit() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 200,
+            body: r#"[{"id":70,"number":7},{"id":80,"number":8}]"#.to_owned(),
+        };
+
+        let error =
+            parse_open_change_request_ids_response(&response, 1, RunBounds::conservative_default())
+                .err()
+                .ok_or_else(|| "expected discovery bound error".to_owned())?;
+
+        assert!(matches!(
+            error,
+            Error::BoundExceeded {
+                field: "forgejo.discovery.change_requests",
+                actual: 2,
+                max: 1,
+            }
+        ));
         Ok(())
     }
 }

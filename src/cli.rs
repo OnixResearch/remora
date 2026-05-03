@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -276,6 +277,12 @@ struct ScheduledReviewRepository {
     provider: ProviderKind,
     forgejo: Option<ForgejoPublicationConfig>,
     github: Option<ForgejoPublicationConfig>,
+    #[serde(default)]
+    discover_open_change_requests: bool,
+    #[serde(default)]
+    discovery_base_branch: Option<String>,
+    #[serde(default)]
+    discovery_limit: u32,
     change_requests: Vec<String>,
 }
 
@@ -750,7 +757,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     let publish_mode = parse_review_publish_stage_mode(&options)?;
     let hermes_mode = parse_hermes_stage_mode(&options)?;
     let observed = observed_at_unix_ms(&options)?;
-    let entries = scheduled_review_entries(&config)?;
+    let entries = scheduled_review_entries(&config, should_execute)?;
     let mut reports = Vec::new();
     let max_runs = config.schedule.max_runs_per_invocation as usize;
     let mut skipped = 0usize;
@@ -864,27 +871,104 @@ struct ScheduledReviewEntry<'a> {
     change_request_id: String,
 }
 
-fn scheduled_review_entries(config: &OperatorConfig) -> Result<Vec<ScheduledReviewEntry<'_>>> {
+fn scheduled_review_entries(
+    config: &OperatorConfig,
+    include_discovery: bool,
+) -> Result<Vec<ScheduledReviewEntry<'_>>> {
     let mut entries = Vec::new();
+    let mut seen = BTreeSet::new();
     for repository in &config.schedule.repositories {
         let provider_config = scheduled_provider_config(repository)?;
         for change_request_id in &repository.change_requests {
             validate_non_empty_cli("schedule.change_requests", change_request_id)?;
-            if entries.len() >= config.bounds.max_queued_change_requests as usize {
-                return Err(changebot_core::Error::BoundExceeded {
-                    field: "schedule.change_requests",
-                    actual: bounded_u32(entries.len().saturating_add(1))?,
-                    max: config.bounds.max_queued_change_requests,
-                });
-            }
-            entries.push(ScheduledReviewEntry {
+            push_scheduled_review_entry(
+                config,
                 repository,
                 provider_config,
-                change_request_id: change_request_id.clone(),
-            });
+                change_request_id.clone(),
+                &mut entries,
+                &mut seen,
+            )?;
+        }
+        if include_discovery && repository.discover_open_change_requests {
+            for change_request_id in
+                discover_scheduled_change_request_ids(config, repository, provider_config)?
+            {
+                push_scheduled_review_entry(
+                    config,
+                    repository,
+                    provider_config,
+                    change_request_id,
+                    &mut entries,
+                    &mut seen,
+                )?;
+            }
         }
     }
     Ok(entries)
+}
+
+fn push_scheduled_review_entry<'a>(
+    config: &OperatorConfig,
+    repository: &'a ScheduledReviewRepository,
+    provider_config: &'a ForgejoPublicationConfig,
+    change_request_id: String,
+    entries: &mut Vec<ScheduledReviewEntry<'a>>,
+    seen: &mut BTreeSet<String>,
+) -> Result<()> {
+    validate_non_empty_cli("schedule.change_requests", &change_request_id)?;
+    let key = format!(
+        "{:?}:{}/{}:{}",
+        repository.provider, provider_config.owner, provider_config.repository, change_request_id
+    );
+    if !seen.insert(key) {
+        return Ok(());
+    }
+    if entries.len() >= config.bounds.max_queued_change_requests as usize {
+        return Err(changebot_core::Error::BoundExceeded {
+            field: "schedule.change_requests",
+            actual: bounded_u32(entries.len().saturating_add(1))?,
+            max: config.bounds.max_queued_change_requests,
+        });
+    }
+    entries.push(ScheduledReviewEntry {
+        repository,
+        provider_config,
+        change_request_id,
+    });
+    Ok(())
+}
+
+fn discover_scheduled_change_request_ids(
+    config: &OperatorConfig,
+    repository: &ScheduledReviewRepository,
+    provider_config: &ForgejoPublicationConfig,
+) -> Result<Vec<String>> {
+    let base_branch = repository
+        .discovery_base_branch
+        .as_deref()
+        .unwrap_or(provider_config.base_branch.as_str());
+    let limit = repository.discovery_limit;
+    match repository.provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => {
+            let adapter_config = forgejo_adapter_config(provider_config, config.forge_capabilities);
+            let transport = UreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = ForgejoForgeClient::new(adapter_config, transport);
+            client.list_open_change_request_ids(base_branch, limit, config.bounds)
+        }
+        ProviderKind::GitHub => {
+            let adapter_config = github_adapter_config(provider_config, config.forge_capabilities);
+            let transport = GithubUreqHttpTransport::new(
+                std::time::Duration::from_secs(30),
+                provider_config.max_response_bytes,
+            );
+            let client = GithubForgeClient::new(adapter_config, transport);
+            client.list_open_change_request_ids(base_branch, limit, config.bounds)
+        }
+    }
 }
 
 fn scheduled_provider_config(
@@ -2259,10 +2343,32 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
                 validate_provider_publication_config("publication.github", provider_config)?;
             }
         }
-        if repository.change_requests.is_empty() {
+        if repository.change_requests.is_empty() && !repository.discover_open_change_requests {
             return invalid_policy(
                 "schedule.change_requests",
-                "scheduled repository requires at least one change request",
+                "scheduled repository requires at least one change request or enabled open-change-request discovery",
+            );
+        }
+        if repository.discover_open_change_requests {
+            if repository.discovery_limit == 0 {
+                return invalid_policy(
+                    "schedule.discovery_limit",
+                    "enabled discovery requires a positive discovery limit",
+                );
+            }
+            if repository.discovery_limit > config.bounds.max_queued_change_requests {
+                return invalid_policy(
+                    "schedule.discovery_limit",
+                    "discovery limit must not exceed max_queued_change_requests",
+                );
+            }
+            if let Some(base_branch) = repository.discovery_base_branch.as_ref() {
+                validate_non_empty_cli("schedule.discovery_base_branch", base_branch)?;
+            }
+        } else if repository.discovery_limit != 0 || repository.discovery_base_branch.is_some() {
+            return invalid_policy(
+                "schedule.discovery",
+                "disabled discovery must not include discovery limit or base branch override",
             );
         }
     }
@@ -2757,6 +2863,9 @@ mod tests {
                     token_env: "CHANGEBOT_GITHUB_TOKEN_NOT_SET".to_owned(),
                     max_response_bytes: 16384,
                 }),
+                discover_open_change_requests: false,
+                discovery_base_branch: None,
+                discovery_limit: 0,
                 change_requests: vec!["7".to_owned(), "8".to_owned()],
             }],
         };
@@ -2822,6 +2931,42 @@ mod tests {
         assert!(!old_a.exists());
         assert!(old_b.exists());
         let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_dry_run_validates_discovery_without_token() -> Result<()> {
+        let state_dir =
+            std::env::temp_dir().join("changebot-cli-review-schedule-discovery-dry-run");
+        let _ = fs::remove_dir_all(&state_dir);
+        let mut config = sample_schedule_config();
+        let repository = config.schedule.repositories.first_mut().ok_or(
+            changebot_core::Error::InvalidPolicy {
+                field: "test_schedule",
+                reason: "missing schedule repository".to_owned(),
+            },
+        )?;
+        repository.discover_open_change_requests = true;
+        repository.discovery_base_branch = Some("main".to_owned());
+        repository.discovery_limit = 2;
+
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-discovery-config.json",
+            &config,
+        )?;
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+
+        assert!(output.contains("\"mode\": \"dry-run\""));
+        assert!(output.contains("\"planned_count\": 1"));
         Ok(())
     }
 

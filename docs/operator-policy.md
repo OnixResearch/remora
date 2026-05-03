@@ -105,7 +105,11 @@ threads until Changebot has provider-specific commit/position metadata.
 For scheduled review cron runs across multiple explicit repositories, configure
 `schedule.enabled = true`, bounded `max_runs_per_invocation`,
 `retention_run_count`, and a list of repository entries with provider config plus
-explicit `change_requests`. Then run:
+explicit `change_requests` or explicit provider discovery fields. Discovery is
+disabled unless a repository sets `discover_open_change_requests = true`, a
+positive `discovery_limit`, and optionally `discovery_base_branch`; `--execute`
+then fetches one bounded page of open CRs/PRs for that base branch and
+deduplicates them with explicit ids. Then run:
 
 ```bash
 changebot review-schedule \
@@ -114,14 +118,15 @@ changebot review-schedule \
   --dry-run
 ```
 
-`review-schedule --dry-run` validates the queue, acquires the local state-dir
-lock, writes `review-schedule-report.json` and per-item planned artifacts, and
-does not resolve provider tokens or fetch providers. `--execute` fetches and
-orchestrates each configured change request into a bounded child `runs/`
-directory, continuing through per-item failures and recording them in the top
-level report. A pre-existing `review-schedule.lock` fails closed before work
-starts. Retention removes only excess child directories under `runs/` and records
-removed paths.
+`review-schedule --dry-run` validates the queue and any discovery bounds,
+acquires the local state-dir lock, writes `review-schedule-report.json` and
+per-item planned artifacts, and does not resolve provider tokens or fetch
+providers. `--execute` fetches discovered ids for discovery-enabled repositories,
+fetches and orchestrates each configured or discovered change request into a
+bounded child `runs/` directory, continuing through per-item failures and
+recording them in the top level report. A pre-existing `review-schedule.lock`
+fails closed before work starts. Retention removes only excess child directories
+under `runs/` and records removed paths.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 

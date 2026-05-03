@@ -69,13 +69,31 @@ The system MUST support bounded CI failure triage as a code review workflow that
 
 ### Requirement: Scheduled Review Iteration [r[code-review.scheduled-review-iteration]]
 
-The system MUST provide a scheduler-friendly review iteration entrypoint that processes an explicit bounded operator-configured list of repositories and change requests without inferring ambient forge state.
+The system MUST provide a scheduler-friendly review iteration entrypoint that processes an explicit bounded operator-configured list of repositories and change requests, and MAY expand that list from explicitly enabled provider open-change-request discovery without inferring ambient forge state.
 
 #### Scenario: Dry-run validates configured review queue [r[code-review.scheduled-review-iteration.scenario.dry-run]]
 
 - GIVEN scheduled review config with enabled repositories and change-request ids below configured bounds
 - WHEN the operator runs review scheduling in dry-run mode
 - THEN the system MUST write a top-level schedule report and per-item planned entries without resolving provider tokens or calling providers
+
+#### Scenario: Discovery expands queue only when enabled [r[code-review.scheduled-review-iteration.scenario.discovery-enabled]]
+
+- GIVEN a scheduled repository with open-change-request discovery enabled and bounded by a discovery limit
+- WHEN `review-schedule --execute` runs
+- THEN the system MUST fetch at most the configured limit of open change request ids for the configured base branch and add them to the bounded schedule queue
+
+#### Scenario: Dry-run does not call providers for discovery [r[code-review.scheduled-review-iteration.scenario.discovery-dry-run-token-free]]
+
+- GIVEN a scheduled repository with discovery enabled
+- WHEN `review-schedule --dry-run` runs
+- THEN the system MUST validate the discovery config and write planned artifacts without resolving provider tokens or calling provider APIs
+
+#### Scenario: Duplicate discovered ids are deduplicated [r[code-review.scheduled-review-iteration.scenario.discovery-deduplicate]]
+
+- GIVEN the same change request id appears explicitly and through discovery
+- WHEN the schedule queue is built
+- THEN the system MUST schedule that repository/change-request pair at most once for the invocation
 
 #### Scenario: Lock prevents overlapping scheduled reviews [r[code-review.scheduled-review-iteration.scenario.lock]]
 

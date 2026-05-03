@@ -42,9 +42,13 @@ fixed scheduler artifacts for review input, Hermes requests, review report,
 optional Hermes/publication reports, and the top-level orchestration report.
 Use `changebot review-schedule --config <exported-config.json> --state-dir <dir>
 --dry-run` to iterate the explicit configured schedule queue without provider
-calls. Use `--execute` only after dry-run review; it acquires
-`review-schedule.lock`, processes bounded child `runs/` directories, writes
-`review-schedule-report.json`, and applies configured retention.
+calls. Repository entries may also set `discover_open_change_requests = true`, a
+positive `discovery_limit`, and optionally `discovery_base_branch`; discovery is
+only performed by `--execute`, fetches one bounded open-CR/PR page for that base,
+and deduplicates discovered ids with explicit `change_requests`. Use `--execute`
+only after dry-run review; it acquires `review-schedule.lock`, processes bounded
+child `runs/` directories, writes `review-schedule-report.json`, and applies
+configured retention.
 `--publish-execute` requires enabled Forgejo/Gitea or GitHub publication config,
 checks repository identity and supported effects before token resolution, then
 publishes neutral review comments and summaries as bounded authenticated

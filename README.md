@@ -114,11 +114,15 @@ review input, and keeps Hermes/publication stages behind explicit flags.
 `review-schedule` is the multi-repository cron wrapper around review orchestration:
 it requires explicit `schedule` entries in the exported operator config, creates a
 local lockfile under `--state-dir`, processes at most
-`schedule.max_runs_per_invocation` configured change requests into
-`runs/<safe-repo-and-cr-id>/`, writes `review-schedule-report.json`, and prunes
-old child run directories according to `schedule.retention_run_count`. In
+`schedule.max_runs_per_invocation` configured or explicitly discovered change
+requests into `runs/<safe-repo-and-cr-id>/`, writes
+`review-schedule-report.json`, and prunes old child run directories according to
+`schedule.retention_run_count`. Per-repository discovery is disabled by default;
+when `discover_open_change_requests = true`, `--execute` fetches one bounded page
+of open CRs/PRs for the configured or overridden base branch using
+`discovery_limit`, then deduplicates them with any explicit `change_requests`. In
 `--dry-run` mode it writes planned per-item artifacts without resolving provider
-tokens or calling providers.
+tokens or calling providers, even when discovery is enabled.
 `--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported
