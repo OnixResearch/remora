@@ -288,8 +288,8 @@ mod tests {
     use super::*;
     use crate::shell::{ShellObservation, interpret_effects};
     use crate::test_support::{
-        NoopCheckRunner, NoopEscalationSink, NoopGitClient, NoopHermesClient,
-        NoopPackageDiscoveryClient,
+        NoopCheckRunner, NoopEscalationSink, NoopGitClient, NoopPackageDiscoveryClient,
+        NoopReasoningClient,
     };
 
     #[test]
@@ -333,7 +333,7 @@ mod tests {
             forge: &forge,
             packages: &NoopPackageDiscoveryClient,
             checks: &NoopCheckRunner,
-            hermes: &NoopHermesClient,
+            reasoning: &NoopReasoningClient,
             escalation: &NoopEscalationSink,
         };
         let effects = vec![

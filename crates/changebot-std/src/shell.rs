@@ -45,7 +45,7 @@ pub struct ReviewSubmissionResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HermesResponse {
+pub struct ReasoningResponse {
     pub raw_response: String,
     pub validated_summary: String,
     pub typed_response: TypedHermesResponse,
@@ -107,8 +107,8 @@ pub trait CheckRunner {
     ) -> Result<Vec<CheckRunResult>>;
 }
 
-pub trait HermesClient {
-    fn ask(&self, request: &HermesRequest) -> Result<HermesResponse>;
+pub trait ReasoningClient {
+    fn ask(&self, request: &HermesRequest) -> Result<ReasoningResponse>;
 }
 
 pub trait HumanEscalationSink {
@@ -132,7 +132,7 @@ pub struct ShellClients<'a> {
     pub forge: &'a dyn ForgeClient,
     pub packages: &'a dyn PackageDiscoveryClient,
     pub checks: &'a dyn CheckRunner,
-    pub hermes: &'a dyn HermesClient,
+    pub reasoning: &'a dyn ReasoningClient,
     pub escalation: &'a dyn HumanEscalationSink,
 }
 
@@ -157,7 +157,7 @@ pub enum ShellObservation {
     PatchSeriesProduced(PatchSeriesResult),
     ReviewCommentPosted(ReviewCommentResult),
     ReviewSubmitted(ReviewSubmissionResult),
-    HermesAnswered(HermesResponse),
+    ReasoningAnswered(ReasoningResponse),
     HumanEscalated,
     ReviewEscalated,
 }
@@ -198,8 +198,8 @@ fn interpret_effect(
             Ok(ShellObservation::PatchSeriesProduced(result))
         }
         Effect::AskHermes { request } => {
-            let result = clients.hermes.ask(request)?;
-            Ok(ShellObservation::HermesAnswered(result))
+            let result = clients.reasoning.ask(request)?;
+            Ok(ShellObservation::ReasoningAnswered(result))
         }
         Effect::EscalateForHumanReview { reason, updates } => {
             clients.escalation.escalate(repository, reason, updates)?;

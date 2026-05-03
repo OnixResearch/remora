@@ -17,9 +17,9 @@ use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgeClient,
     ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
-    GitWorktreeIsolationRequest, HermesCliClient, HermesCliConfig, HermesClient,
-    InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport, ReasoningCliProfile,
-    ReviewCommentResult, ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
+    GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
+    ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
+    ReviewCommentResult, ReviewSubmissionResult, StdReasoningCommandRunner, UreqHttpTransport,
     build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
@@ -74,7 +74,7 @@ struct PublishReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct HermesAskReport {
+struct ReasoningAskReport {
     command: String,
     mode: String,
     purpose: changebot_core::HermesPurpose,
@@ -85,24 +85,24 @@ struct HermesAskReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct HermesRequestArtifact {
+struct ReasoningRequestArtifact {
     effect_index: u32,
     request: HermesRequest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct HermesRequestsArtifact {
+struct ReasoningRequestsArtifact {
     command: String,
     request_count: u32,
-    requests: Vec<HermesRequestArtifact>,
+    requests: Vec<ReasoningRequestArtifact>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct HermesStageReport {
+struct ReasoningStageReport {
     command: String,
     mode: String,
     request_count: u32,
-    reports: Vec<HermesAskReport>,
+    reports: Vec<ReasoningAskReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +174,7 @@ enum PublishStageMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HermesStageMode {
+enum ReasoningStageMode {
     DryRun,
     Execute,
 }
@@ -209,8 +209,8 @@ struct ReviewRunReport {
     finding_count: u32,
     effect_count: u32,
     plan: CodeReviewPlan,
-    hermes_requests: HermesRequestsArtifact,
-    hermes_report: Option<HermesStageReport>,
+    hermes_requests: ReasoningRequestsArtifact,
+    hermes_report: Option<ReasoningStageReport>,
     publication_report: Option<ReviewPublicationReport>,
 }
 
@@ -659,7 +659,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         }
     };
     let publish_mode = parse_review_publish_stage_mode(&options)?;
-    let hermes_mode = parse_hermes_stage_mode(&options)?;
+    let hermes_mode = parse_reasoning_stage_mode(&options)?;
     let input = if let Some(path) = input_path {
         read_json_file(&path)?
     } else {
@@ -683,7 +683,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     stages.push(orchestration_stage("review-input", &review_input_path));
 
     let plan = plan_code_review_run(input)?;
-    let hermes_requests = extract_hermes_requests("review-orchestrate", &plan.effects)?;
+    let hermes_requests = extract_reasoning_requests("review-orchestrate", &plan.effects)?;
     let hermes_requests_path = state_dir.join("review-hermes-requests.json");
     write_json_file(&hermes_requests_path, &hermes_requests)?;
     stages.push(orchestration_stage(
@@ -693,9 +693,9 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
 
     let hermes_report = if let Some(mode) = hermes_mode {
         let hermes_config =
-            hermes_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
-        let client = HermesCliClient::new(hermes_config);
-        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+            reasoning_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("review-hermes-report.json");
         write_json_file(&path, &report)?;
         stages.push(orchestration_stage("review-hermes", &path));
@@ -792,7 +792,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     })?;
 
     let publish_mode = parse_review_publish_stage_mode(&options)?;
-    let hermes_mode = parse_hermes_stage_mode(&options)?;
+    let hermes_mode = parse_reasoning_stage_mode(&options)?;
     let observed = observed_at_unix_ms(&options)?;
     let entries = scheduled_review_entries(&config, should_execute)?;
     let mut reports = Vec::new();
@@ -1052,7 +1052,7 @@ fn run_scheduled_review_entry(
     entry: &ScheduledReviewEntry<'_>,
     run_dir: &Path,
     observed_at_unix_ms: u64,
-    hermes_mode: Option<HermesStageMode>,
+    hermes_mode: Option<ReasoningStageMode>,
     publish_mode: Option<PublishStageMode>,
 ) -> ReviewScheduleRunReport {
     let mut item_config = base_config.clone();
@@ -1127,7 +1127,7 @@ fn run_review_orchestration_from_input(
     input_source: &str,
     state_dir: &Path,
     input: Result<CodeReviewInput>,
-    hermes_mode: Option<HermesStageMode>,
+    hermes_mode: Option<ReasoningStageMode>,
     publish_mode: Option<PublishStageMode>,
 ) -> Result<ReviewOrchestrationReport> {
     let input = input?;
@@ -1148,7 +1148,7 @@ fn run_review_orchestration_from_input(
     stages.push(orchestration_stage("review-input", &review_input_path));
 
     let plan = plan_code_review_run(input)?;
-    let hermes_requests = extract_hermes_requests("review-orchestrate", &plan.effects)?;
+    let hermes_requests = extract_reasoning_requests("review-orchestrate", &plan.effects)?;
     let hermes_requests_path = state_dir.join("review-hermes-requests.json");
     write_json_file(&hermes_requests_path, &hermes_requests)?;
     stages.push(orchestration_stage(
@@ -1158,8 +1158,8 @@ fn run_review_orchestration_from_input(
 
     let hermes_report = if let Some(mode) = hermes_mode {
         let hermes_config = reasoning_cli_config_from_policy(config.bounds, &config.reasoning)?;
-        let client = HermesCliClient::new(hermes_config);
-        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("review-hermes-report.json");
         write_json_file(&path, &report)?;
         stages.push(orchestration_stage("review-hermes", &path));
@@ -1365,32 +1365,32 @@ fn run_review(args: &[String]) -> Result<String> {
     }
     let mode = parse_review_mode(&options)?;
     let plan = plan_code_review_run(input)?;
-    let hermes_requests = extract_hermes_requests("review", &plan.effects)?;
+    let hermes_requests = extract_reasoning_requests("review", &plan.effects)?;
     let hermes_report = match mode {
         ReviewMode::HermesDryRun => {
-            let config = hermes_cli_config_from_options(
+            let config = reasoning_cli_config_from_options(
                 &options,
                 bounds,
                 operator_config.as_ref().map(|config| &config.reasoning),
             )?;
-            let client = HermesCliClient::new(config);
-            Some(run_hermes_stage(
+            let client = ReasoningCliClient::new(config);
+            Some(run_reasoning_stage(
                 &client,
                 &hermes_requests,
-                HermesStageMode::DryRun,
+                ReasoningStageMode::DryRun,
             )?)
         }
         ReviewMode::HermesExecute => {
-            let config = hermes_cli_config_from_options(
+            let config = reasoning_cli_config_from_options(
                 &options,
                 bounds,
                 operator_config.as_ref().map(|config| &config.reasoning),
             )?;
-            let client = HermesCliClient::new(config);
-            Some(run_hermes_stage(
+            let client = ReasoningCliClient::new(config);
+            Some(run_reasoning_stage(
                 &client,
                 &hermes_requests,
-                HermesStageMode::Execute,
+                ReasoningStageMode::Execute,
             )?)
         }
         ReviewMode::DryRun | ReviewMode::PublishDryRun | ReviewMode::PublishExecute => None,
@@ -1614,34 +1614,34 @@ fn run_hermes(args: &[String]) -> Result<String> {
     let bounds = operator_config
         .as_ref()
         .map_or_else(RunBounds::conservative_default, |config| config.bounds);
-    let config = hermes_cli_config_from_options(
+    let config = reasoning_cli_config_from_options(
         &options,
         bounds,
         operator_config.as_ref().map(|config| &config.reasoning),
     )?;
-    let client = HermesCliClient::new(config);
+    let client = ReasoningCliClient::new(config);
     client.validate_request(&request)?;
-    let report = run_hermes_request(
+    let report = run_reasoning_request(
         &client,
         client.command_template_name(),
         &request,
         if is_dry_run {
-            HermesStageMode::DryRun
+            ReasoningStageMode::DryRun
         } else {
-            HermesStageMode::Execute
+            ReasoningStageMode::Execute
         },
     )?;
     to_json(&report)
 }
 
-fn run_hermes_request(
-    client: &impl HermesClient,
+fn run_reasoning_request(
+    client: &impl ReasoningClient,
     command: &str,
     request: &HermesRequest,
-    mode: HermesStageMode,
-) -> Result<HermesAskReport> {
+    mode: ReasoningStageMode,
+) -> Result<ReasoningAskReport> {
     match mode {
-        HermesStageMode::DryRun => Ok(HermesAskReport {
+        ReasoningStageMode::DryRun => Ok(ReasoningAskReport {
             command: command.to_owned(),
             mode: "dry-run".to_owned(),
             purpose: request.purpose,
@@ -1650,9 +1650,9 @@ fn run_hermes_request(
             validated_summary: None,
             typed_response: None,
         }),
-        HermesStageMode::Execute => {
+        ReasoningStageMode::Execute => {
             let response = client.ask(request)?;
-            Ok(HermesAskReport {
+            Ok(ReasoningAskReport {
                 command: command.to_owned(),
                 mode: "execute".to_owned(),
                 purpose: request.purpose,
@@ -1675,15 +1675,15 @@ fn validate_hermes_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
     Ok(())
 }
 
-fn hermes_cli_config_from_options(
+fn reasoning_cli_config_from_options(
     options: &ParsedOptions<'_>,
     bounds: RunBounds,
     reasoning_policy: Option<&ReasoningOperatorPolicy>,
-) -> Result<HermesCliConfig> {
+) -> Result<ReasoningCliConfig> {
     let mut config = if let Some(policy) = reasoning_policy {
         reasoning_cli_config_from_policy(bounds, policy)?
     } else {
-        HermesCliConfig::default_for_bounds(bounds)
+        ReasoningCliConfig::default_for_bounds(bounds)
     };
     if let Some(binary) = options.string_value("--binary") {
         config.binary = binary.to_owned();
@@ -1719,7 +1719,7 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     let should_execute = options.has_flag("--execute");
     validate_apply_mode(is_dry_run, should_execute, &options)?;
     let publish_mode = parse_publish_stage_mode(&options, should_execute)?;
-    let hermes_mode = parse_hermes_stage_mode(&options)?;
+    let hermes_mode = parse_reasoning_stage_mode(&options)?;
     let plan_input_path = require_path(&options, "--plan-input")?;
     let config_path = require_path(&options, "--config")?;
     let state_dir = require_path(&options, "--state-dir")?;
@@ -1754,7 +1754,7 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     };
 
     let plan = plan_from_input_file(&plan_input_path, Some(&config))?;
-    let hermes_requests = extract_hermes_requests("orchestrate", &plan.effects)?;
+    let hermes_requests = extract_reasoning_requests("orchestrate", &plan.effects)?;
     let plan_path = state_dir.join("plan.json");
     write_json_file(&plan_path, &plan)?;
     stages.push(orchestration_stage("plan", &plan_path));
@@ -1770,9 +1770,9 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
 
     let hermes_report_path = if let Some(mode) = hermes_mode {
         let config =
-            hermes_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
-        let client = HermesCliClient::new(config);
-        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+            reasoning_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
+        let client = ReasoningCliClient::new(config);
+        let report = run_reasoning_stage(&client, &hermes_requests, mode)?;
         let path = state_dir.join("hermes-report.json");
         write_json_file(&path, &report)?;
         stages.push(orchestration_stage("hermes", &path));
@@ -1834,7 +1834,7 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     to_json(&report)
 }
 
-fn parse_hermes_stage_mode(options: &ParsedOptions<'_>) -> Result<Option<HermesStageMode>> {
+fn parse_reasoning_stage_mode(options: &ParsedOptions<'_>) -> Result<Option<ReasoningStageMode>> {
     let dry_run = options.has_flag("--hermes-dry-run");
     let execute = options.has_flag("--hermes-execute");
     if dry_run && execute {
@@ -1844,51 +1844,54 @@ fn parse_hermes_stage_mode(options: &ParsedOptions<'_>) -> Result<Option<HermesS
         );
     }
     if dry_run {
-        return Ok(Some(HermesStageMode::DryRun));
+        return Ok(Some(ReasoningStageMode::DryRun));
     }
     if execute {
-        return Ok(Some(HermesStageMode::Execute));
+        return Ok(Some(ReasoningStageMode::Execute));
     }
     Ok(None)
 }
 
-fn extract_hermes_requests(command: &str, effects: &[Effect]) -> Result<HermesRequestsArtifact> {
+fn extract_reasoning_requests(
+    command: &str,
+    effects: &[Effect],
+) -> Result<ReasoningRequestsArtifact> {
     let mut requests = Vec::new();
     for (index, effect) in effects.iter().enumerate() {
         if let Effect::AskHermes { request } = effect {
-            requests.push(HermesRequestArtifact {
+            requests.push(ReasoningRequestArtifact {
                 effect_index: bounded_u32(index)?,
                 request: request.clone(),
             });
         }
     }
-    Ok(HermesRequestsArtifact {
+    Ok(ReasoningRequestsArtifact {
         command: command.to_owned(),
         request_count: bounded_u32(requests.len())?,
         requests,
     })
 }
 
-fn run_hermes_stage(
-    client: &HermesCliClient<StdHermesCommandRunner>,
-    requests: &HermesRequestsArtifact,
-    mode: HermesStageMode,
-) -> Result<HermesStageReport> {
+fn run_reasoning_stage(
+    client: &ReasoningCliClient<StdReasoningCommandRunner>,
+    requests: &ReasoningRequestsArtifact,
+    mode: ReasoningStageMode,
+) -> Result<ReasoningStageReport> {
     let mut reports = Vec::with_capacity(requests.requests.len());
     for artifact in &requests.requests {
         client.validate_request(&artifact.request)?;
-        reports.push(run_hermes_request(
+        reports.push(run_reasoning_request(
             client,
             client.command_template_name(),
             &artifact.request,
             mode,
         )?);
     }
-    Ok(HermesStageReport {
+    Ok(ReasoningStageReport {
         command: "orchestrate".to_owned(),
         mode: match mode {
-            HermesStageMode::DryRun => "dry-run".to_owned(),
-            HermesStageMode::Execute => "execute".to_owned(),
+            ReasoningStageMode::DryRun => "dry-run".to_owned(),
+            ReasoningStageMode::Execute => "execute".to_owned(),
         },
         request_count: bounded_u32(reports.len())?,
         reports,
@@ -2394,15 +2397,15 @@ fn validate_reasoning_operator_policy(
 fn reasoning_cli_config_from_policy(
     bounds: RunBounds,
     policy: &ReasoningOperatorPolicy,
-) -> Result<HermesCliConfig> {
-    let mut config = HermesCliConfig::default_for_bounds(bounds);
+) -> Result<ReasoningCliConfig> {
+    let mut config = ReasoningCliConfig::default_for_bounds(bounds);
     apply_reasoning_operator_policy(&mut config, policy)?;
     config.validate()?;
     Ok(config)
 }
 
 fn apply_reasoning_operator_policy(
-    config: &mut HermesCliConfig,
+    config: &mut ReasoningCliConfig,
     policy: &ReasoningOperatorPolicy,
 ) -> Result<()> {
     config.binary = policy.binary.clone();
@@ -2786,7 +2789,7 @@ mod tests {
         }
     }
 
-    fn sample_hermes_request() -> HermesRequest {
+    fn sample_reasoning_request() -> HermesRequest {
         HermesRequest {
             purpose: changebot_core::HermesPurpose::AssessUpdateRisk,
             prompt: "assess serde update risk".to_owned(),
@@ -3166,7 +3169,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(changebot_core::Error::InvalidPolicy {
-                field: "hermes_cli.cli",
+                field: "reasoning_cli.cli",
                 ..
             })
         ));
@@ -3488,7 +3491,7 @@ mod tests {
     fn hermes_dry_run_validates_request_without_invoking_cli() -> Result<()> {
         let path = write_temp_json(
             "changebot-cli-hermes-request.json",
-            &sample_hermes_request(),
+            &sample_reasoning_request(),
         )?;
         let args = string_args(&[
             "hermes",
@@ -3513,7 +3516,7 @@ mod tests {
     fn hermes_dry_run_reports_selected_clankers_profile_without_invoking_cli() -> Result<()> {
         let path = write_temp_json(
             "changebot-cli-clankers-request.json",
-            &sample_hermes_request(),
+            &sample_reasoning_request(),
         )?;
         let args = string_args(&[
             "hermes",
@@ -3549,7 +3552,7 @@ mod tests {
         let args = string_args(&[]);
         let options = parse_options(&args)?;
 
-        let config = hermes_cli_config_from_options(
+        let config = reasoning_cli_config_from_options(
             &options,
             RunBounds::conservative_default(),
             Some(&policy),
@@ -3577,7 +3580,7 @@ mod tests {
         ]);
         let options = parse_options(&args)?;
 
-        let config = hermes_cli_config_from_options(
+        let config = reasoning_cli_config_from_options(
             &options,
             RunBounds::conservative_default(),
             Some(&policy),
@@ -3596,7 +3599,7 @@ mod tests {
     fn hermes_dry_run_uses_clankers_profile_from_config_without_flags() -> Result<()> {
         let request_path = write_temp_json(
             "changebot-cli-clankers-config-request.json",
-            &sample_hermes_request(),
+            &sample_reasoning_request(),
         )?;
         let mut operator_config = sample_operator_config();
         operator_config.reasoning.cli = "clankers".to_owned();
@@ -3621,10 +3624,10 @@ mod tests {
     }
 
     #[test]
-    fn hermes_cli_flags_override_configured_reasoning_profile() -> Result<()> {
+    fn reasoning_cli_flags_override_configured_reasoning_profile() -> Result<()> {
         let request_path = write_temp_json(
             "changebot-cli-reasoning-override-request.json",
-            &sample_hermes_request(),
+            &sample_reasoning_request(),
         )?;
         let mut operator_config = sample_operator_config();
         operator_config.reasoning.cli = "clankers".to_owned();
@@ -3659,7 +3662,7 @@ mod tests {
     fn hermes_requires_exactly_one_mode() -> Result<()> {
         let path = write_temp_json(
             "changebot-cli-hermes-mode-request.json",
-            &sample_hermes_request(),
+            &sample_reasoning_request(),
         )?;
         let missing = run_cli(&string_args(&[
             "hermes",
@@ -3682,7 +3685,7 @@ mod tests {
 
     #[test]
     fn hermes_rejects_oversized_request_context() -> Result<()> {
-        let mut request = sample_hermes_request();
+        let mut request = sample_reasoning_request();
         request.context = "abcdef".to_owned();
         request.max_context_bytes = 5;
         let path = write_temp_json("changebot-cli-hermes-oversized-request.json", &request)?;

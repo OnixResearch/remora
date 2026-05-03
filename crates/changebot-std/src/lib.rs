@@ -3,8 +3,8 @@ pub mod commands;
 pub mod forge_contract;
 pub mod forgejo;
 pub mod github;
-pub mod hermes;
 pub mod publication;
+pub mod reasoning;
 pub mod shell;
 
 #[cfg(test)]
@@ -14,8 +14,8 @@ pub use cargo::*;
 pub use commands::*;
 pub use forge_contract::*;
 pub use forgejo::*;
-pub use hermes::*;
 pub use publication::*;
+pub use reasoning::*;
 pub use shell::*;
 
 pub fn run() -> changebot_core::error::Result<String> {

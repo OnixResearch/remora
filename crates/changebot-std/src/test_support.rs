@@ -4,14 +4,14 @@ use changebot_core::{
 };
 
 use crate::shell::{
-    BranchWriteResult, CheckRunResult, CheckRunner, GitClient, HermesClient, HermesResponse,
-    HumanEscalationSink, PackageDiscoveryClient,
+    BranchWriteResult, CheckRunResult, CheckRunner, GitClient, HumanEscalationSink,
+    PackageDiscoveryClient, ReasoningClient, ReasoningResponse,
 };
 
 pub struct NoopGitClient;
 pub struct NoopPackageDiscoveryClient;
 pub struct NoopCheckRunner;
-pub struct NoopHermesClient;
+pub struct NoopReasoningClient;
 pub struct NoopEscalationSink;
 
 impl GitClient for NoopGitClient {
@@ -45,9 +45,9 @@ impl CheckRunner for NoopCheckRunner {
     }
 }
 
-impl HermesClient for NoopHermesClient {
-    fn ask(&self, request: &HermesRequest) -> Result<HermesResponse> {
-        Ok(HermesResponse {
+impl ReasoningClient for NoopReasoningClient {
+    fn ask(&self, request: &HermesRequest) -> Result<ReasoningResponse> {
+        Ok(ReasoningResponse {
             raw_response: request.prompt.clone(),
             validated_summary: "noop hermes response".to_owned(),
             typed_response: changebot_core::HermesResponse::RiskAssessment(
