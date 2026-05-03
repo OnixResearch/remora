@@ -49,7 +49,7 @@ The system MUST select verification commands from explicit project policy and de
 
 ### Requirement: Executable Update Effects [r[dependency-updates.executable-update-effects]]
 
-The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed.
+The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. When executing a preflighted plan, it MUST record bounded setup, effect, and cleanup command results and MUST attempt configured cleanup after setup or effect failure.
 
 #### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
 
@@ -78,6 +78,14 @@ The shell MUST translate dependency update effects into bounded executable comma
 - WHEN `depbot apply --dry-run` builds the execution plan
 - THEN it reports setup commands for `git worktree add`, runs mutating package commands in the isolated worktree path, and reports cleanup commands when cleanup is enabled
 - AND it fails closed when the worktree target already exists or the base ref cannot be resolved
+
+#### Scenario: Command runner records bounded phase results [r[dependency-updates.executable-update-effects.scenario.command-runner]]
+
+- GIVEN a preflight-ready executable command plan with setup, effect, and cleanup commands
+- WHEN the shell executes the plan
+- THEN it records each command result with phase, exit status, exit code, and bounded stdout/stderr byte counts
+- AND it marks oversized output, timed-out commands, and non-zero exits as failed execution
+- AND it attempts cleanup commands after setup or effect failure before returning the final run status
 
 ### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
 

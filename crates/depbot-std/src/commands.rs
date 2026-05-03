@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use depbot_core::{Ecosystem, Effect, Error, Result, UpdateCandidate};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,8 @@ pub struct CommandExecutionResult {
     pub exit_code: Option<i32>,
     pub stdout_bytes: u32,
     pub stderr_bytes: u32,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +92,67 @@ pub enum CommandExecutionStatus {
     Succeeded,
     Failed,
     TimedOut,
+    OutputExceeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandExecutionPhase {
+    Setup,
+    Effect,
+    Cleanup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandExecutionRunStatus {
+    Succeeded,
+    Blocked,
+    Failed,
+    CleanupFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhasedCommandExecutionResult {
+    pub phase: CommandExecutionPhase,
+    pub effect_index: Option<u32>,
+    pub result: CommandExecutionResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandExecutionReport {
+    pub status: CommandExecutionRunStatus,
+    pub preflight: WorkspacePreflightReport,
+    pub results: Vec<PhasedCommandExecutionResult>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandRunnerLimits {
+    pub max_commands: u32,
+    pub max_stdout_bytes: u32,
+    pub max_stderr_bytes: u32,
+    pub timeout_ms: u64,
+}
+
+impl CommandRunnerLimits {
+    pub const fn conservative_default() -> Self {
+        Self {
+            max_commands: 128,
+            max_stdout_bytes: 64 * 1024,
+            max_stderr_bytes: 64 * 1024,
+            timeout_ms: 5 * 60 * 1000,
+        }
+    }
+
+    fn validate(self) -> Result<()> {
+        validate_positive("runner.max_commands", self.max_commands)?;
+        validate_positive("runner.max_stdout_bytes", self.max_stdout_bytes)?;
+        validate_positive("runner.max_stderr_bytes", self.max_stderr_bytes)?;
+        if self.timeout_ms == 0 {
+            return Err(Error::InvalidBound {
+                field: "runner.timeout_ms",
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +180,225 @@ impl ExecutablePlanLimits {
         validate_positive("max_commands", self.max_commands)?;
         Ok(())
     }
+}
+
+pub fn execute_command_execution_plan(
+    plan: &CommandExecutionPlan,
+    limits: CommandRunnerLimits,
+) -> Result<CommandExecutionReport> {
+    limits.validate()?;
+    if plan.preflight.status != PreflightStatus::Ready {
+        return Ok(CommandExecutionReport {
+            status: CommandExecutionRunStatus::Blocked,
+            preflight: plan.preflight.clone(),
+            results: Vec::new(),
+        });
+    }
+
+    let capacity =
+        usize::try_from(plan.preflight.command_count).map_err(|_error| Error::BoundExceeded {
+            field: "command_count",
+            actual: u32::MAX,
+            max: limits.max_commands,
+        })?;
+    let mut results = Vec::with_capacity(capacity);
+    let mut status = run_command_slice(
+        &plan.setup_commands,
+        CommandExecutionPhase::Setup,
+        None,
+        limits,
+        &mut results,
+    )?;
+    if status == CommandExecutionRunStatus::Succeeded {
+        status = run_effect_commands(plan, limits, &mut results)?;
+    }
+    if status != CommandExecutionRunStatus::Succeeded {
+        let cleanup_status = run_command_slice(
+            &plan.cleanup_commands,
+            CommandExecutionPhase::Cleanup,
+            None,
+            limits,
+            &mut results,
+        )?;
+        if cleanup_status != CommandExecutionRunStatus::Succeeded {
+            status = CommandExecutionRunStatus::CleanupFailed;
+        }
+        return Ok(CommandExecutionReport {
+            status,
+            preflight: plan.preflight.clone(),
+            results,
+        });
+    }
+
+    status = run_command_slice(
+        &plan.cleanup_commands,
+        CommandExecutionPhase::Cleanup,
+        None,
+        limits,
+        &mut results,
+    )?;
+    Ok(CommandExecutionReport {
+        status,
+        preflight: plan.preflight.clone(),
+        results,
+    })
+}
+
+fn run_effect_commands(
+    plan: &CommandExecutionPlan,
+    limits: CommandRunnerLimits,
+    results: &mut Vec<PhasedCommandExecutionResult>,
+) -> Result<CommandExecutionRunStatus> {
+    for effect_plan in &plan.effects {
+        let status = run_command_slice(
+            &effect_plan.commands,
+            CommandExecutionPhase::Effect,
+            Some(effect_plan.effect_index),
+            limits,
+            results,
+        )?;
+        if status != CommandExecutionRunStatus::Succeeded {
+            return Ok(status);
+        }
+    }
+    Ok(CommandExecutionRunStatus::Succeeded)
+}
+
+fn run_command_slice(
+    commands: &[ExecutableCommand],
+    phase: CommandExecutionPhase,
+    effect_index: Option<u32>,
+    limits: CommandRunnerLimits,
+    results: &mut Vec<PhasedCommandExecutionResult>,
+) -> Result<CommandExecutionRunStatus> {
+    validate_count("runner.command_count", commands.len(), limits.max_commands)?;
+    for command in commands {
+        let result = execute_one_command(command, limits)?;
+        let status = result.status;
+        results.push(PhasedCommandExecutionResult {
+            phase,
+            effect_index,
+            result,
+        });
+        if status != CommandExecutionStatus::Succeeded {
+            return Ok(CommandExecutionRunStatus::Failed);
+        }
+    }
+    Ok(CommandExecutionRunStatus::Succeeded)
+}
+
+fn execute_one_command(
+    command: &ExecutableCommand,
+    limits: CommandRunnerLimits,
+) -> Result<CommandExecutionResult> {
+    validate_non_empty("command.program", &command.program)?;
+    validate_existing_root(Path::new(&command.working_directory))?;
+    let mut child = Command::new(&command.program)
+        .args(&command.args)
+        .current_dir(&command.working_directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "command.spawn",
+            reason: error.to_string(),
+        })?;
+    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_status)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _kill_result = child.kill();
+                let output = child
+                    .wait_with_output()
+                    .map_err(|error| Error::InvalidPolicy {
+                        field: "command.wait",
+                        reason: error.to_string(),
+                    })?;
+                return command_result(
+                    command,
+                    CommandExecutionStatus::TimedOut,
+                    None,
+                    output.stdout,
+                    output.stderr,
+                    limits,
+                );
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                return Err(Error::InvalidPolicy {
+                    field: "command.wait",
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "command.wait",
+            reason: error.to_string(),
+        })?;
+    let status = if output.status.success() {
+        CommandExecutionStatus::Succeeded
+    } else {
+        CommandExecutionStatus::Failed
+    };
+    command_result(
+        command,
+        status,
+        output.status.code(),
+        output.stdout,
+        output.stderr,
+        limits,
+    )
+}
+
+fn command_result(
+    command: &ExecutableCommand,
+    status: CommandExecutionStatus,
+    exit_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    limits: CommandRunnerLimits,
+) -> Result<CommandExecutionResult> {
+    let stdout_bytes = bounded_u32("stdout_bytes", stdout.len())?;
+    let stderr_bytes = bounded_u32("stderr_bytes", stderr.len())?;
+    let output_status =
+        if stdout_bytes > limits.max_stdout_bytes || stderr_bytes > limits.max_stderr_bytes {
+            CommandExecutionStatus::OutputExceeded
+        } else {
+            status
+        };
+    Ok(CommandExecutionResult {
+        command: command.clone(),
+        status: output_status,
+        exit_code,
+        stdout_bytes,
+        stderr_bytes,
+        stdout: bounded_output_text(stdout, limits.max_stdout_bytes)?,
+        stderr: bounded_output_text(stderr, limits.max_stderr_bytes)?,
+    })
+}
+
+fn bounded_output_text(output: Vec<u8>, max_bytes: u32) -> Result<String> {
+    let max_len = usize::try_from(max_bytes).map_err(|_error| Error::BoundExceeded {
+        field: "output_bytes",
+        actual: u32::MAX,
+        max: max_bytes,
+    })?;
+    let slice = if output.len() > max_len {
+        let Some(value) = output.get(..max_len) else {
+            return Err(Error::InvalidPolicy {
+                field: "output_bytes",
+                reason: "output bound did not align with captured output".to_owned(),
+            });
+        };
+        value
+    } else {
+        output.as_slice()
+    };
+    Ok(String::from_utf8_lossy(slice).into_owned())
 }
 
 pub fn build_command_execution_plan(
@@ -1135,6 +1419,189 @@ mod tests {
     }
 
     #[test]
+    fn command_runner_executes_setup_effect_and_cleanup() -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_executes_setup_effect_and_cleanup")?;
+        let plan = ready_test_plan(
+            &root,
+            vec![test_shell_command(&root, "printf setup > setup.txt", true)],
+            vec![ExecutableEffectPlan {
+                effect_index: 0,
+                effect_kind: "RunChecks".to_owned(),
+                commands: vec![test_shell_command(
+                    &root,
+                    "printf effect > effect.txt",
+                    true,
+                )],
+                deferred_reason: None,
+            }],
+            vec![test_shell_command(
+                &root,
+                "printf cleanup > cleanup.txt",
+                true,
+            )],
+        );
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Succeeded);
+        assert_eq!(report.results.len(), 3);
+        assert!(root.join("setup.txt").is_file());
+        assert!(root.join("effect.txt").is_file());
+        assert!(root.join("cleanup.txt").is_file());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn command_runner_blocks_when_preflight_blocked() -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_blocks_when_preflight_blocked")?;
+        let mut plan = ready_test_plan(
+            &root,
+            Vec::new(),
+            vec![ExecutableEffectPlan {
+                effect_index: 0,
+                effect_kind: "RunChecks".to_owned(),
+                commands: vec![test_shell_command(
+                    &root,
+                    "printf should-not-run > blocked.txt",
+                    true,
+                )],
+                deferred_reason: None,
+            }],
+            Vec::new(),
+        );
+        plan.preflight.status = PreflightStatus::Blocked;
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Blocked);
+        assert!(report.results.is_empty());
+        assert!(!root.join("blocked.txt").exists());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn command_runner_runs_cleanup_after_effect_failure() -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_runs_cleanup_after_effect_failure")?;
+        let plan = ready_test_plan(
+            &root,
+            Vec::new(),
+            vec![ExecutableEffectPlan {
+                effect_index: 7,
+                effect_kind: "RunChecks".to_owned(),
+                commands: vec![test_shell_command(&root, "exit 9", false)],
+                deferred_reason: None,
+            }],
+            vec![test_shell_command(
+                &root,
+                "printf cleanup > cleanup.txt",
+                true,
+            )],
+        );
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Failed);
+        assert_eq!(report.results.len(), 2);
+        let Some(failure_result) = report.results.first() else {
+            return Err("missing failure result".to_owned());
+        };
+        let Some(cleanup_result) = report.results.get(1) else {
+            return Err("missing cleanup result".to_owned());
+        };
+        assert_eq!(failure_result.result.status, CommandExecutionStatus::Failed);
+        assert_eq!(cleanup_result.phase, CommandExecutionPhase::Cleanup);
+        assert!(root.join("cleanup.txt").is_file());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn command_runner_enforces_output_caps() -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_enforces_output_caps")?;
+        let plan = ready_test_plan(
+            &root,
+            Vec::new(),
+            vec![ExecutableEffectPlan {
+                effect_index: 0,
+                effect_kind: "RunChecks".to_owned(),
+                commands: vec![test_shell_command(&root, "printf abcdef", false)],
+                deferred_reason: None,
+            }],
+            Vec::new(),
+        );
+        let limits = CommandRunnerLimits {
+            max_commands: 8,
+            max_stdout_bytes: 3,
+            max_stderr_bytes: 16,
+            timeout_ms: 10_000,
+        };
+
+        let report =
+            execute_command_execution_plan(&plan, limits).map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Failed);
+        let Some(output_result) = report.results.first() else {
+            return Err("missing output result".to_owned());
+        };
+        assert_eq!(
+            output_result.result.status,
+            CommandExecutionStatus::OutputExceeded
+        );
+        assert_eq!(output_result.result.stdout, "abc");
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn command_runner_times_out_and_runs_cleanup() -> std::result::Result<(), String> {
+        let root = create_test_directory("command_runner_times_out_and_runs_cleanup")?;
+        let plan = ready_test_plan(
+            &root,
+            Vec::new(),
+            vec![ExecutableEffectPlan {
+                effect_index: 0,
+                effect_kind: "RunChecks".to_owned(),
+                commands: vec![test_shell_command(&root, "sleep 1", false)],
+                deferred_reason: None,
+            }],
+            vec![test_shell_command(
+                &root,
+                "printf cleanup > cleanup.txt",
+                true,
+            )],
+        );
+        let limits = CommandRunnerLimits {
+            max_commands: 8,
+            max_stdout_bytes: 128,
+            max_stderr_bytes: 128,
+            timeout_ms: 20,
+        };
+
+        let report =
+            execute_command_execution_plan(&plan, limits).map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Failed);
+        let Some(timeout_result) = report.results.first() else {
+            return Err("missing timeout result".to_owned());
+        };
+        assert_eq!(
+            timeout_result.result.status,
+            CommandExecutionStatus::TimedOut
+        );
+        assert!(root.join("cleanup.txt").is_file());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn plans_check_commands_and_defers_forge_effects() -> std::result::Result<(), String> {
         let root = create_test_directory("plans_check_commands_and_defers_forge_effects")?;
         let effects = vec![
@@ -1206,6 +1673,50 @@ mod tests {
         }
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(root)
+    }
+
+    fn ready_test_plan(
+        root: &Path,
+        setup_commands: Vec<ExecutableCommand>,
+        effects: Vec<ExecutableEffectPlan>,
+        cleanup_commands: Vec<ExecutableCommand>,
+    ) -> CommandExecutionPlan {
+        let command_count = setup_commands
+            .len()
+            .saturating_add(cleanup_commands.len())
+            .saturating_add(
+                effects
+                    .iter()
+                    .map(|effect| effect.commands.len())
+                    .sum::<usize>(),
+            );
+        CommandExecutionPlan {
+            preflight: WorkspacePreflightReport {
+                status: PreflightStatus::Ready,
+                root: root.to_string_lossy().into_owned(),
+                command_count: u32::try_from(command_count).unwrap_or(u32::MAX),
+                mutating_command_count: u32::try_from(command_count).unwrap_or(u32::MAX),
+                checks: Vec::new(),
+            },
+            setup_commands,
+            effects,
+            cleanup_commands,
+            isolation: None,
+        }
+    }
+
+    fn test_shell_command(
+        root: &Path,
+        command: &str,
+        mutates_workspace: bool,
+    ) -> ExecutableCommand {
+        ExecutableCommand {
+            program: "sh".to_owned(),
+            args: vec!["-c".to_owned(), command.to_owned()],
+            working_directory: root.to_string_lossy().into_owned(),
+            description: "test shell command".to_owned(),
+            mutates_workspace,
+        }
     }
 
     fn initialize_git_repository(root: &Path) -> std::result::Result<(), String> {
