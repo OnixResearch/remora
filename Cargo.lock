@@ -28,6 +28,7 @@ version = "0.1.0"
 dependencies = [
  "changebot-core",
  "serde",
+ "serde_json",
  "snafu",
  "toml_edit",
 ]
