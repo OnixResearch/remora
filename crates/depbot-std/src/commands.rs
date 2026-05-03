@@ -430,7 +430,7 @@ pub fn build_isolated_git_worktree_execution_plan(
     let effect_plans =
         plan_executable_effects_for_workspace(&worktree_root, effects, limits, false)?;
     let setup_commands = git_worktree_setup_commands(root, &isolation)?;
-    let cleanup_commands = git_worktree_cleanup_commands(&isolation);
+    let cleanup_commands = git_worktree_cleanup_commands(root, &isolation);
     let preflight = preflight_isolated_git_worktree(root, &effect_plans, &isolation, limits)?;
     Ok(CommandExecutionPlan {
         preflight,
@@ -492,7 +492,7 @@ pub fn preflight_isolated_git_worktree(
             limits.max_commands,
         )?;
     }
-    for command in git_worktree_cleanup_commands(isolation) {
+    for command in git_worktree_cleanup_commands(root, isolation) {
         command_count = checked_increment("command_count", command_count, limits.max_commands)?;
         if command.mutates_workspace {
             mutating_command_count = checked_increment(
@@ -809,6 +809,7 @@ fn git_worktree_setup_commands(
 }
 
 fn git_worktree_cleanup_commands(
+    root: &Path,
     isolation: &GitWorktreeIsolationRequest,
 ) -> Vec<ExecutableCommand> {
     if !isolation.cleanup_on_completion {
@@ -822,7 +823,7 @@ fn git_worktree_cleanup_commands(
             "--force".to_owned(),
             isolation.worktree_root.to_string_lossy().into_owned(),
         ],
-        working_directory: isolation.worktree_root.to_string_lossy().into_owned(),
+        working_directory: root.to_string_lossy().into_owned(),
         description: format!(
             "remove isolated Git worktree `{}` after execution",
             isolation.worktree_root.display()

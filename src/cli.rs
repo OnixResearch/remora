@@ -6,9 +6,10 @@ use depbot_core::{
     RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
 };
 use depbot_std::{
-    CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, ExecutablePlanLimits,
-    GitWorktreeIsolationRequest, build_command_execution_plan,
-    build_isolated_git_worktree_execution_plan,
+    CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, CommandExecutionReport,
+    CommandRunnerLimits, ExecutablePlanLimits, GitWorktreeIsolationRequest,
+    build_command_execution_plan, build_isolated_git_worktree_execution_plan,
+    execute_command_execution_plan,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,7 @@ struct ApplyReport {
     effect_count: u32,
     effects: Vec<Effect>,
     execution_plan: CommandExecutionPlan,
+    execution_report: Option<CommandExecutionReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,12 +141,9 @@ fn run_plan(args: &[String]) -> Result<String> {
 
 fn run_apply(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
-    if !options.has_flag("--dry-run") {
-        return invalid_policy(
-            "--dry-run",
-            "apply requires --dry-run until concrete clients are configured",
-        );
-    }
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_apply_mode(is_dry_run, should_execute, &options)?;
     let input_path = require_path(&options, "--plan")?;
     let root = options
         .path_value("--root")?
@@ -152,14 +151,43 @@ fn run_apply(args: &[String]) -> Result<String> {
     let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
     let effect_count = bounded_u32(plan.effects.len())?;
     let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
+    let execution_report = if should_execute {
+        Some(execute_command_execution_plan(
+            &execution_plan,
+            CommandRunnerLimits::conservative_default(),
+        )?)
+    } else {
+        None
+    };
     let report = ApplyReport {
         command: "apply".to_owned(),
-        mode: "dry-run".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
         effect_count,
         effects: plan.effects,
         execution_plan,
+        execution_report,
     };
     to_json(&report)
+}
+
+fn validate_apply_mode(
+    is_dry_run: bool,
+    should_execute: bool,
+    options: &ParsedOptions<'_>,
+) -> Result<()> {
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "apply_mode",
+            "apply requires exactly one of --dry-run or --execute",
+        );
+    }
+    if should_execute && options.string_value("--isolated-worktree").is_none() {
+        return invalid_policy(
+            "--isolated-worktree",
+            "--execute requires an explicit isolated worktree path",
+        );
+    }
+    Ok(())
 }
 
 fn build_apply_execution_plan(
@@ -438,7 +466,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> --dry-run [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "depbot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -525,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_requires_dry_run_until_clients_exist() -> Result<()> {
+    fn apply_requires_explicit_mode() -> Result<()> {
         let temp_path = std::env::temp_dir().join("depbot-cli-apply-plan.json");
         let input = depbot_core::UpdatePlan {
             repository: default_repository(),
@@ -662,6 +690,81 @@ mod tests {
     }
 
     #[test]
+    fn apply_execute_requires_isolated_worktree() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("depbot-cli-apply-execute-direct.json");
+        let input = depbot_core::UpdatePlan {
+            repository: default_repository(),
+            groups: Vec::new(),
+            effects: Vec::new(),
+        };
+        fs::write(&temp_path, to_json(&input)?).map_err(|error| {
+            depbot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "apply",
+            "--plan",
+            &temp_path.display().to_string(),
+            "--execute",
+        ]);
+        let error = run_cli(&args);
+        let _ = fs::remove_file(&temp_path);
+        assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn apply_execute_runs_empty_isolated_plan_and_cleans_up() -> Result<()> {
+        let root = std::env::temp_dir().join("depbot-cli-apply-execute-isolated");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        initialize_git_repository_with_commit(&root)?;
+        let worktree_root = root.with_extension("execute-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let temp_path = root.join("depbot-plan.json");
+        let plan = depbot_core::UpdatePlan {
+            repository: default_repository(),
+            groups: Vec::new(),
+            effects: Vec::new(),
+        };
+        fs::write(&temp_path, to_json(&plan)?).map_err(|error| {
+            depbot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "apply",
+            "--plan",
+            &temp_path.display().to_string(),
+            "--execute",
+            "--root",
+            &root.display().to_string(),
+            "--isolated-worktree",
+            &worktree_root.display().to_string(),
+            "--base-ref",
+            "HEAD",
+        ]);
+
+        let output = run_cli(&args)?;
+
+        assert!(output.contains("execution_report"));
+        assert!(output.contains("\"mode\": \"execute\""));
+        assert!(output.contains("\"status\": \"Succeeded\""));
+        assert!(!worktree_root.exists());
+        fs::remove_dir_all(root).map_err(|error| depbot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        Ok(())
+    }
+
+    #[test]
     fn report_summarizes_plan() -> Result<()> {
         let temp_path = std::env::temp_dir().join("depbot-cli-report-plan.json");
         let plan = plan_update_run(PlanningInput {
@@ -683,5 +786,48 @@ mod tests {
         assert!(output.contains("repository=local/repository"));
         assert!(output.contains("groups=1"));
         Ok(())
+    }
+
+    fn initialize_git_repository_with_commit(root: &Path) -> Result<()> {
+        run_git(root, &["init", "-q"])?;
+        fs::write(root.join("README.md"), "fixture\n").map_err(|error| {
+            depbot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        run_git(root, &["add", "README.md"])?;
+        run_git(
+            root,
+            &[
+                "-c",
+                "user.name=Depbot Test",
+                "-c",
+                "user.email=depbot@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "initial fixture",
+            ],
+        )
+    }
+
+    fn run_git(root: &Path, args: &[&str]) -> Result<()> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .map_err(|error| depbot_core::Error::InvalidPolicy {
+                field: "test_git",
+                reason: error.to_string(),
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        invalid_policy(
+            "test_git",
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        )
     }
 }

@@ -49,7 +49,7 @@ The system MUST select verification commands from explicit project policy and de
 
 ### Requirement: Executable Update Effects [r[dependency-updates.executable-update-effects]]
 
-The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. When executing a preflighted plan, it MUST record bounded setup, effect, and cleanup command results and MUST attempt configured cleanup after setup or effect failure.
+The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. Direct workspace mutation MUST remain disabled for guarded execution. When executing a preflighted plan, the CLI MUST require an explicit isolated Git worktree, MUST record bounded setup, effect, and cleanup command results, and MUST attempt configured cleanup after setup or effect failure.
 
 #### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
 
@@ -86,6 +86,13 @@ The shell MUST translate dependency update effects into bounded executable comma
 - THEN it records each command result with phase, exit status, exit code, and bounded stdout/stderr byte counts
 - AND it marks oversized output, timed-out commands, and non-zero exits as failed execution
 - AND it attempts cleanup commands after setup or effect failure before returning the final run status
+
+#### Scenario: Guarded CLI execution is isolated [r[dependency-updates.executable-update-effects.scenario.guarded-isolated-execution]]
+
+- GIVEN an executable update plan and `depbot apply --execute`
+- WHEN the operator omits `--isolated-worktree`
+- THEN the CLI fails closed before running commands
+- AND when an isolated worktree is provided and preflight is ready, the CLI runs setup/effect/cleanup through the bounded command runner and returns a structured execution report
 
 ### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
 
