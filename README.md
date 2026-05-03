@@ -22,6 +22,12 @@ changebot plan --input plan-input.json --config /tmp/changebot-config.json
 See [`docs/configuration.md`](docs/configuration.md) for the boundary between
 Nickel policy and Rust core validation.
 
+Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
+provider in Nickel, keep token values in environment variables only, run
+`apply --dry-run` first, and publish only from guarded execution reports with
+commit, check, and bounded changed-file evidence. See
+[`docs/operator-policy.md`](docs/operator-policy.md#forgejogitea-publication).
+
 ## Hermes plugin status
 
 Changebot is CLI/service-first. A Hermes plugin is deferred until real operator

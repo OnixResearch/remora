@@ -35,4 +35,30 @@ Nickel is for typed, mergeable project/operator policy: bounds presets, update g
 
 Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
 
+Example Forgejo/Gitea publication block:
+
+```nickel
+publication = {
+  enabled = true,
+  provider = "Forgejo",
+  forgejo = {
+    api_base_url = "https://forge.example",
+    owner = "example-owner",
+    repository = "example-repo",
+    base_branch = "main",
+    head_branch = "changebot/update-example",
+    token_env = "CHANGEBOT_FORGE_TOKEN",
+    max_response_bytes = 16384,
+  },
+}
+```
+
+Only the environment variable name belongs in Nickel. The token value must live
+in the process environment at runtime and must not be written to config JSON,
+plans, execution reports, docs, or logs.
+
+Operators should run `apply --dry-run` before any guarded `apply --execute` and
+should publish only from execution reports that contain successful check
+evidence, prepared commit evidence, and bounded changed-file evidence.
+
 Nickel must not replace `changebot-core` validation for Hermes responses, planning invariants, capability checks, or bounded fail-closed behavior.

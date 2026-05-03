@@ -14,15 +14,15 @@
 
 - [x] Extend repo-local Nickel/runtime policy and CLI validation for explicit provider selection and publication enablement without ambient defaults. Covers `r[forge-integration.provider-publication-safety.scenario.explicit-enablement]`.
 - [x] Wire guarded execution reports with prepared ChangeRequest draft evidence into an explicit publish path that refuses missing checks or missing commit evidence. Covers `r[dependency-updates.publish-prepared-change-request]`.
-- [ ] Update operator docs with Forgejo/Gitea configuration, dry-run-first guidance, and secret handling constraints.
+- [x] Update operator docs with Forgejo/Gitea configuration, dry-run-first guidance, and secret handling constraints.
 
 ## Phase 4: Verification
 
-- [ ] Run `openspec validate add-forgejo-change-request-adapter --json`.
-- [ ] Run `nix develop -c cargo fmt --all`.
-- [ ] Run `nix develop -c cargo test -p changebot-std`.
-- [ ] Run `nix develop -c cargo test -p changebot`.
-- [ ] Run `nix develop -c cargo check --workspace --all-targets`.
-- [ ] Run `nix develop -c cargo clippy --workspace --all-targets -- -D warnings`.
-- [ ] Run `nix develop -c cargo nextest run --workspace`.
-- [ ] Run `nix flake check -L`.
+- [x] Run `openspec validate add-forgejo-change-request-adapter --json`.
+- [x] Run `nix develop -c cargo fmt --all`.
+- [x] Run `nix develop -c cargo test -p changebot-std`.
+- [x] Run `nix develop -c cargo test -p changebot`.
+- [x] Run `nix develop -c cargo check --workspace --all-targets`.
+- [x] Run `nix develop -c cargo clippy --workspace --all-targets -- -D warnings`.
+- [x] Run `nix develop -c cargo nextest run --workspace`.
+- [x] Run `nix flake check -L`.

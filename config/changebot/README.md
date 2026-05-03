@@ -11,3 +11,11 @@ changebot config --input /tmp/changebot-config.json
 ```
 
 The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null`; enabling Forgejo/Gitea publication requires explicit provider configuration and a token environment variable name.
+
+When enabling Forgejo/Gitea publication, set only the environment variable name
+in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
+value in the runtime environment and out of Nickel, exported JSON, execution
+reports, logs, and docs. Run `changebot apply --dry-run` first, then use guarded
+`apply --execute --isolated-worktree <path>` only after inspecting the execution
+plan. Prepared ChangeRequests should be published only from reports that include
+successful check, commit, and bounded changed-file evidence.

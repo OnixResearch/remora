@@ -27,6 +27,72 @@ changebot report --plan <plan.json>
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
+## Forgejo/Gitea publication
+
+Provider publication is disabled by default and MUST be enabled explicitly in
+the exported operator config. Changebot must not infer a forge, repository, or
+credential from the ambient checkout.
+
+Minimal Nickel shape for Forgejo/Gitea publication:
+
+```nickel
+publication = {
+  enabled = true,
+  provider = "Forgejo", # or "Gitea"
+  forgejo = {
+    api_base_url = "https://forge.example",
+    owner = "example-owner",
+    repository = "example-repo",
+    base_branch = "main",
+    head_branch = "changebot/update-example",
+    token_env = "CHANGEBOT_FORGE_TOKEN",
+    max_response_bytes = 16384,
+  },
+}
+```
+
+Runtime flow:
+
+```bash
+nickel export config/changebot/default.ncl > /tmp/changebot-config.json
+changebot config --input /tmp/changebot-config.json
+
+changebot plan --input plan-input.json --config /tmp/changebot-config.json > /tmp/changebot-plan.json
+changebot apply --plan /tmp/changebot-plan.json --dry-run --root <repo>
+
+changebot apply \
+  --plan /tmp/changebot-plan.json \
+  --execute \
+  --root <repo> \
+  --isolated-worktree /tmp/changebot-worktrees/<repo>-update \
+  --base-ref main
+```
+
+Dry-run first is mandatory operator practice. Inspect the JSON execution plan
+before `--execute`, including preflight status, command count, mutating command
+count, deferred effects, and prepared ChangeRequest draft shape. Non-dry-run
+execution remains guarded by `--isolated-worktree` and refuses direct workspace
+mutation.
+
+Prepared ChangeRequests may be published only after guarded execution records:
+
+- a successful execution report,
+- passing preflight checks,
+- bounded changed-file and diff-stat evidence,
+- a prepared commit id on the expected branch,
+- successful required check evidence,
+- a prepared ChangeRequest draft linked to that evidence.
+
+If any evidence is missing or failed, publication MUST be blocked before any
+provider adapter call.
+
+Secret handling constraints:
+
+- Store tokens only in the named environment variable from `publication.forgejo.token_env`.
+- Do not place tokens in Nickel files, JSON config, plan files, execution reports, logs, docs, or ChangeRequest text.
+- Treat all provider request summaries as sensitive until redaction has replaced authorization values.
+- Rotate the token if it appears outside the environment variable boundary.
+
 ## Hermes plugin decision
 
 A Hermes plugin is intentionally deferred. Routine operation MUST use the CLI,
