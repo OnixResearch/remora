@@ -113,7 +113,10 @@ explicit `change_requests` or explicit provider discovery fields. Discovery is
 disabled unless a repository sets `discover_open_change_requests = true`, a
 positive `discovery_limit`, and optionally `discovery_base_branch`; `--execute`
 then fetches one bounded page of open CRs/PRs for that base branch and
-deduplicates them with explicit ids. Then run:
+deduplicates discovered ids with explicit `change_requests`. A scheduled
+repository can set `reasoning = null` to inherit top-level reasoning defaults or
+provide a complete `reasoning` override when that repository should use a
+separate CLI profile, binary, model/provider/toolsets, or execution caps. Then run:
 
 ```bash
 changebot review-schedule \

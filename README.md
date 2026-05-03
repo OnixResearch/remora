@@ -136,7 +136,10 @@ when `discover_open_change_requests = true`, `--execute` fetches one bounded pag
 of open CRs/PRs for the configured or overridden base branch using
 `discovery_limit`, then deduplicates them with any explicit `change_requests`. In
 `--dry-run` mode it writes planned per-item artifacts without resolving provider
-tokens or calling providers, even when discovery is enabled.
+tokens or calling providers, even when discovery is enabled. Each scheduled
+repository may set a complete nullable `reasoning` override; when present, that
+repository's review items use the override's `cli`, `binary`, model/provider/toolsets,
+and execution caps while other repositories inherit top-level `reasoning`.
 `--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported

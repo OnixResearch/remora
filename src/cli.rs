@@ -153,6 +153,7 @@ struct ReviewScheduleRunReport {
     provider: ProviderKind,
     repository: RepositoryRef,
     change_request_id: String,
+    reasoning_cli: String,
     state_dir: String,
     status: String,
     review_report_path: Option<String>,
@@ -310,6 +311,8 @@ struct ScheduledReviewRepository {
     provider: ProviderKind,
     forgejo: Option<ForgejoPublicationConfig>,
     github: Option<ForgejoPublicationConfig>,
+    #[serde(default)]
+    reasoning: Option<ReasoningOperatorPolicy>,
     #[serde(default)]
     discover_open_change_requests: bool,
     #[serde(default)]
@@ -810,6 +813,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
                 provider: entry.repository.provider,
                 repository: scheduled_repository_ref(entry),
                 change_request_id: entry.change_request_id.clone(),
+                reasoning_cli: scheduled_reasoning_cli_name(&config, entry)?,
                 state_dir: run_dir.display().to_string(),
                 status: "planned".to_owned(),
                 review_report_path: None,
@@ -1064,6 +1068,11 @@ fn run_scheduled_review_entry(
             ProviderKind::Forgejo | ProviderKind::Gitea => None,
         },
     };
+    if let Some(reasoning) = entry.repository.reasoning.as_ref() {
+        item_config.reasoning = reasoning.clone();
+    }
+    let reasoning_cli = scheduled_reasoning_cli_name(base_config, entry)
+        .unwrap_or_else(|error| format!("invalid: {error}"));
     let result = run_review_orchestration_from_input(
         &item_config,
         "schedule-provider-fetch",
@@ -1081,6 +1090,7 @@ fn run_scheduled_review_entry(
             provider: entry.repository.provider,
             repository: scheduled_repository_ref(entry),
             change_request_id: entry.change_request_id.clone(),
+            reasoning_cli,
             state_dir: run_dir.display().to_string(),
             status: "ok".to_owned(),
             review_report_path: Some(report.review_report_path),
@@ -1090,12 +1100,26 @@ fn run_scheduled_review_entry(
             provider: entry.repository.provider,
             repository: scheduled_repository_ref(entry),
             change_request_id: entry.change_request_id.clone(),
+            reasoning_cli,
             state_dir: run_dir.display().to_string(),
             status: "failed".to_owned(),
             review_report_path: None,
             error: Some(error.to_string()),
         },
     }
+}
+
+fn scheduled_reasoning_cli_name(
+    base_config: &OperatorConfig,
+    entry: &ScheduledReviewEntry<'_>,
+) -> Result<String> {
+    let policy = entry
+        .repository
+        .reasoning
+        .as_ref()
+        .unwrap_or(&base_config.reasoning);
+    let config = reasoning_cli_config_from_policy(base_config.bounds, policy)?;
+    Ok(config.command_template.name.to_owned())
 }
 
 fn run_review_orchestration_from_input(
@@ -2435,6 +2459,9 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
     }
     for repository in &config.schedule.repositories {
         let provider_config = scheduled_provider_config(repository)?;
+        if let Some(reasoning) = repository.reasoning.as_ref() {
+            validate_reasoning_operator_policy(config.bounds, reasoning)?;
+        }
         match repository.provider {
             ProviderKind::Forgejo | ProviderKind::Gitea => {
                 if repository.github.is_some() {
@@ -2976,6 +3003,7 @@ mod tests {
                     token_env: "CHANGEBOT_GITHUB_TOKEN_NOT_SET".to_owned(),
                     max_response_bytes: 16384,
                 }),
+                reasoning: None,
                 discover_open_change_requests: false,
                 discovery_base_branch: None,
                 discovery_limit: 0,
@@ -3080,6 +3108,68 @@ mod tests {
 
         assert!(output.contains("\"mode\": \"dry-run\""));
         assert!(output.contains("\"planned_count\": 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_repository_reasoning_override_is_reported_in_dry_run() -> Result<()> {
+        let state_dir =
+            std::env::temp_dir().join("changebot-cli-review-schedule-reasoning-override");
+        let _ = fs::remove_dir_all(&state_dir);
+        let mut config = sample_schedule_config();
+        let repository = config.schedule.repositories.first_mut().ok_or(
+            changebot_core::Error::InvalidPolicy {
+                field: "test_schedule",
+                reason: "missing schedule repository".to_owned(),
+            },
+        )?;
+        let mut override_policy = default_reasoning_policy();
+        override_policy.cli = "clankers".to_owned();
+        override_policy.binary = "./clankers".to_owned();
+        override_policy.toolsets = Some("none".to_owned());
+        repository.reasoning = Some(override_policy);
+
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-reasoning-override-config.json",
+            &config,
+        )?;
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+
+        assert!(output.contains("\"reasoning_cli\": \"clankers\""));
+        assert!(output.contains("\"planned_count\": 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_invalid_scheduled_repository_reasoning_override() -> Result<()> {
+        let mut config = sample_schedule_config();
+        let repository = config.schedule.repositories.first_mut().ok_or(
+            changebot_core::Error::InvalidPolicy {
+                field: "test_schedule",
+                reason: "missing schedule repository".to_owned(),
+            },
+        )?;
+        let mut override_policy = default_reasoning_policy();
+        override_policy.cli = "ambient-shell".to_owned();
+        repository.reasoning = Some(override_policy);
+
+        let result = validate_operator_config(&config);
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "hermes_cli.cli",
+                ..
+            })
+        ));
         Ok(())
     }
 

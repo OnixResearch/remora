@@ -87,6 +87,23 @@ let ForgejoPublicationConfig =
     },
   ]
 in
+let ReasoningConfig = {
+  cli | ReasoningCliProfile,
+  binary | NonEmptyString,
+  model | OptionalNonEmptyString,
+  provider | OptionalNonEmptyString,
+  toolsets | OptionalNonEmptyString,
+  timeout_secs | OptionalPositive,
+  max_stdout_bytes | OptionalPositive,
+  max_stderr_bytes | OptionalPositive,
+}
+in
+let OptionalReasoningConfig =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == null)),
+    ReasoningConfig,
+  ]
+in
 {
   OperatorConfig = {
     bounds
@@ -133,16 +150,7 @@ in
         github | ForgejoPublicationConfig,
       },
     reasoning
-      | {
-        cli | ReasoningCliProfile,
-        binary | NonEmptyString,
-        model | OptionalNonEmptyString,
-        provider | OptionalNonEmptyString,
-        toolsets | OptionalNonEmptyString,
-        timeout_secs | OptionalPositive,
-        max_stdout_bytes | OptionalPositive,
-        max_stderr_bytes | OptionalPositive,
-      },
+      | ReasoningConfig,
     review
       | {
         tone | NonEmptyString,
@@ -163,6 +171,7 @@ in
           provider | ScheduledProviderKind,
           forgejo | ForgejoPublicationConfig,
           github | ForgejoPublicationConfig,
+          reasoning | OptionalReasoningConfig | default = null,
           discover_open_change_requests | Bool,
           discovery_base_branch | std.contract.any_of [
             (std.contract.from_predicate (fun value => value == null)),

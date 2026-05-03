@@ -26,7 +26,7 @@ The system MUST support a Hermes skill or project policy artifact that describes
 - AND the generated description is validated before publication
 
 ### Requirement: Hermes Calls as Validated Effects [r[hermes-orchestration.validated-effects]]
-Hermes interactions MUST be represented as shell-executed effects with bounded inputs, typed request/response schemas, and fail-closed validation before results influence planning; the shell MUST be configurable through explicit operator reasoning CLI defaults that select bounded command templates, while command-line overrides MUST take precedence for one-off runs. The shell MUST support both Hermes-compatible and Clankers-compatible one-shot profiles without embedding unbounded shell snippets or bypassing typed JSON validation.
+Hermes interactions MUST be represented as shell-executed effects with bounded inputs, typed request/response schemas, and fail-closed validation before results influence planning; the shell MUST be configurable through explicit operator reasoning CLI defaults that select bounded command templates, while command-line overrides MUST take precedence for one-off runs. Scheduled review repositories MUST be able to provide a complete per-repository reasoning override that replaces the top-level default only for that repository's scheduled items. The shell MUST support both Hermes-compatible and Clankers-compatible one-shot profiles without embedding unbounded shell snippets or bypassing typed JSON validation.
 
 #### Scenario: Configured Clankers reasoning for scheduled runs [r[hermes-orchestration.validated-effects.configured-clankers]]
 - GIVEN an exported operator config with reasoning CLI profile `clankers` and binary `./clankers`
@@ -37,6 +37,18 @@ Hermes interactions MUST be represented as shell-executed effects with bounded i
 - GIVEN operator config defaults select one supported reasoning CLI profile
 - WHEN an operator passes explicit reasoning CLI flags for a run
 - THEN the explicit flags MUST override the config defaults for that run without mutating the saved operator config
+
+#### Scenario: Repository-specific override selects Clankers [r[hermes-orchestration.validated-effects.repository-override]]
+- GIVEN a top-level reasoning config using Hermes
+- AND a scheduled repository config with a complete reasoning override using Clankers and `./clankers`
+- WHEN `review-schedule` prepares that repository's review item
+- THEN the item MUST use the Clankers command template and binary for its reasoning stage
+- AND other scheduled repositories without overrides MUST continue to inherit the top-level Hermes config
+
+#### Scenario: Invalid repository override fails before side effects [r[hermes-orchestration.validated-effects.invalid-repository-override]]
+- GIVEN a scheduled repository config with an unsupported reasoning CLI profile
+- WHEN operator config is validated
+- THEN validation MUST fail before provider token lookup, provider calls, or reasoning process execution
 
 ### Requirement: Nickel Operator Policy [r[hermes-orchestration.nickel-policy]]
 

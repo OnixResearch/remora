@@ -50,7 +50,11 @@ Use `changebot review-schedule --config <exported-config.json> --state-dir <dir>
 calls. Repository entries may also set `discover_open_change_requests = true`, a
 positive `discovery_limit`, and optionally `discovery_base_branch`; discovery is
 only performed by `--execute`, fetches one bounded open-CR/PR page for that base,
-and deduplicates discovered ids with explicit `change_requests`. Use `--execute`
+and deduplicates discovered ids with explicit `change_requests`. Repository
+entries may set `reasoning = null` to inherit the top-level defaults or provide a
+complete `reasoning` object, for example `cli = "clankers"` and
+`binary = "./clankers"`, when one repository needs a different reasoning client.
+Use `--execute`
 only after dry-run review; it acquires `review-schedule.lock`, processes bounded
 child `runs/` directories, writes `review-schedule-report.json`, and applies
 configured retention.
