@@ -17,12 +17,113 @@ const MAX_HERMES_BINARY_BYTES: usize = 256;
 const MAX_HERMES_ARG_BYTES: usize = 512;
 const MAX_HERMES_ATTEMPTS: u32 = 4;
 const MAX_HERMES_TIMEOUT_SECS: u64 = 600;
+const MAX_REASONING_STATIC_ARGS: usize = 8;
 const POLL_INTERVAL_MS: u64 = 25;
 static COMMAND_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningCliProfile {
+    Hermes,
+    Clankers,
+}
+
+impl ReasoningCliProfile {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "hermes" => Ok(Self::Hermes),
+            "clankers" => Ok(Self::Clankers),
+            _ => Err(Error::InvalidPolicy {
+                field: "hermes_cli.cli",
+                reason: String::from("cli must be one of: hermes, clankers"),
+            }),
+        }
+    }
+
+    pub fn command_template(self) -> ReasoningCommandTemplate {
+        match self {
+            Self::Hermes => ReasoningCommandTemplate {
+                name: "hermes",
+                prompt_prefix_args: vec![String::from("--oneshot")],
+                prompt_suffix_args: Vec::new(),
+                model_flag: Some("--model"),
+                provider_flag: Some("--provider"),
+                tools_flag: Some("--toolsets"),
+                default_tools: None,
+            },
+            Self::Clankers => ReasoningCommandTemplate {
+                name: "clankers",
+                prompt_prefix_args: vec![String::from("--print")],
+                prompt_suffix_args: vec![
+                    String::from("--mode"),
+                    String::from("plain"),
+                    String::from("--no-daemon"),
+                ],
+                model_flag: Some("--model"),
+                provider_flag: Some("--provider"),
+                tools_flag: Some("--tools"),
+                default_tools: Some("none"),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningCommandTemplate {
+    pub name: &'static str,
+    pub prompt_prefix_args: Vec<String>,
+    pub prompt_suffix_args: Vec<String>,
+    pub model_flag: Option<&'static str>,
+    pub provider_flag: Option<&'static str>,
+    pub tools_flag: Option<&'static str>,
+    pub default_tools: Option<&'static str>,
+}
+
+impl ReasoningCommandTemplate {
+    pub fn build_args(
+        &self,
+        prompt: &str,
+        model: Option<&str>,
+        provider: Option<&str>,
+        tools: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.validate()?;
+        validate_text_bytes("hermes_cli.prompt_arg", prompt, u32::MAX)?;
+        let mut args = Vec::new();
+        args.extend(self.prompt_prefix_args.iter().cloned());
+        args.push(prompt.to_owned());
+        args.extend(self.prompt_suffix_args.iter().cloned());
+        push_optional_flagged_arg(&mut args, self.model_flag, "hermes_cli.model_flag", model)?;
+        push_optional_flagged_arg(
+            &mut args,
+            self.provider_flag,
+            "hermes_cli.provider_flag",
+            provider,
+        )?;
+        let effective_tools = tools.or(self.default_tools);
+        push_optional_flagged_arg(
+            &mut args,
+            self.tools_flag,
+            "hermes_cli.tools_flag",
+            effective_tools,
+        )?;
+        Ok(args)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_non_empty("hermes_cli.template", self.name)?;
+        validate_static_args("hermes_cli.prompt_prefix_args", &self.prompt_prefix_args)?;
+        validate_static_args("hermes_cli.prompt_suffix_args", &self.prompt_suffix_args)?;
+        validate_optional_arg("hermes_cli.model_flag", self.model_flag)?;
+        validate_optional_arg("hermes_cli.provider_flag", self.provider_flag)?;
+        validate_optional_arg("hermes_cli.tools_flag", self.tools_flag)?;
+        validate_optional_arg("hermes_cli.default_tools", self.default_tools)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HermesCliConfig {
     pub binary: String,
+    pub command_template: ReasoningCommandTemplate,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub toolsets: Option<String>,
@@ -36,6 +137,7 @@ impl HermesCliConfig {
     pub fn default_for_bounds(bounds: RunBounds) -> Self {
         Self {
             binary: String::from("hermes"),
+            command_template: ReasoningCliProfile::Hermes.command_template(),
             model: None,
             provider: None,
             toolsets: None,
@@ -53,6 +155,7 @@ impl HermesCliConfig {
             &self.binary,
             bounded_usize_to_u32(MAX_HERMES_BINARY_BYTES),
         )?;
+        self.command_template.validate()?;
         validate_optional_arg("hermes_cli.model", self.model.as_deref())?;
         validate_optional_arg("hermes_cli.provider", self.provider.as_deref())?;
         validate_optional_arg("hermes_cli.toolsets", self.toolsets.as_deref())?;
@@ -117,6 +220,10 @@ impl<R> HermesCliClient<R> {
         Self { config, runner }
     }
 
+    pub fn command_template_name(&self) -> &'static str {
+        self.config.command_template.name
+    }
+
     pub fn validate_request(&self, request: &HermesRequest) -> Result<()> {
         self.config.validate()?;
         validate_non_empty("hermes_request.prompt", &request.prompt)?;
@@ -142,7 +249,7 @@ impl<R: HermesCommandRunner> HermesClient for HermesCliClient<R> {
         let prompt = build_hermes_prompt(request)?;
         let mut last_error = None;
         for _attempt in 0..request.max_attempts {
-            let invocation = self.build_invocation(&prompt);
+            let invocation = self.build_invocation(&prompt)?;
             match self.runner.run(&invocation) {
                 Ok(output) => match validate_command_output(request, output, self.config.bounds) {
                     Ok(response) => return Ok(response),
@@ -159,27 +266,21 @@ impl<R: HermesCommandRunner> HermesClient for HermesCliClient<R> {
 }
 
 impl<R> HermesCliClient<R> {
-    fn build_invocation(&self, prompt: &str) -> HermesCommandInvocation {
-        let mut args = vec![String::from("--oneshot"), prompt.to_owned()];
-        if let Some(model) = &self.config.model {
-            args.push(String::from("--model"));
-            args.push(model.clone());
-        }
-        if let Some(provider) = &self.config.provider {
-            args.push(String::from("--provider"));
-            args.push(provider.clone());
-        }
-        if let Some(toolsets) = &self.config.toolsets {
-            args.push(String::from("--toolsets"));
-            args.push(toolsets.clone());
-        }
-        HermesCommandInvocation {
+    fn build_invocation(&self, prompt: &str) -> Result<HermesCommandInvocation> {
+        let template = &self.config.command_template;
+        let args = template.build_args(
+            prompt,
+            self.config.model.as_deref(),
+            self.config.provider.as_deref(),
+            self.config.toolsets.as_deref(),
+        )?;
+        Ok(HermesCommandInvocation {
             program: self.config.binary.clone(),
             args,
             timeout_secs: self.config.timeout_secs,
             max_stdout_bytes: self.config.max_stdout_bytes,
             max_stderr_bytes: self.config.max_stderr_bytes,
-        }
+        })
     }
 }
 
@@ -359,6 +460,43 @@ fn validate_optional_arg(field: &'static str, value: Option<&str>) -> Result<()>
         validate_non_empty(field, value)?;
         validate_text_bytes(field, value, bounded_usize_to_u32(MAX_HERMES_ARG_BYTES))?;
     }
+    Ok(())
+}
+
+fn validate_static_args(field: &'static str, args: &[String]) -> Result<()> {
+    if args.len() > MAX_REASONING_STATIC_ARGS {
+        return Err(Error::BoundExceeded {
+            field,
+            actual: bounded_usize_to_u32(args.len()),
+            max: bounded_usize_to_u32(MAX_REASONING_STATIC_ARGS),
+        });
+    }
+    for arg in args {
+        validate_non_empty(field, arg)?;
+        validate_text_bytes(field, arg, bounded_usize_to_u32(MAX_HERMES_ARG_BYTES))?;
+    }
+    Ok(())
+}
+
+fn push_optional_flagged_arg(
+    args: &mut Vec<String>,
+    flag: Option<&'static str>,
+    field: &'static str,
+    value: Option<&str>,
+) -> Result<()> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let Some(flag) = flag else {
+        return Err(Error::InvalidPolicy {
+            field,
+            reason: String::from("template does not support this option"),
+        });
+    };
+    validate_optional_arg(field, Some(flag))?;
+    validate_optional_arg(field, Some(value))?;
+    args.push(flag.to_owned());
+    args.push(value.to_owned());
     Ok(())
 }
 
@@ -551,6 +689,97 @@ mod tests {
         };
 
         assert_eq!(response.validated_summary, "low risk");
+    }
+
+    #[test]
+    fn reasoning_command_template_builds_hermes_shape_without_client_hardcoding() -> Result<()> {
+        let template = ReasoningCliProfile::Hermes.command_template();
+        let args = template.build_args(
+            "json only",
+            Some("model-a"),
+            Some("provider-a"),
+            Some("web"),
+        )?;
+
+        assert_eq!(
+            args,
+            vec![
+                String::from("--oneshot"),
+                String::from("json only"),
+                String::from("--model"),
+                String::from("model-a"),
+                String::from("--provider"),
+                String::from("provider-a"),
+                String::from("--toolsets"),
+                String::from("web"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reasoning_command_template_builds_clankers_shape_without_client_hardcoding() -> Result<()> {
+        let template = ReasoningCliProfile::Clankers.command_template();
+        let args = template.build_args("json only", Some("model-a"), Some("provider-a"), None)?;
+
+        assert_eq!(
+            args,
+            vec![
+                String::from("--print"),
+                String::from("json only"),
+                String::from("--mode"),
+                String::from("plain"),
+                String::from("--no-daemon"),
+                String::from("--model"),
+                String::from("model-a"),
+                String::from("--provider"),
+                String::from("provider-a"),
+                String::from("--tools"),
+                String::from("none"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clankers_template_allows_explicit_tool_override_without_duplicate_default() -> Result<()> {
+        let template = ReasoningCliProfile::Clankers.command_template();
+        let args = template.build_args("json only", None, None, Some("search"))?;
+
+        let tool_flag_count = args.iter().filter(|arg| arg.as_str() == "--tools").count();
+        assert_eq!(tool_flag_count, 1);
+        assert!(args.windows(2).any(|window| {
+            window.first().map(String::as_str) == Some("--tools")
+                && window.get(1).map(String::as_str) == Some("search")
+        }));
+        assert!(!args.iter().any(|arg| arg == "none"));
+        Ok(())
+    }
+
+    #[test]
+    fn clankers_client_invocation_uses_configured_binary_and_template() -> Result<()> {
+        let mut config = HermesCliConfig::default_for_bounds(RunBounds::conservative_default());
+        config.binary = String::from("./clankers");
+        config.command_template = ReasoningCliProfile::Clankers.command_template();
+        let client = HermesCliClient::with_runner(config, FakeRunner::new(Vec::new()));
+
+        let invocation = client.build_invocation("json only")?;
+
+        assert_eq!(invocation.program, "./clankers");
+        assert_eq!(invocation.args.first().map(String::as_str), Some("--print"));
+        assert!(invocation.args.iter().any(|arg| arg == "--no-daemon"));
+        Ok(())
+    }
+
+    #[test]
+    fn reasoning_cli_profile_rejects_unknown_dialect_before_spawn() {
+        assert!(matches!(
+            ReasoningCliProfile::parse("assistant-x"),
+            Err(Error::InvalidPolicy {
+                field: "hermes_cli.cli",
+                ..
+            })
+        ));
     }
 
     fn risk_request() -> HermesRequest {

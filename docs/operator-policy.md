@@ -56,18 +56,22 @@ stage artifacts. It writes `plan.json`, `apply-report.json`, optional
 `orchestration-report.json` under the explicit state directory; Changebot
 intentionally does not invent output locations or infer remotes/tokens from
 ambient environment state. `--hermes-dry-run` validates extracted `AskHermes`
-requests without model calls. `--hermes-execute` runs the same bounded Hermes
+requests without model calls. `--hermes-execute` runs the same bounded reasoning
 CLI client as `changebot hermes` and persists only validated typed responses.
+Select the command shape explicitly with `--cli hermes` or `--cli clankers`; the
+binary path remains separately configurable via `--binary`, for example
+`--cli clankers --binary ./clankers`.
 
 Use `changebot hermes` for a saved `AskHermes` request when the operator wants
-Changebot to execute the model reasoning effect through Hermes rather than only
-record it as effect data. Run `--dry-run` first to validate the serialized
-`HermesRequest`, context bound, response schema, and CLI bounds without
-launching Hermes. Run `--execute` only when Hermes CLI execution is explicitly
-allowed; the shell invokes `hermes --oneshot` and fails closed unless stdout is
-valid typed JSON matching the request purpose and Changebot's Rust response
-validators. Optional `--binary`, `--model`, `--provider`, and `--toolsets`
-arguments are explicit per invocation; Changebot does not persist model
+Changebot to execute the model reasoning effect through a bounded external CLI
+rather than only record it as effect data. Run `--dry-run` first to validate the
+serialized `HermesRequest`, context bound, response schema, and CLI bounds without
+launching a process. Run `--execute` only when external reasoning execution is
+explicitly allowed; the shell expands the selected command template and fails
+closed unless stdout is valid typed JSON matching the request purpose and
+Changebot's Rust response validators. Optional `--binary`, `--cli`, `--model`,
+`--provider`, and `--toolsets` flags are bounded and validated before spawn.
+Reasoning CLI arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
 
 Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the
@@ -83,10 +87,10 @@ Use `changebot review` for bounded review-side shell
 integration. The input file
 is a serialized `CodeReviewInput` containing a ChangeRequest reference, bounded
 diff observation, forge capabilities, review policy, and run bounds. `--dry-run`
-returns the pure review plan and extracted Hermes requests without invoking
-Hermes or a forge. `--hermes-dry-run` validates planned review `AskHermes`
-requests; `--hermes-execute` runs them through the bounded Hermes CLI client and
-returns only validated typed responses. `--publish-dry-run` validates neutral
+returns the pure review plan and extracted Hermes requests without invoking a
+reasoning CLI or a forge. `--hermes-dry-run` validates planned review `AskHermes`
+requests; `--hermes-execute` runs them through the selected bounded reasoning CLI
+client and returns only validated typed responses. `--publish-dry-run` validates neutral
 review-comment and review-submission effects through an in-memory forge contract,
 including summary-fallback behavior, without resolving credentials or calling a
 provider. `review-orchestrate` composes the same stages for cron/service use:

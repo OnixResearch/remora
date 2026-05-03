@@ -39,11 +39,14 @@ The command writes fixed JSON artifact names in the explicit state directory:
 `hermes-requests.json`, optional `hermes-report.json`, optional
 `publish-report.json`, and `orchestration-report.json`. Add `--hermes-dry-run`
 to validate extracted `AskHermes` requests during orchestration without invoking
-Hermes, or `--hermes-execute` to run the bounded Hermes CLI client and persist
-validated typed responses before apply/publish artifacts.
+a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
+and persist validated typed responses before apply/publish artifacts. The
+reasoning shell is selected with explicit command templates: the default profile
+runs `hermes`, while `--cli clankers --binary ./clankers` uses the Clankers
+one-shot print interface without changing core planning semantics.
 
 Saved `AskHermes` effects can also be validated or executed through the concrete
-Hermes CLI shell client:
+reasoning CLI shell client:
 
 ```bash
 changebot hermes \
@@ -55,11 +58,19 @@ changebot hermes \
   --request /tmp/changebot-hermes-request.json \
   --config /tmp/changebot-config.json \
   --execute
+
+changebot hermes \
+  --request /tmp/changebot-hermes-request.json \
+  --config /tmp/changebot-config.json \
+  --execute \
+  --cli clankers \
+  --binary ./clankers
 ```
 
-`--dry-run` validates the request and bounds without launching Hermes. `--execute`
-invokes `hermes --oneshot` and accepts only typed JSON that matches the request
-purpose and Changebot's Rust validators.
+`--dry-run` validates the request and bounds without launching a reasoning CLI.
+`--execute` invokes the selected command template and accepts only typed JSON that
+matches the request purpose and Changebot's Rust validators. The command-template
+seam keeps Hermes and Clankers-specific flag shapes outside the validated core.
 
 Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:
@@ -97,7 +108,8 @@ changebot review \
 
 `--dry-run` emits the pure review plan and extracted Hermes requests without
 side effects. `--hermes-dry-run` validates review `AskHermes` requests without
-launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
+launching a reasoning CLI; `--hermes-execute` runs the bounded reasoning CLI
+client selected by `--cli hermes|clankers` and `--binary <path>`.
 `--publish-dry-run` validates neutral review comment/summary/patch effects
 through the in-memory forge contract and does not resolve tokens or call forge
 providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea or GitHub

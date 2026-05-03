@@ -56,9 +56,11 @@ changebot hermes \
   --dry-run
 ```
 
-`changebot hermes --execute` invokes the configured Hermes CLI with an explicit
-one-shot prompt and accepts only typed JSON validated by Rust against the request
-purpose. Model/provider/toolset overrides are CLI flags, not Nickel secrets.
+`changebot hermes --execute` invokes the selected bounded reasoning CLI command
+template and accepts only typed JSON validated by Rust against the request
+purpose. Model/provider/toolset overrides are CLI flags, not Nickel secrets. Use
+`--cli clankers --binary ./clankers` to dogfood Clankers; the deterministic core
+still only sees validated `AskHermes` request/response data.
 
 Review-side shell runs use the same exported bounds without adding Nickel-only
 invariants:
@@ -77,8 +79,8 @@ change-request metadata, raw diff data, GitHub pull-request head check-run
 summaries, and Forgejo/Gitea pull-request head commit statuses, then maps them
 into neutral `CodeReviewInput` JSON, returns a review plan
 and extracted Hermes requests, and requires an explicit mode for side effects.
-`--hermes-dry-run` validates planned review model requests without launching
-Hermes, `--hermes-execute` runs the bounded Hermes CLI client, and
+`--hermes-dry-run` validates planned review model requests without launching a
+reasoning CLI, `--hermes-execute` runs the selected bounded reasoning CLI client, and
 `--publish-dry-run` validates neutral review publication effects without
 resolving credentials or calling forge APIs. `review-orchestrate` persists a
 cron-friendly review run under `--state-dir`, either from `--input <json>` or by

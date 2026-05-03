@@ -17,16 +17,19 @@ For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --dry-run` to persist `plan.json`, `apply-report.json`, optional
 `hermes-requests.json`, and `orchestration-report.json`. Add
 `--hermes-dry-run` to also persist `hermes-report.json` after validating
-extracted requests without launching Hermes, or `--hermes-execute` to run the
-bounded Hermes CLI client. Add `--scan-root`, `--execute`,
+extracted requests without launching a reasoning CLI, or `--hermes-execute` to
+run the selected bounded reasoning CLI client. Add `--cli clankers --binary
+./clankers` when the run should use Clankers instead of the default Hermes
+profile. Add `--scan-root`, `--execute`,
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.
 
 Use `changebot hermes --request <hermes-request.json> --config
 <exported-config.json> --dry-run` to validate saved `AskHermes` requests against
-exported bounds before invoking Hermes. Use `--execute` only for explicit model
-runs; the shell calls `hermes --oneshot` and rejects malformed or mismatched JSON
-responses before downstream automation can use them.
+exported bounds before invoking any reasoning CLI. Use `--execute` only for
+explicit model runs; the shell expands the selected command template (`--cli
+hermes` or `--cli clankers`) and rejects malformed or mismatched JSON responses
+before downstream automation can use them.
 
 Use `changebot review-fetch --config <exported-config.json> --change-request <id>
 --output <review-input.json>` to fetch bounded Forgejo/Gitea or GitHub review metadata and
@@ -34,7 +37,7 @@ diff observations into neutral `CodeReviewInput`; it validates config and bounds
 before token resolution. Use `changebot review --input <review-input.json>
 --config <exported-config.json> --dry-run` to plan review-side shell runs from
 bounded neutral change-request observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
-`--hermes-execute` runs the bounded Hermes client, and `--publish-dry-run`
+`--hermes-execute` runs the selected bounded reasoning CLI client, and `--publish-dry-run`
 validates neutral review comment/summary effects without provider calls or token
 resolution. `changebot review-orchestrate --config <exported-config.json>
 --state-dir <dir> (--input <review-input.json> | --change-request <id>)` writes

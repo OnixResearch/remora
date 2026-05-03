@@ -18,8 +18,8 @@ use changebot_std::{
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgeClient,
     ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
     GitWorktreeIsolationRequest, HermesCliClient, HermesCliConfig, HermesClient,
-    InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport, ReviewCommentResult,
-    ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
+    InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport, ReasoningCliProfile,
+    ReviewCommentResult, ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
     build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
@@ -1549,6 +1549,7 @@ fn run_hermes(args: &[String]) -> Result<String> {
     client.validate_request(&request)?;
     let report = run_hermes_request(
         &client,
+        client.command_template_name(),
         &request,
         if is_dry_run {
             HermesStageMode::DryRun
@@ -1561,15 +1562,16 @@ fn run_hermes(args: &[String]) -> Result<String> {
 
 fn run_hermes_request(
     client: &impl HermesClient,
+    command: &str,
     request: &HermesRequest,
     mode: HermesStageMode,
 ) -> Result<HermesAskReport> {
     match mode {
         HermesStageMode::DryRun => Ok(HermesAskReport {
-            command: "hermes".to_owned(),
+            command: command.to_owned(),
             mode: "dry-run".to_owned(),
             purpose: request.purpose,
-            status: "request validated; Hermes was not invoked".to_owned(),
+            status: format!("request validated; {command} was not invoked"),
             raw_response: None,
             validated_summary: None,
             typed_response: None,
@@ -1577,7 +1579,7 @@ fn run_hermes_request(
         HermesStageMode::Execute => {
             let response = client.ask(request)?;
             Ok(HermesAskReport {
-                command: "hermes".to_owned(),
+                command: command.to_owned(),
                 mode: "execute".to_owned(),
                 purpose: request.purpose,
                 status: "validated".to_owned(),
@@ -1606,6 +1608,9 @@ fn hermes_cli_config_from_options(
     let mut config = HermesCliConfig::default_for_bounds(bounds);
     if let Some(binary) = options.string_value("--binary") {
         config.binary = binary.to_owned();
+    }
+    if let Some(cli) = options.string_value("--cli") {
+        config.command_template = ReasoningCliProfile::parse(cli)?.command_template();
     }
     config.model = options.string_value("--model").map(str::to_owned);
     config.provider = options.string_value("--provider").map(str::to_owned);
@@ -1786,7 +1791,12 @@ fn run_hermes_stage(
     let mut reports = Vec::with_capacity(requests.requests.len());
     for artifact in &requests.requests {
         client.validate_request(&artifact.request)?;
-        reports.push(run_hermes_request(client, &artifact.request, mode)?);
+        reports.push(run_hermes_request(
+            client,
+            client.command_template_name(),
+            &artifact.request,
+            mode,
+        )?);
     }
     Ok(HermesStageReport {
         command: "orchestrate".to_owned(),
@@ -2560,7 +2570,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -3301,7 +3311,33 @@ mod tests {
 
         assert!(output.contains("\"command\": \"hermes\""));
         assert!(output.contains("\"mode\": \"dry-run\""));
-        assert!(output.contains("Hermes was not invoked"));
+        assert!(output.contains("hermes was not invoked"));
+        assert!(output.contains("\"typed_response\": null"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_dry_run_reports_selected_clankers_profile_without_invoking_cli() -> Result<()> {
+        let path = write_temp_json(
+            "changebot-cli-clankers-request.json",
+            &sample_hermes_request(),
+        )?;
+        let args = string_args(&[
+            "hermes",
+            "--request",
+            &path.display().to_string(),
+            "--dry-run",
+            "--cli",
+            "clankers",
+            "--binary",
+            "./clankers",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&path);
+
+        assert!(output.contains("\"command\": \"clankers\""));
+        assert!(output.contains("clankers was not invoked"));
         assert!(output.contains("\"typed_response\": null"));
         Ok(())
     }
@@ -3557,7 +3593,7 @@ mod tests {
         assert!(requests.contains("\"request_count\": 1"));
         assert!(requests.contains("\"AssessUpdateRisk\""));
         assert!(report.contains("\"mode\": \"dry-run\""));
-        assert!(report.contains("Hermes was not invoked"));
+        assert!(report.contains("hermes was not invoked"));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
