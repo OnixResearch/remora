@@ -35,6 +35,11 @@ let { OperatorConfig } = import "schema.ncl" in
     auto_merge = false,
     patch_series = true,
   },
+  publication = {
+    enabled = false,
+    provider = null,
+    forgejo = null,
+  },
   review = {
     tone = "concise, evidence-backed, forge-neutral, actionable",
     min_confidence_to_comment = 80,

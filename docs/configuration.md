@@ -31,6 +31,8 @@ changebot plan --input plan-input.json --config /tmp/changebot-config.json
 
 ## Boundary rule
 
-Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, review tone, and verification gates. The exported JSON is still validated by Rust before use.
+Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, review tone, and verification gates. The exported JSON is still validated by Rust before use.
+
+Provider publication defaults to disabled. To publish to Forgejo/Gitea, an exported policy must explicitly set `publication.enabled = true`, choose `provider = "Forgejo"` or `"Gitea"`, and provide the `publication.forgejo` API base URL, repository identity, branches, token environment variable name, and response byte bound. Disabled publication must leave provider configuration null so Changebot does not infer ambient forge defaults.
 
 Nickel must not replace `changebot-core` validation for Hermes responses, planning invariants, capability checks, or bounded fail-closed behavior.

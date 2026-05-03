@@ -55,8 +55,33 @@ struct OperatorConfig {
     bounds: RunBounds,
     update_policy: UpdatePolicy,
     forge_capabilities: ForgeCapabilities,
+    publication: ProviderPublicationPolicy,
     review: ReviewOperatorPolicy,
     grouping: GroupingPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ProviderPublicationPolicy {
+    enabled: bool,
+    provider: Option<ProviderKind>,
+    forgejo: Option<ForgejoPublicationConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ProviderKind {
+    Forgejo,
+    Gitea,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ForgejoPublicationConfig {
+    api_base_url: String,
+    owner: String,
+    repository: String,
+    base_branch: String,
+    head_branch: String,
+    token_env: String,
+    max_response_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +399,7 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
             "at least one verification command is required",
         );
     }
+    validate_provider_publication_policy(&config.publication)?;
     if config.review.tone.is_empty() {
         return invalid_policy("review.tone", "review tone must not be empty");
     }
@@ -400,6 +426,78 @@ fn validate_operator_config(config: &OperatorConfig) -> Result<()> {
             "grouping.separate_security_updates",
             "grouping and update policy must agree on security update isolation",
         );
+    }
+    Ok(())
+}
+
+fn validate_provider_publication_policy(policy: &ProviderPublicationPolicy) -> Result<()> {
+    if !policy.enabled {
+        if policy.provider.is_some() || policy.forgejo.is_some() {
+            return invalid_policy(
+                "publication",
+                "disabled publication must not include provider configuration",
+            );
+        }
+        return Ok(());
+    }
+
+    let Some(provider) = policy.provider else {
+        return invalid_policy(
+            "publication.provider",
+            "enabled publication requires a provider",
+        );
+    };
+    let Some(config) = policy.forgejo.as_ref() else {
+        return invalid_policy(
+            "publication.forgejo",
+            "enabled Forgejo/Gitea publication requires explicit configuration",
+        );
+    };
+    match provider {
+        ProviderKind::Forgejo | ProviderKind::Gitea => validate_forgejo_publication_config(config),
+    }
+}
+
+fn validate_forgejo_publication_config(config: &ForgejoPublicationConfig) -> Result<()> {
+    validate_non_empty_cli("publication.forgejo.api_base_url", &config.api_base_url)?;
+    if !(config.api_base_url.starts_with("https://") || config.api_base_url.starts_with("http://"))
+    {
+        return invalid_policy(
+            "publication.forgejo.api_base_url",
+            "API base URL must start with http:// or https://",
+        );
+    }
+    if config.api_base_url.contains('?') || config.api_base_url.contains('#') {
+        return invalid_policy(
+            "publication.forgejo.api_base_url",
+            "API base URL must not include query or fragment",
+        );
+    }
+    validate_url_segment_cli("publication.forgejo.owner", &config.owner)?;
+    validate_url_segment_cli("publication.forgejo.repository", &config.repository)?;
+    validate_non_empty_cli("publication.forgejo.base_branch", &config.base_branch)?;
+    validate_non_empty_cli("publication.forgejo.head_branch", &config.head_branch)?;
+    validate_non_empty_cli("publication.forgejo.token_env", &config.token_env)?;
+    if config.max_response_bytes == 0 {
+        return invalid_policy(
+            "publication.forgejo.max_response_bytes",
+            "max response bytes must be positive",
+        );
+    }
+    Ok(())
+}
+
+fn validate_url_segment_cli(field: &'static str, value: &str) -> Result<()> {
+    validate_non_empty_cli(field, value)?;
+    if value.contains('/') || value.contains('?') || value.contains('#') {
+        return invalid_policy(field, "must be a single URL path segment");
+    }
+    Ok(())
+}
+
+fn validate_non_empty_cli(field: &'static str, value: &str) -> Result<()> {
+    if value.trim() != value || value.is_empty() {
+        return invalid_policy(field, "must be non-empty without surrounding whitespace");
     }
     Ok(())
 }
@@ -485,6 +583,11 @@ mod tests {
             bounds: RunBounds::conservative_default(),
             update_policy: default_update_policy(),
             forge_capabilities: ForgeCapabilities::plain_git(),
+            publication: ProviderPublicationPolicy {
+                enabled: false,
+                provider: None,
+                forgejo: None,
+            },
             review: ReviewOperatorPolicy {
                 tone: "concise, evidence-backed, forge-neutral".to_owned(),
                 min_confidence_to_comment: 80,
@@ -603,6 +706,77 @@ mod tests {
         let error = run_cli(&args);
         let _ = fs::remove_file(&temp_path);
         assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn config_accepts_explicit_forgejo_publication() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::Forgejo),
+            forgejo: Some(ForgejoPublicationConfig {
+                api_base_url: "https://forge.example".to_owned(),
+                owner: "acme".to_owned(),
+                repository: "project".to_owned(),
+                base_branch: "main".to_owned(),
+                head_branch: "changebot/update".to_owned(),
+                token_env: "CHANGEBOT_FORGEJO_TOKEN".to_owned(),
+                max_response_bytes: 16384,
+            }),
+        };
+
+        validate_operator_config(&config)
+    }
+
+    #[test]
+    fn config_rejects_ambient_publication_defaults() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: false,
+            provider: Some(ProviderKind::Forgejo),
+            forgejo: None,
+        };
+
+        let error = validate_operator_config(&config).err().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "expected disabled publication with provider to fail".to_owned(),
+            }
+        })?;
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication",
+                reason: "disabled publication must not include provider configuration".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_enabled_publication_without_provider_config() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::Gitea),
+            forgejo: None,
+        };
+
+        let error = validate_operator_config(&config).err().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "expected missing forgejo config to fail".to_owned(),
+            }
+        })?;
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.forgejo",
+                reason: "enabled Forgejo/Gitea publication requires explicit configuration"
+                    .to_owned(),
+            }
+        );
         Ok(())
     }
 

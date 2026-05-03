@@ -12,7 +12,7 @@
 
 ## Phase 3: CLI / Policy Wiring
 
-- [ ] Extend repo-local Nickel/runtime policy and CLI validation for explicit provider selection and publication enablement without ambient defaults. Covers `r[forge-integration.provider-publication-safety.scenario.explicit-enablement]`.
+- [x] Extend repo-local Nickel/runtime policy and CLI validation for explicit provider selection and publication enablement without ambient defaults. Covers `r[forge-integration.provider-publication-safety.scenario.explicit-enablement]`.
 - [ ] Wire guarded execution reports with prepared ChangeRequest draft evidence into an explicit publish path that refuses missing checks or missing commit evidence. Covers `r[dependency-updates.publish-prepared-change-request]`.
 - [ ] Update operator docs with Forgejo/Gitea configuration, dry-run-first guidance, and secret handling constraints.
 

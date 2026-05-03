@@ -32,6 +32,27 @@ let PublicationMode =
     (std.contract.from_predicate (fun value => value == "PatchSeries")),
   ]
 in
+let ProviderKind =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == null)),
+    (std.contract.from_predicate (fun value => value == "Forgejo")),
+    (std.contract.from_predicate (fun value => value == "Gitea")),
+  ]
+in
+let ForgejoPublicationConfig =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == null)),
+    {
+      api_base_url | NonEmptyString,
+      owner | NonEmptyString,
+      repository | NonEmptyString,
+      base_branch | NonEmptyString,
+      head_branch | NonEmptyString,
+      token_env | NonEmptyString,
+      max_response_bytes | Positive,
+    },
+  ]
+in
 {
   OperatorConfig = {
     bounds
@@ -69,6 +90,12 @@ in
         review_submission | Bool,
         auto_merge | Bool,
         patch_series | Bool,
+      },
+    publication
+      | {
+        enabled | Bool,
+        provider | ProviderKind,
+        forgejo | ForgejoPublicationConfig,
       },
     review
       | {
