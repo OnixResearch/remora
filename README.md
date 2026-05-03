@@ -82,7 +82,10 @@ side effects. `--hermes-dry-run` validates review `AskHermes` requests without
 launching Hermes; `--hermes-execute` runs the bounded Hermes CLI client.
 `--publish-dry-run` validates neutral review comment/summary/patch effects
 through the in-memory forge contract and does not resolve tokens or call forge
-providers.
+providers. The Forgejo/Gitea adapter also implements real provider-backed
+review comment and summary publication through bounded issue-comment requests;
+inline provider review threads remain deferred until neutral drafts carry the
+provider-specific commit/position metadata those APIs require.
 
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

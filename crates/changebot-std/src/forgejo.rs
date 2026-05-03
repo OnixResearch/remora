@@ -72,12 +72,23 @@ struct ForgejoCreateChangeRequestBody {
     draft: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ForgejoCommentBody {
+    body: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ForgejoCreateChangeRequestResponse {
     id: serde_json::Value,
     html_url: String,
     #[serde(default)]
     draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoCommentResponse {
+    id: serde_json::Value,
+    html_url: String,
 }
 
 pub struct ForgejoForgeClient<T> {
@@ -219,6 +230,91 @@ pub fn build_create_change_request(
     })
 }
 
+pub fn build_review_comment_request(
+    config: &ForgejoAdapterConfig,
+    comment: &ReviewCommentDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_comment_capability(config.capabilities)?;
+    validate_path_segment(
+        "review_comment.change_request_id",
+        &comment.change_request_id,
+    )?;
+    validate_text("review_comment.file_path", &comment.file_path)?;
+    validate_text("review_comment.body", &comment.body)?;
+    let body = ForgejoCommentBody {
+        body: format_review_comment_body(comment)?,
+    };
+    build_issue_comment_request(config, &comment.change_request_id, &body, token)
+}
+
+pub fn build_review_summary_request(
+    config: &ForgejoAdapterConfig,
+    summary: &ReviewSummaryDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    config.validate()?;
+    validate_comment_capability(config.capabilities)?;
+    validate_path_segment(
+        "review_summary.change_request_id",
+        &summary.change_request_id,
+    )?;
+    validate_text("review_summary.body", &summary.body)?;
+    let body = ForgejoCommentBody {
+        body: format!(
+            "Changebot review summary ({} findings)\n\n{}",
+            summary.finding_count, summary.body
+        ),
+    };
+    build_issue_comment_request(config, &summary.change_request_id, &body, token)
+}
+
+fn build_issue_comment_request(
+    config: &ForgejoAdapterConfig,
+    change_request_id: &str,
+    body: &ForgejoCommentBody,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    let body = serde_json::to_string(body).map_err(|error| Error::InvalidPolicy {
+        field: "forgejo.request.body",
+        reason: error.to_string(),
+    })?;
+    Ok(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/issues/{}/comments",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            change_request_id
+        ),
+        headers: vec![
+            HttpHeader {
+                name: AUTHORIZATION_HEADER.to_owned(),
+                value: token.authorization_value(),
+            },
+            HttpHeader {
+                name: "content-type".to_owned(),
+                value: "application/json".to_owned(),
+            },
+        ],
+        body,
+    })
+}
+
+fn format_review_comment_body(comment: &ReviewCommentDraft) -> Result<String> {
+    let location = match comment.line_range {
+        Some(range) => format!("{}:{}-{}", comment.file_path, range.start, range.end),
+        None => comment.file_path.clone(),
+    };
+    validate_text("review_comment.location", &location)?;
+    Ok(format!(
+        "Changebot review comment on `{location}` ({:?})\n\n{}",
+        comment.severity, comment.body
+    ))
+}
+
 pub fn send_bounded(
     config: &ForgejoAdapterConfig,
     transport: &dyn HttpTransport,
@@ -313,6 +409,15 @@ fn validate_capabilities(capabilities: ForgeCapabilities) -> Result<()> {
     Ok(())
 }
 
+fn validate_comment_capability(capabilities: ForgeCapabilities) -> Result<()> {
+    if !capabilities.comments {
+        return Err(Error::CapabilityMismatch {
+            capability: "comments",
+        });
+    }
+    Ok(())
+}
+
 fn validate_publication_mode(capabilities: ForgeCapabilities, mode: PublicationMode) -> Result<()> {
     match mode {
         PublicationMode::DraftChangeRequest => {
@@ -360,6 +465,25 @@ pub fn parse_create_change_request_response(
         id: forgejo_id_to_string(&parsed.id)?,
         url: parsed.html_url,
         is_draft: parsed.draft,
+    })
+}
+
+pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCommentResult> {
+    if response.status < 200 || response.status > 299 {
+        return Err(Error::InvalidPolicy {
+            field: "forgejo.response.status",
+            reason: format!("provider returned non-success status {}", response.status),
+        });
+    }
+    let parsed: ForgejoCommentResponse =
+        serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
+            field: "forgejo.response.body",
+            reason: error.to_string(),
+        })?;
+    validate_text("forgejo.response.html_url", &parsed.html_url)?;
+    Ok(ReviewCommentResult {
+        id: forgejo_id_to_string(&parsed.id)?,
+        url: parsed.html_url,
     })
 }
 
@@ -485,21 +609,45 @@ where
 
     fn post_review_comment(
         &self,
-        _repository: &RepositoryRef,
-        _comment: &ReviewCommentDraft,
+        repository: &RepositoryRef,
+        comment: &ReviewCommentDraft,
     ) -> Result<ReviewCommentResult> {
-        Err(Error::CapabilityMismatch {
-            capability: "review_comments",
-        })
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        validate_comment_capability(self.config.capabilities)?;
+        validate_path_segment(
+            "review_comment.change_request_id",
+            &comment.change_request_id,
+        )?;
+        validate_text("review_comment.file_path", &comment.file_path)?;
+        validate_text("review_comment.body", &comment.body)?;
+        let token = self.config.token.resolve()?;
+        let request = build_review_comment_request(&self.config, comment, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        parse_review_comment_response(&response)
     }
 
     fn submit_review(
         &self,
-        _repository: &RepositoryRef,
-        _summary: &ReviewSummaryDraft,
+        repository: &RepositoryRef,
+        summary: &ReviewSummaryDraft,
     ) -> Result<ReviewSubmissionResult> {
-        Err(Error::CapabilityMismatch {
-            capability: "review_submission",
+        self.config.validate()?;
+        validate_repository(&self.config, repository)?;
+        validate_comment_capability(self.config.capabilities)?;
+        validate_path_segment(
+            "review_summary.change_request_id",
+            &summary.change_request_id,
+        )?;
+        validate_text("review_summary.body", &summary.body)?;
+        let token = self.config.token.resolve()?;
+        let request = build_review_summary_request(&self.config, summary, &token)?;
+        let response = send_bounded(&self.config, &self.transport, &request)?;
+        let comment = parse_review_comment_response(&response)?;
+        Ok(ReviewSubmissionResult {
+            id: comment.id,
+            url: comment.url,
+            finding_count: summary.finding_count,
         })
     }
 
@@ -519,7 +667,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use changebot_core::BranchName;
+    use changebot_core::{BranchName, LineRange, ReviewSeverity};
 
     fn config() -> ForgejoAdapterConfig {
         ForgejoAdapterConfig {
@@ -552,6 +700,24 @@ mod tests {
             body: "Prepared by guarded isolated execution.".to_owned(),
             branch_name: "changebot/update".to_owned(),
             mode: PublicationMode::DraftChangeRequest,
+        }
+    }
+
+    fn review_comment() -> ReviewCommentDraft {
+        ReviewCommentDraft {
+            change_request_id: "7".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line_range: Some(LineRange { start: 3, end: 4 }),
+            body: "Preserve the explicit output bound.".to_owned(),
+            severity: ReviewSeverity::Warning,
+        }
+    }
+
+    fn review_summary() -> ReviewSummaryDraft {
+        ReviewSummaryDraft {
+            change_request_id: "7".to_owned(),
+            body: "Changebot found one bounded review item.".to_owned(),
+            finding_count: 1,
         }
     }
 
@@ -855,6 +1021,146 @@ mod tests {
             Error::InvalidPolicy {
                 field: "forgejo.response.body",
                 reason: "missing field `id` at line 1 column 57".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_comment_mapping_uses_issue_comment_endpoint() -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_review_comment_request(&config, &review_comment(), &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://forge.example/api/v1/repos/acme/project/issues/7/comments"
+        );
+        let body: ForgejoCommentBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        assert!(body.body.contains("src/lib.rs:3-4"));
+        assert!(body.body.contains("Preserve the explicit output bound."));
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_posts_review_comment_and_maps_neutral_result()
+    -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config, transport);
+
+        let result = client
+            .post_review_comment(&repository(), &review_comment())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "11");
+        assert_eq!(
+            result.url,
+            "https://forge.example/acme/project/issues/7#comment-11"
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn forge_client_submits_review_summary_as_provider_comment() -> core::result::Result<(), String>
+    {
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":12,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-12\"}".to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config(), transport);
+
+        let result = client
+            .submit_review(&repository(), &review_summary())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(result.id, "12");
+        assert_eq!(result.finding_count, 1);
+        let body: ForgejoCommentBody = {
+            let requests = client.transport.requests.borrow();
+            let request = requests
+                .first()
+                .ok_or_else(|| "expected recorded request".to_owned())?;
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?
+        };
+        assert!(body.body.contains("Changebot review summary (1 findings)"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publication_rejects_comment_capability_before_sending()
+    -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.comments = false;
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config, transport);
+
+        let error = client
+            .post_review_comment(&repository(), &review_comment())
+            .err()
+            .ok_or_else(|| "expected unsupported comments".to_owned())?;
+        assert_eq!(
+            error,
+            Error::CapabilityMismatch {
+                capability: "comments",
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn review_publication_rejects_missing_token_before_sending() -> core::result::Result<(), String>
+    {
+        let mut config = config();
+        config.token = ForgejoTokenSource::Env {
+            name: "CHANGEBOT_TEST_FORGEJO_REVIEW_TOKEN_SHOULD_NOT_EXIST".to_owned(),
+        };
+        let transport = RecordingTransport::new(HttpResponse {
+            status: 201,
+            body: "{\"id\":11,\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}".to_owned(),
+        });
+        let client = ForgejoForgeClient::new(config, transport);
+
+        let error = client
+            .submit_review(&repository(), &review_summary())
+            .err()
+            .ok_or_else(|| "expected missing credentials".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.token.env",
+                reason: "environment variable is not set".to_owned(),
+            }
+        );
+        assert_eq!(client.transport.requests.borrow().len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_review_comment_response_fails_closed() -> core::result::Result<(), String> {
+        let response = HttpResponse {
+            status: 201,
+            body: "{\"html_url\":\"https://forge.example/acme/project/issues/7#comment-11\"}"
+                .to_owned(),
+        };
+        let error = parse_review_comment_response(&response)
+            .err()
+            .ok_or_else(|| "expected malformed response".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "forgejo.response.body",
+                reason: "missing field `id` at line 1 column 69".to_owned(),
             }
         );
         Ok(())

@@ -33,7 +33,10 @@ Use `changebot review --input <review-input.json> --config <exported-config.json
 observations. `--hermes-dry-run` validates extracted review `AskHermes` requests,
 `--hermes-execute` runs the bounded Hermes client, and `--publish-dry-run`
 validates neutral review comment/summary effects without provider calls or token
-resolution.
+resolution. The Forgejo/Gitea shell adapter can publish neutral review comments
+and summaries as bounded authenticated issue-thread comments after Rust-side
+validation; inline provider review threads are deferred until the neutral input
+contains provider-specific commit/position metadata.
 
 When enabling Forgejo/Gitea publication, set only the environment variable name
 in Nickel, for example `token_env = "CHANGEBOT_FORGE_TOKEN"`. Keep the token
