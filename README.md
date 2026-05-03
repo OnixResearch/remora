@@ -22,6 +22,12 @@ changebot plan --input plan-input.json --config /tmp/changebot-config.json
 See [`docs/configuration.md`](docs/configuration.md) for the boundary between
 Nickel policy and Rust core validation.
 
+## Hermes plugin status
+
+Changebot is CLI/service-first. A Hermes plugin is deferred until real operator
+runs expose a concrete first-class UX or integration gap. See
+[`docs/hermes-plugin-decision.md`](docs/hermes-plugin-decision.md).
+
 ## Development
 
 ```bash

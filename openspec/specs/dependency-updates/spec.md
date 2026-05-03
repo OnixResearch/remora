@@ -1,0 +1,126 @@
+# dependency-updates Specification
+
+## Purpose
+TBD - created by archiving change define-hermes-changebot-architecture. Update Purpose after archive.
+## Requirements
+### Requirement: Manifest Discovery Observations [r[dependency-updates.manifest-discovery]]
+
+The system SHALL represent dependency manifests as neutral observations containing ecosystem, manifest path, dependency declarations, lockfile relationship, and parser diagnostics.
+
+#### Scenario: Discovery is separated from planning [r[dependency-updates.manifest-discovery.scenario.discovery-observations]]
+
+- GIVEN a shell adapter scans a repository filesystem
+- WHEN it finds supported manifests
+- THEN it returns manifest observations to the core
+- AND the core plans from those observations without reading files directly
+
+#### Scenario: Unsupported manifest is preserved [r[dependency-updates.manifest-discovery.scenario.unsupported-manifest]]
+
+- GIVEN a repository contains an unsupported manifest type
+- WHEN discovery reports it
+- THEN the core records the unsupported manifest as a diagnostic
+- AND it does not silently ignore the repository state
+
+### Requirement: Update Planning [r[dependency-updates.update-planning]]
+
+The core MUST plan dependency updates from observations, policy, and explicitly supplied release metadata. Plans SHALL include update candidates, grouping decisions, required checks, risk classification, and effect descriptions.
+
+#### Scenario: Minor update plan [r[dependency-updates.update-planning.scenario.minor-update]]
+
+- GIVEN a dependency with a newer compatible minor version and passing policy constraints
+- WHEN planning evaluates the candidate
+- THEN the plan includes a bounded update proposal
+- AND required checks are attached before any change request can be opened
+
+#### Scenario: Major update escalation [r[dependency-updates.update-planning.scenario.major-update-escalation]]
+
+- GIVEN a dependency with a major-version update
+- WHEN policy requires agent or human review for major updates
+- THEN the plan emits a Hermes review or escalation effect
+- AND it does not auto-apply the update until the review result is accepted
+
+### Requirement: Check Policy [r[dependency-updates.check-policy]]
+
+The system MUST select verification commands from explicit project policy and detected ecosystem capabilities rather than hidden defaults.
+
+#### Scenario: Checks are required before publication [r[dependency-updates.check-policy.scenario.required-before-change-request]]
+
+- GIVEN an update branch has been generated
+- WHEN the shell prepares to open or update a change request
+- THEN required checks from the plan have run or are recorded as intentionally unavailable
+- AND failed checks prevent automatic publication unless policy explicitly allows draft publication
+
+### Requirement: Executable Update Effects [r[dependency-updates.executable-update-effects]]
+
+The shell MUST translate dependency update effects into bounded executable command plans before any non-dry-run workspace mutation is allowed. Direct workspace mutation MUST remain disabled for guarded execution. When executing a preflighted plan, the CLI MUST require an explicit isolated Git worktree, MUST record bounded setup, effect, and cleanup command results, MUST preserve a bounded changed-file and diff-stat summary before cleanup, MUST prepare a deterministic Git commit for changed isolated worktrees when change request draft data is present, MUST prepare forge-neutral change request draft data from verified execution evidence without publishing it, and MUST attempt configured cleanup after setup or effect failure.
+
+#### Scenario: Dry-run explains local update commands [r[dependency-updates.executable-update-effects.scenario.dry-run-commands]]
+
+- GIVEN a dependency update plan with a Cargo update branch effect, check effect, and patch-series effect
+- WHEN `changebot apply --dry-run` evaluates the plan
+- THEN it reports the Git branch command, Cargo update commands, check commands, patch-series command, and any forge-neutral change request draft preparation that would run
+- AND Hermes, escalation, and concrete review publication effects remain explicitly deferred until concrete clients are configured
+
+#### Scenario: Preflight blocks unsafe execution [r[dependency-updates.executable-update-effects.scenario.preflight-blocks]]
+
+- GIVEN an executable command plan that would mutate the workspace
+- WHEN the shell evaluates execution preflight
+- THEN it checks git availability, cargo availability when Cargo commands are present, Git repository detection, clean worktree state for direct workspace mutation, isolated worktree target safety when requested, and deferred client requirements
+- AND it reports a structured blocked status instead of allowing execution when any required preflight check fails
+
+#### Scenario: Unsupported executable update fails closed [r[dependency-updates.executable-update-effects.scenario.unsupported-update]]
+
+- GIVEN an executable update branch effect containing an unsupported ecosystem or unsafe manifest path
+- WHEN the shell builds executable command plans
+- THEN it returns a structured policy error
+- AND it does not produce a command that could mutate the workspace
+
+#### Scenario: Isolated worktree planning protects the operator checkout [r[dependency-updates.executable-update-effects.scenario.isolated-worktree]]
+
+- GIVEN an executable update plan and an explicit isolated Git worktree path
+- WHEN `changebot apply --dry-run` builds the execution plan
+- THEN it reports setup commands for `git worktree add`, runs mutating package commands in the isolated worktree path, and reports cleanup commands when cleanup is enabled
+- AND it fails closed when the worktree target already exists or the base ref cannot be resolved
+
+#### Scenario: Command runner records bounded phase results [r[dependency-updates.executable-update-effects.scenario.command-runner]]
+
+- GIVEN a preflight-ready executable command plan with setup, effect, and cleanup commands
+- WHEN the shell executes the plan
+- THEN it records each command result with phase, exit status, exit code, and bounded stdout/stderr byte counts
+- AND it marks oversized output, timed-out commands, and non-zero exits as failed execution
+- AND it attempts cleanup commands after setup or effect failure before returning the final run status
+
+#### Scenario: Guarded CLI execution is isolated [r[dependency-updates.executable-update-effects.scenario.guarded-isolated-execution]]
+
+- GIVEN an executable update plan and `changebot apply --execute`
+- WHEN the operator omits `--isolated-worktree`
+- THEN the CLI fails closed before running commands
+- AND when an isolated worktree is provided and preflight is ready, the CLI runs setup/effect/cleanup through the bounded command runner and returns a structured execution report
+- AND it includes a bounded changed-file list, diff stat, deterministic prepared commit metadata, and prepared forge-neutral change request drafts captured before isolated worktree cleanup
+
+#### Scenario: Isolated Cargo update execution mutates lockfiles and runs checks [r[dependency-updates.executable-update-effects.scenario.real-cargo-update]]
+
+- GIVEN a Cargo update branch effect and a check effect against a repository with a Cargo lockfile
+- WHEN guarded isolated execution runs the plan
+- THEN the shell executes `cargo update --manifest-path ... --package ... --precise ...` in the isolated worktree
+- AND it runs configured check commands after the update command
+- AND the execution report records the changed lockfile, prepared Git commit metadata, and prepared change request draft evidence before cleanup
+
+#### Scenario: Change request drafts are prepared from execution evidence [r[dependency-updates.executable-update-effects.scenario.change-request-draft-evidence]]
+
+- GIVEN guarded isolated execution succeeds with an `OpenChangeRequest` effect and workspace changes
+- WHEN the shell prepares local publication evidence
+- THEN it creates one deterministic Git commit on the requested update branch before cleanup
+- AND the execution report includes the commit id, branch name, subject, and committed file count
+- AND each prepared forge-neutral draft includes the commit id and prepared branch evidence without publishing to a provider-specific forge
+
+### Requirement: Update Grouping [r[dependency-updates.update-grouping]]
+
+The core SHALL group updates according to explicit policy, ecosystem compatibility, risk level, and configured batch limits.
+
+#### Scenario: Security update isolation [r[dependency-updates.update-grouping.scenario.security-isolation]]
+
+- GIVEN a security update and several routine updates
+- WHEN grouping policy marks security updates as isolated
+- THEN the security update is planned in its own change request
+- AND routine updates are planned separately within configured batch limits

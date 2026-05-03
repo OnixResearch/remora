@@ -33,7 +33,7 @@
 - [x] Add a changebot operator skill or project policy file describing update grouping, review tone, verification expectations, and escalation rules. Covers `r[hermes-orchestration.skill-policy]` with `docs/operator-policy.md` and README guidance for Hermes cron usage.
 - [x] Add Hermes prompt/response schema validation for release-note synthesis, risk assessment, diff review, failing-check repair, suggested patches, and change-request descriptions. Covers `r[hermes-orchestration.validated-effects]` with typed core response models, purpose/variant checks, bounds validation, and invalid-path tests.
 - [x] Add Nickel-backed operator/runtime policy export and Rust CLI validation. Covers `r[hermes-orchestration.nickel-policy]` with typed Nickel contracts for bounds, grouping, forge capabilities, and review policy, plus `changebot config --input` and `plan --config` validation.
-- [ ] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap.
+- [x] Decide whether a Hermes plugin is justified only after CLI + cron + skill workflows expose a concrete UX gap. Decision: deferred; documented in `docs/hermes-plugin-decision.md` with CLI/service coverage, plugin justification criteria, boundaries, and revisit triggers. Covers `r[hermes-orchestration.plugin-deferred]`.
 
 ## Phase 5: Verification
 

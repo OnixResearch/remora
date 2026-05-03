@@ -1,0 +1,86 @@
+# hermes-orchestration Specification
+
+## Purpose
+TBD - created by archiving change define-hermes-changebot-architecture. Update Purpose after archive.
+## Requirements
+### Requirement: CLI-Service First Integration [r[hermes-orchestration.cli-service-first]]
+
+`changebot` SHALL expose CLI/service commands that can run without a Hermes plugin. Hermes cron and external schedulers SHALL be able to invoke those commands directly.
+
+#### Scenario: Cron invokes scan [r[hermes-orchestration.cli-service-first.scenario.cron-scan]]
+
+- GIVEN a configured repository set and schedule
+- WHEN Hermes cron invokes `changebot scan` or an equivalent command
+- THEN the command produces a bounded report of planned, applied, skipped, and escalated updates
+- AND it does not require an installed Hermes plugin
+
+### Requirement: Hermes Skill Policy [r[hermes-orchestration.skill-policy]]
+
+The system MUST support a Hermes skill or project policy artifact that describes operator preferences, grouping rules, review tone, verification commands, and escalation criteria.
+
+#### Scenario: Skill guides human-facing review [r[hermes-orchestration.skill-policy.scenario.review-guidance]]
+
+- GIVEN the shell asks Hermes to draft a change-request description
+- WHEN a changebot operator skill is loaded
+- THEN the prompt includes update policy, verification expectations, and review tone
+- AND the generated description is validated before publication
+
+### Requirement: Hermes Calls as Validated Effects [r[hermes-orchestration.validated-effects]]
+
+Hermes interactions MUST be represented as shell-executed effects with bounded context, explicit purpose, and validated response schemas for dependency updates, code review, CI failure triage, and patch suggestions.
+
+#### Scenario: Release note synthesis [r[hermes-orchestration.validated-effects.scenario.release-note-synthesis]]
+
+- GIVEN release notes and changelog excerpts within configured size limits
+- WHEN the core requests release-note synthesis
+- THEN the shell calls Hermes with an explicit schema
+- AND malformed or missing fields become structured shell observations instead of trusted decisions
+
+#### Scenario: Diff review synthesis [r[hermes-orchestration.validated-effects.scenario.diff-review-synthesis]]
+
+- GIVEN diff observations, deterministic findings, and repository policy within configured context limits
+- WHEN the core requests Hermes-assisted review
+- THEN the shell calls Hermes with an explicit review schema
+- AND only validated findings can become review comments, summaries, or patch-series observations
+
+#### Scenario: Failing-check repair [r[hermes-orchestration.validated-effects.scenario.failing-check-repair]]
+
+- GIVEN an update branch with failed checks
+- WHEN policy allows Hermes repair attempts
+- THEN the plan includes a bounded repair effect with maximum attempts and allowed files
+- AND the shell records the repair transcript and check evidence
+
+### Requirement: Nickel Operator Policy [r[hermes-orchestration.nickel-policy]]
+
+The system MUST support repo-local Nickel policy for external operator configuration while preserving Rust validation for core invariants and untrusted Hermes outputs.
+
+#### Scenario: Nickel exports runtime policy [r[hermes-orchestration.nickel-policy.scenario.export-runtime-policy]]
+
+- GIVEN a repo-local Nickel policy file with bounds, grouping, forge capabilities, verification gates, and review tone
+- WHEN the operator exports it to JSON
+- THEN the CLI validates the exported policy before using it for planning
+- AND invalid or overbroad policy fails closed before any shell effect is executed
+
+#### Scenario: Core invariants remain Rust-owned [r[hermes-orchestration.nickel-policy.scenario.core-validation]]
+
+- GIVEN Hermes responses, planning invariants, and forge capability checks
+- WHEN external policy is loaded from Nickel-exported JSON
+- THEN core validation still occurs in Rust before publication or effect execution
+- AND Nickel does not become a dependency of the deterministic `changebot-core` hot path
+
+### Requirement: Plugin Deferred Until UX Gap [r[hermes-orchestration.plugin-deferred]]
+
+A Hermes plugin MUST remain optional until CLI + cron + skill workflows reveal a concrete first-class UX or tool integration gap.
+
+#### Scenario: Plugin not required for first implementation [r[hermes-orchestration.plugin-deferred.scenario.not-required-initially]]
+
+- GIVEN the first implementation milestone
+- WHEN scheduling, planning, applying, and reporting are implemented
+- THEN they are available through CLI/service commands
+- AND plugin installation is not required
+
+#### Scenario: Plugin justified by concrete gap [r[hermes-orchestration.plugin-deferred.scenario.justified-later]]
+
+- GIVEN operators need dashboard panels, native Hermes commands, webhook registration, or custom tools not practical through the CLI
+- WHEN the gap is documented with user workflows
+- THEN a plugin design can be proposed without moving core business logic into the plugin

@@ -25,7 +25,21 @@ changebot apply --plan <plan.json> --dry-run
 changebot report --plan <plan.json>
 ```
 
-Until concrete Git/forge/check clients are configured, `apply` MUST remain dry-run only.
+Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
+
+## Hermes plugin decision
+
+A Hermes plugin is intentionally deferred. Routine operation MUST use the CLI,
+repo-local operator policy, Nickel-exported runtime policy, and Hermes cron
+orchestration unless a future proposal documents a concrete UX or integration gap.
+
+Do not require a plugin for scan, plan, apply, report, policy validation, or
+isolated execution. If a future plugin is proposed, it should wrap existing
+CLI/service behavior and must not move deterministic planning out of
+`changebot-core`.
+
+See [`docs/hermes-plugin-decision.md`](hermes-plugin-decision.md) for the
+current decision record and revisit criteria.
 
 ## Dependency update grouping
 
