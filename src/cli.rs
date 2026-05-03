@@ -9,10 +9,11 @@ use changebot_core::{
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgejoAdapterConfig,
-    ForgejoForgeClient, ForgejoTokenSource, GitWorktreeIsolationRequest, PatchSeriesResult,
-    PreparedPublicationReport, ReviewCommentResult, ReviewSubmissionResult, UreqHttpTransport,
-    build_command_execution_plan, build_isolated_git_worktree_execution_plan,
-    execute_command_execution_plan, publish_prepared_change_requests,
+    ForgejoForgeClient, ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest,
+    PatchSeriesResult, PreparedPublicationReport, ReviewCommentResult, ReviewSubmissionResult,
+    UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
+    build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
+    publish_prepared_change_requests,
 };
 use serde::{Deserialize, Serialize};
 
@@ -225,6 +226,14 @@ fn validate_apply_mode(
             "--execute requires an explicit isolated worktree path",
         );
     }
+    if options.string_value("--push-remote").is_some()
+        && (!should_execute || options.string_value("--isolated-worktree").is_none())
+    {
+        return invalid_policy(
+            "--push-remote",
+            "--push-remote requires apply --execute with --isolated-worktree",
+        );
+    }
     Ok(())
 }
 
@@ -245,6 +254,17 @@ fn build_apply_execution_plan(
         base_ref,
         cleanup_on_completion: !options.has_flag("--keep-worktree"),
     };
+    if let Some(remote) = options.string_value("--push-remote") {
+        return build_isolated_git_worktree_execution_plan_with_push(
+            root,
+            effects,
+            limits,
+            isolation,
+            GitPushRequest {
+                remote: remote.to_owned(),
+            },
+        );
+    }
     build_isolated_git_worktree_execution_plan(root, effects, limits, isolation)
 }
 
@@ -746,7 +766,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -847,6 +867,7 @@ mod tests {
                 effects: Vec::new(),
                 cleanup_commands: Vec::new(),
                 isolation: None,
+                git_push: None,
             },
             execution_report: Some(CommandExecutionReport {
                 status: CommandExecutionRunStatus::Succeeded,
@@ -892,6 +913,7 @@ mod tests {
                     commit_id: "abc123".to_owned(),
                     subject: "Update serde".to_owned(),
                     committed_file_count: 1,
+                    pushed_ref: None,
                 }),
                 change_request_drafts: vec![PreparedChangeRequestDraft {
                     effect_index: 2,
@@ -905,6 +927,7 @@ mod tests {
                     diff_stat_bytes: 18,
                     commit_id: Some("abc123".to_owned()),
                     prepared_branch_name: Some("changebot/update".to_owned()),
+                    pushed_ref: None,
                 }],
             }),
         }
@@ -973,6 +996,34 @@ mod tests {
             reason: error.to_string(),
         })?;
         let args = string_args(&["apply", "--plan", &temp_path.display().to_string()]);
+        let error = run_cli(&args);
+        let _ = fs::remove_file(&temp_path);
+        assert!(error.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn apply_rejects_push_remote_without_execute_isolation() -> Result<()> {
+        let temp_path = std::env::temp_dir().join("changebot-cli-apply-push-plan.json");
+        let input = changebot_core::UpdatePlan {
+            repository: default_repository(),
+            groups: Vec::new(),
+            effects: Vec::new(),
+        };
+        fs::write(&temp_path, to_json(&input)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "apply",
+            "--plan",
+            &temp_path.display().to_string(),
+            "--dry-run",
+            "--push-remote",
+            "origin",
+        ]);
         let error = run_cli(&args);
         let _ = fs::remove_file(&temp_path);
         assert!(error.is_err());

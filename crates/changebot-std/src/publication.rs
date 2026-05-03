@@ -345,6 +345,7 @@ mod tests {
                 commit_id: "abc123".to_owned(),
                 subject: "Update serde".to_owned(),
                 committed_file_count: 1,
+                pushed_ref: None,
             }),
             change_request_drafts: vec![PreparedChangeRequestDraft {
                 effect_index: 2,
@@ -358,6 +359,7 @@ mod tests {
                 diff_stat_bytes: 18,
                 commit_id: Some("abc123".to_owned()),
                 prepared_branch_name: Some("changebot/update".to_owned()),
+                pushed_ref: None,
             }],
         }
     }

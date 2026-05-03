@@ -58,10 +58,12 @@ in the process environment at runtime and must not be written to config JSON,
 plans, execution reports, docs, or logs.
 
 Operators should run `apply --dry-run` before any guarded `apply --execute`, save
-the apply JSON output, run `publish --dry-run --execution-report <apply-output>
---config <config>` to revalidate publication evidence without resolving tokens,
-and only then run `publish --execute` from the same report. Publication is
-allowed only from execution reports that contain successful check evidence,
-prepared commit evidence, and bounded changed-file evidence.
+the apply JSON output, pass `--push-remote <configured-remote-name>` only when a
+prepared branch should be pushed before publication, run `publish --dry-run
+--execution-report <apply-output> --config <config>` to revalidate publication
+evidence without resolving tokens, and only then run `publish --execute` from
+the same report. Publication is allowed only from execution reports that contain
+successful check evidence, prepared commit evidence, and bounded changed-file
+evidence; pushed-ref evidence is included only for explicit push runs.
 
 Nickel must not replace `changebot-core` validation for Hermes responses, planning invariants, capability checks, or bounded fail-closed behavior.

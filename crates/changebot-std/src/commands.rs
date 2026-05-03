@@ -31,6 +31,7 @@ pub struct CommandExecutionPlan {
     pub effects: Vec<ExecutableEffectPlan>,
     pub cleanup_commands: Vec<ExecutableCommand>,
     pub isolation: Option<GitWorktreeIsolationPlan>,
+    pub git_push: Option<GitPushPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +75,16 @@ pub struct GitWorktreeIsolationRequest {
     pub worktree_root: PathBuf,
     pub base_ref: String,
     pub cleanup_on_completion: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPushPlan {
+    pub remote: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitPushRequest {
+    pub remote: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +152,7 @@ pub struct PreparedChangeRequestDraft {
     pub diff_stat_bytes: u32,
     pub commit_id: Option<String>,
     pub prepared_branch_name: Option<String>,
+    pub pushed_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +161,16 @@ pub struct PreparedGitCommit {
     pub commit_id: String,
     pub subject: String,
     pub committed_file_count: u32,
+    pub pushed_ref: Option<PreparedGitPush>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedGitPush {
+    pub remote: String,
+    pub ref_name: String,
+    pub commit_id: String,
+    pub stdout_bytes: u32,
+    pub stderr_bytes: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +362,9 @@ fn prepare_change_request_drafts(
             diff_stat_bytes,
             commit_id: prepared_commit.map(|commit| commit.commit_id.clone()),
             prepared_branch_name: prepared_commit.map(|commit| commit.branch_name.clone()),
+            pushed_ref: prepared_commit
+                .and_then(|commit| commit.pushed_ref.as_ref())
+                .map(|push| push.ref_name.clone()),
         });
     }
     Ok(drafts)
@@ -398,12 +423,68 @@ fn prepare_isolated_git_commit(
             ),
         });
     }
+    let pushed_ref = match &plan.git_push {
+        Some(push) => Some(push_prepared_git_commit(
+            root,
+            &push.remote,
+            &branch_name,
+            commit_id.trim(),
+            limits,
+        )?),
+        None => None,
+    };
     Ok(Some(PreparedGitCommit {
         branch_name,
         commit_id: commit_id.trim().to_owned(),
         subject,
         committed_file_count: summary.changed_file_count,
+        pushed_ref,
     }))
+}
+
+fn push_prepared_git_commit(
+    root: &Path,
+    remote: &str,
+    branch_name: &str,
+    commit_id: &str,
+    limits: CommandRunnerLimits,
+) -> Result<PreparedGitPush> {
+    validate_git_remote(remote)?;
+    validate_non_empty("prepared_push.branch_name", branch_name)?;
+    validate_non_empty("prepared_push.commit_id", commit_id)?;
+    let ref_name = format!("refs/heads/{branch_name}");
+    let output = Command::new("git")
+        .args(["push", remote, &format!("HEAD:{ref_name}")])
+        .current_dir(root)
+        .output()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "git.push",
+            reason: error.to_string(),
+        })?;
+    let stdout_bytes = bounded_u32("git_push.stdout_bytes", output.stdout.len())?;
+    let stderr_bytes = bounded_u32("git_push.stderr_bytes", output.stderr.len())?;
+    if stdout_bytes > limits.max_stdout_bytes || stderr_bytes > limits.max_stderr_bytes {
+        return Err(Error::BoundExceeded {
+            field: "git_push.output_bytes",
+            actual: stdout_bytes.max(stderr_bytes),
+            max: limits.max_stdout_bytes.max(limits.max_stderr_bytes),
+        });
+    }
+    if !output.status.success() {
+        return Err(Error::InvalidPolicy {
+            field: "git.push",
+            reason: bounded_output_text(output.stderr, limits.max_stderr_bytes)?
+                .trim()
+                .to_owned(),
+        });
+    }
+    Ok(PreparedGitPush {
+        remote: remote.to_owned(),
+        ref_name,
+        commit_id: commit_id.to_owned(),
+        stdout_bytes,
+        stderr_bytes,
+    })
 }
 
 fn first_change_request_branch(plan: &CommandExecutionPlan) -> Result<String> {
@@ -700,6 +781,7 @@ pub fn build_command_execution_plan(
         effects: effect_plans,
         cleanup_commands: Vec::new(),
         isolation: None,
+        git_push: None,
     })
 }
 
@@ -729,7 +811,23 @@ pub fn build_isolated_git_worktree_execution_plan(
             base_ref: isolation.base_ref,
             cleanup_on_completion: isolation.cleanup_on_completion,
         }),
+        git_push: None,
     })
+}
+
+pub fn build_isolated_git_worktree_execution_plan_with_push(
+    root: &Path,
+    effects: &[Effect],
+    limits: ExecutablePlanLimits,
+    isolation: GitWorktreeIsolationRequest,
+    git_push: GitPushRequest,
+) -> Result<CommandExecutionPlan> {
+    validate_git_remote(&git_push.remote)?;
+    let mut plan = build_isolated_git_worktree_execution_plan(root, effects, limits, isolation)?;
+    plan.git_push = Some(GitPushPlan {
+        remote: git_push.remote,
+    });
+    Ok(plan)
 }
 
 pub fn preflight_isolated_git_worktree(
@@ -1434,6 +1532,31 @@ fn validate_non_empty(field: &'static str, value: &str) -> Result<()> {
     })
 }
 
+fn validate_git_remote(remote: &str) -> Result<()> {
+    validate_non_empty("git_push.remote", remote)?;
+    if remote.len() > 256 {
+        return Err(Error::BoundExceeded {
+            field: "git_push.remote_bytes",
+            actual: u32::try_from(remote.len()).unwrap_or(u32::MAX),
+            max: 256,
+        });
+    }
+    if remote.chars().any(char::is_whitespace) {
+        return Err(Error::InvalidPolicy {
+            field: "git_push.remote",
+            reason: "remote must not contain whitespace".to_owned(),
+        });
+    }
+    if remote.contains('@') || remote.contains("://") {
+        return Err(Error::InvalidPolicy {
+            field: "git_push.remote",
+            reason: "remote must be a configured remote name, not a credential-bearing URL"
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
 fn validate_count(field: &'static str, actual: usize, max: u32) -> Result<()> {
     let actual_u32 = bounded_u32(field, actual)?;
     if actual_u32 <= max {
@@ -1886,6 +2009,7 @@ mod tests {
         assert_eq!(prepared_commit.committed_file_count, 1);
         assert_eq!(prepared_commit.subject, "changebot: Update dep-fixture");
         assert_eq!(prepared_commit.commit_id.len(), 40);
+        assert!(prepared_commit.pushed_ref.is_none());
         assert_eq!(report.change_request_drafts.len(), 1);
         let Some(draft) = report.change_request_drafts.first() else {
             return Err("missing prepared change request draft".to_owned());
@@ -1905,6 +2029,89 @@ mod tests {
         assert!(!worktree_root.exists());
         fs::remove_dir_all(fixture.app_root).map_err(|error| error.to_string())?;
         fs::remove_dir_all(fixture.dependency_root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_execution_pushes_prepared_branch_when_requested() -> std::result::Result<(), String>
+    {
+        let root = create_test_directory("isolated_execution_pushes_prepared_branch")?;
+        initialize_git_repository_with_commit(&root)?;
+        let remote_root =
+            create_test_directory("isolated_execution_pushes_prepared_branch_remote")?;
+        fs::remove_dir_all(&remote_root).map_err(|error| error.to_string())?;
+        run_git_init_bare(&remote_root)?;
+        run_git(
+            &root,
+            &["remote", "add", "origin", &remote_root.to_string_lossy()],
+        )?;
+        let worktree_root = root.with_extension("push-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let mut plan = ready_isolated_test_plan(
+            &root,
+            &worktree_root,
+            vec![ExecutableEffectPlan {
+                effect_index: 7,
+                effect_kind: "PrepareChangeRequestDraft".to_owned(),
+                commands: vec![
+                    ExecutableCommand {
+                        program: "git".to_owned(),
+                        args: vec![
+                            "checkout".to_owned(),
+                            "-B".to_owned(),
+                            "changebot/pushed".to_owned(),
+                        ],
+                        working_directory: worktree_root.to_string_lossy().into_owned(),
+                        description: "test create update branch".to_owned(),
+                        mutates_workspace: true,
+                    },
+                    test_shell_command(
+                        &worktree_root,
+                        "printf 'updated fixture\\n' > README.md",
+                        true,
+                    ),
+                ],
+                deferred_reason: None,
+                change_request_draft: Some(ChangeRequestDraft {
+                    title: "Update pushed fixture".to_owned(),
+                    body: "Generated by changebot.".to_owned(),
+                    branch_name: "changebot/pushed".to_owned(),
+                    mode: PublicationMode::DraftChangeRequest,
+                }),
+            }],
+            true,
+        );
+        plan.git_push = Some(GitPushPlan {
+            remote: "origin".to_owned(),
+        });
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Succeeded);
+        let Some(commit) = report.prepared_commit.as_ref() else {
+            return Err("missing prepared commit".to_owned());
+        };
+        let Some(push) = commit.pushed_ref.as_ref() else {
+            return Err("missing pushed ref".to_owned());
+        };
+        assert_eq!(push.remote, "origin");
+        assert_eq!(push.ref_name, "refs/heads/changebot/pushed");
+        assert_eq!(push.commit_id, commit.commit_id);
+        let remote_commit =
+            git_stdout(&remote_root, &["rev-parse", "refs/heads/changebot/pushed"])?;
+        assert_eq!(remote_commit, commit.commit_id);
+        let Some(draft) = report.change_request_drafts.first() else {
+            return Err("missing prepared draft".to_owned());
+        };
+        assert_eq!(
+            draft.pushed_ref.as_deref(),
+            Some("refs/heads/changebot/pushed")
+        );
+        assert!(!worktree_root.exists());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        fs::remove_dir_all(remote_root).map_err(|error| error.to_string())?;
         Ok(())
     }
 
@@ -1960,6 +2167,34 @@ mod tests {
             result,
             Err(Error::InvalidPolicy {
                 field: "change_request.branch_name",
+                ..
+            })
+        ));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_credential_bearing_push_remote() -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_credential_bearing_push_remote")?;
+        initialize_git_repository_with_commit(&root)?;
+        let result = build_isolated_git_worktree_execution_plan_with_push(
+            &root,
+            &[],
+            ExecutablePlanLimits::conservative_default(),
+            GitWorktreeIsolationRequest {
+                worktree_root: root.with_extension("bad-remote-worktree"),
+                base_ref: "HEAD".to_owned(),
+                cleanup_on_completion: true,
+            },
+            GitPushRequest {
+                remote: "https://token@example.invalid/repo.git".to_owned(),
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(Error::InvalidPolicy {
+                field: "git_push.remote",
                 ..
             })
         ));
@@ -2323,6 +2558,7 @@ mod tests {
             effects,
             cleanup_commands,
             isolation: None,
+            git_push: None,
         }
     }
 
@@ -2391,6 +2627,20 @@ mod tests {
             .arg(root)
             .arg("init")
             .arg("-q")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+
+    fn run_git_init_bare(root: &Path) -> std::result::Result<(), String> {
+        let output = Command::new("git")
+            .arg("init")
+            .arg("--bare")
+            .arg("-q")
+            .arg(root)
             .output()
             .map_err(|error| error.to_string())?;
         if output.status.success() {

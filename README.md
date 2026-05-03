@@ -24,9 +24,10 @@ Nickel policy and Rust core validation.
 
 Forgejo/Gitea publication is opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run
-`apply --dry-run` first, save guarded `apply --execute` output, revalidate it
-with `publish --dry-run`, and publish only from guarded execution reports with
-commit, check, and bounded changed-file evidence. See
+`apply --dry-run` first, save guarded `apply --execute` output, optionally pass
+`--push-remote <remote>` to back draft branches with pushed refs, revalidate the
+saved report with `publish --dry-run`, and publish only from guarded execution
+reports with commit, check, and bounded changed-file evidence. See
 [`docs/operator-policy.md`](docs/operator-policy.md#forgejogitea-publication).
 
 ## Hermes plugin status
