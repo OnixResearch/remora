@@ -36,9 +36,13 @@ changebot orchestrate \
 
 The command writes fixed JSON artifact names in the explicit state directory:
 `plan.json`, `apply-report.json`, optional `scan-report.json`, optional
-`publish-report.json`, and `orchestration-report.json`.
+`hermes-requests.json`, optional `hermes-report.json`, optional
+`publish-report.json`, and `orchestration-report.json`. Add `--hermes-dry-run`
+to validate extracted `AskHermes` requests during orchestration without invoking
+Hermes, or `--hermes-execute` to run the bounded Hermes CLI client and persist
+validated typed responses before apply/publish artifacts.
 
-Saved `AskHermes` effects can be validated or executed through the concrete
+Saved `AskHermes` effects can also be validated or executed through the concrete
 Hermes CLI shell client:
 
 ```bash

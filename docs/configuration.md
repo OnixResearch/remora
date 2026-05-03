@@ -42,7 +42,10 @@ changebot orchestrate \
 
 `orchestrate` writes fixed JSON filenames under the explicit state directory
 and does not infer output locations, remotes, providers, tokens, or publication
-policy from the ambient environment.
+policy from the ambient environment. When a generated plan contains `AskHermes`
+effects, orchestration also writes `hermes-requests.json`; with
+`--hermes-dry-run` or `--hermes-execute`, it writes `hermes-report.json` with
+validated request/report status.
 
 The same exported config can supply bounds for executing a saved Hermes request:
 

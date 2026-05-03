@@ -12,8 +12,8 @@ use changebot_std::{
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgejoAdapterConfig,
     ForgejoForgeClient, ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest,
     HermesCliClient, HermesCliConfig, HermesClient, PatchSeriesResult, PreparedPublicationReport,
-    ReviewCommentResult, ReviewSubmissionResult, UreqHttpTransport, build_command_execution_plan,
-    build_isolated_git_worktree_execution_plan,
+    ReviewCommentResult, ReviewSubmissionResult, StdHermesCommandRunner, UreqHttpTransport,
+    build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
 };
@@ -78,12 +78,35 @@ struct HermesAskReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HermesRequestArtifact {
+    effect_index: u32,
+    request: HermesRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HermesRequestsArtifact {
+    command: String,
+    request_count: u32,
+    requests: Vec<HermesRequestArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct HermesStageReport {
+    command: String,
+    mode: String,
+    request_count: u32,
+    reports: Vec<HermesAskReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct OrchestrationReport {
     command: String,
     mode: String,
     state_dir: String,
     scan_report_path: Option<String>,
     plan_path: String,
+    hermes_requests_path: Option<String>,
+    hermes_report_path: Option<String>,
     apply_report_path: String,
     publish_report_path: Option<String>,
     stage_count: u32,
@@ -99,6 +122,12 @@ struct OrchestrationStageReport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PublishStageMode {
+    DryRun,
+    Execute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HermesStageMode {
     DryRun,
     Execute,
 }
@@ -407,8 +436,25 @@ fn run_hermes(args: &[String]) -> Result<String> {
     let config = hermes_cli_config_from_options(&options, bounds)?;
     let client = HermesCliClient::new(config);
     client.validate_request(&request)?;
-    let report = if is_dry_run {
-        HermesAskReport {
+    let report = run_hermes_request(
+        &client,
+        &request,
+        if is_dry_run {
+            HermesStageMode::DryRun
+        } else {
+            HermesStageMode::Execute
+        },
+    )?;
+    to_json(&report)
+}
+
+fn run_hermes_request(
+    client: &impl HermesClient,
+    request: &HermesRequest,
+    mode: HermesStageMode,
+) -> Result<HermesAskReport> {
+    match mode {
+        HermesStageMode::DryRun => Ok(HermesAskReport {
             command: "hermes".to_owned(),
             mode: "dry-run".to_owned(),
             purpose: request.purpose,
@@ -416,20 +462,20 @@ fn run_hermes(args: &[String]) -> Result<String> {
             raw_response: None,
             validated_summary: None,
             typed_response: None,
+        }),
+        HermesStageMode::Execute => {
+            let response = client.ask(request)?;
+            Ok(HermesAskReport {
+                command: "hermes".to_owned(),
+                mode: "execute".to_owned(),
+                purpose: request.purpose,
+                status: "validated".to_owned(),
+                raw_response: Some(response.raw_response),
+                validated_summary: Some(response.validated_summary),
+                typed_response: Some(response.typed_response),
+            })
         }
-    } else {
-        let response = client.ask(&request)?;
-        HermesAskReport {
-            command: "hermes".to_owned(),
-            mode: "execute".to_owned(),
-            purpose: request.purpose,
-            status: "validated".to_owned(),
-            raw_response: Some(response.raw_response),
-            validated_summary: Some(response.validated_summary),
-            typed_response: Some(response.typed_response),
-        }
-    };
-    to_json(&report)
+    }
 }
 
 fn validate_hermes_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
@@ -472,6 +518,7 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     let should_execute = options.has_flag("--execute");
     validate_apply_mode(is_dry_run, should_execute, &options)?;
     let publish_mode = parse_publish_stage_mode(&options, should_execute)?;
+    let hermes_mode = parse_hermes_stage_mode(&options)?;
     let plan_input_path = require_path(&options, "--plan-input")?;
     let config_path = require_path(&options, "--config")?;
     let state_dir = require_path(&options, "--state-dir")?;
@@ -506,9 +553,31 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     };
 
     let plan = plan_from_input_file(&plan_input_path, Some(&config))?;
+    let hermes_requests = extract_hermes_requests(&plan.effects)?;
     let plan_path = state_dir.join("plan.json");
     write_json_file(&plan_path, &plan)?;
     stages.push(orchestration_stage("plan", &plan_path));
+
+    let hermes_requests_path = if hermes_requests.requests.is_empty() {
+        None
+    } else {
+        let path = state_dir.join("hermes-requests.json");
+        write_json_file(&path, &hermes_requests)?;
+        stages.push(orchestration_stage("hermes-requests", &path));
+        Some(path.display().to_string())
+    };
+
+    let hermes_report_path = if let Some(mode) = hermes_mode {
+        let config = hermes_cli_config_from_options(&options, config.bounds)?;
+        let client = HermesCliClient::new(config);
+        let report = run_hermes_stage(&client, &hermes_requests, mode)?;
+        let path = state_dir.join("hermes-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("hermes", &path));
+        Some(path.display().to_string())
+    } else {
+        None
+    };
 
     let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
     let execution_report = if should_execute {
@@ -551,6 +620,8 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
         state_dir: state_dir.display().to_string(),
         scan_report_path,
         plan_path: plan_path.display().to_string(),
+        hermes_requests_path,
+        hermes_report_path,
         apply_report_path: apply_report_path.display().to_string(),
         publish_report_path,
         stage_count: bounded_u32(stages.len())?,
@@ -559,6 +630,62 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
     let orchestration_report_path = state_dir.join("orchestration-report.json");
     write_json_file(&orchestration_report_path, &report)?;
     to_json(&report)
+}
+
+fn parse_hermes_stage_mode(options: &ParsedOptions<'_>) -> Result<Option<HermesStageMode>> {
+    let dry_run = options.has_flag("--hermes-dry-run");
+    let execute = options.has_flag("--hermes-execute");
+    if dry_run && execute {
+        return invalid_policy(
+            "hermes_stage_mode",
+            "orchestrate requires at most one of --hermes-dry-run or --hermes-execute",
+        );
+    }
+    if dry_run {
+        return Ok(Some(HermesStageMode::DryRun));
+    }
+    if execute {
+        return Ok(Some(HermesStageMode::Execute));
+    }
+    Ok(None)
+}
+
+fn extract_hermes_requests(effects: &[Effect]) -> Result<HermesRequestsArtifact> {
+    let mut requests = Vec::new();
+    for (index, effect) in effects.iter().enumerate() {
+        if let Effect::AskHermes { request } = effect {
+            requests.push(HermesRequestArtifact {
+                effect_index: bounded_u32(index)?,
+                request: request.clone(),
+            });
+        }
+    }
+    Ok(HermesRequestsArtifact {
+        command: "orchestrate".to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn run_hermes_stage(
+    client: &HermesCliClient<StdHermesCommandRunner>,
+    requests: &HermesRequestsArtifact,
+    mode: HermesStageMode,
+) -> Result<HermesStageReport> {
+    let mut reports = Vec::with_capacity(requests.requests.len());
+    for artifact in &requests.requests {
+        client.validate_request(&artifact.request)?;
+        reports.push(run_hermes_request(client, &artifact.request, mode)?);
+    }
+    Ok(HermesStageReport {
+        command: "orchestrate".to_owned(),
+        mode: match mode {
+            HermesStageMode::DryRun => "dry-run".to_owned(),
+            HermesStageMode::Execute => "execute".to_owned(),
+        },
+        request_count: bounded_u32(reports.len())?,
+        reports,
+    })
 }
 
 fn parse_publish_stage_mode(
@@ -1121,7 +1248,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--publish-dry-run | --publish-execute]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -1179,6 +1306,16 @@ mod tests {
             update_kind: UpdateKind::Patch,
             risk: RiskLevel::Low,
         }
+    }
+
+    fn sample_major_candidate() -> UpdateCandidate {
+        let mut candidate = sample_candidate();
+        candidate.target_version = VersionText {
+            value: "2.0.0".to_owned(),
+        };
+        candidate.update_kind = UpdateKind::Major;
+        candidate.risk = RiskLevel::High;
+        candidate
     }
 
     fn sample_plan_input_file() -> PlanInputFile {
@@ -1547,6 +1684,127 @@ mod tests {
         assert!(persisted_apply.contains("\"mode\": \"dry-run\""));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn orchestrate_hermes_dry_run_persists_request_and_report_artifacts() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-root");
+        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-state");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let plan_input_path = root.join("plan-input.json");
+        let config_path = root.join("config.json");
+        let mut input = sample_plan_input_file();
+        input.candidates = vec![sample_major_candidate()];
+        fs::write(&plan_input_path, to_json(&input)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&config_path, to_json(&sample_operator_config())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "orchestrate",
+            "--plan-input",
+            &plan_input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--root",
+            &root.display().to_string(),
+            "--dry-run",
+            "--hermes-dry-run",
+            "--binary",
+            "definitely-not-invoked-hermes",
+        ]);
+
+        let output = run_cli(&args)?;
+
+        assert!(output.contains("\"stage_count\": 4"));
+        assert!(state_dir.join("hermes-requests.json").exists());
+        assert!(state_dir.join("hermes-report.json").exists());
+        let requests =
+            fs::read_to_string(state_dir.join("hermes-requests.json")).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test_file",
+                    reason: error.to_string(),
+                }
+            })?;
+        let report = fs::read_to_string(state_dir.join("hermes-report.json")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        assert!(requests.contains("\"request_count\": 1"));
+        assert!(requests.contains("\"AssessUpdateRisk\""));
+        assert!(report.contains("\"mode\": \"dry-run\""));
+        assert!(report.contains("Hermes was not invoked"));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn orchestrate_rejects_conflicting_hermes_stage_modes() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-mode-root");
+        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-mode-state");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let plan_input_path = root.join("plan-input.json");
+        let config_path = root.join("config.json");
+        fs::write(&plan_input_path, to_json(&sample_plan_input_file())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&config_path, to_json(&sample_operator_config())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        let args = string_args(&[
+            "orchestrate",
+            "--plan-input",
+            &plan_input_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--root",
+            &root.display().to_string(),
+            "--dry-run",
+            "--hermes-dry-run",
+            "--hermes-execute",
+        ]);
+
+        let output = run_cli(&args);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        assert!(matches!(
+            output,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "hermes_stage_mode",
+                ..
+            })
+        ));
         Ok(())
     }
 

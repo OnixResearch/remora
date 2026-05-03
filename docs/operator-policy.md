@@ -39,10 +39,13 @@ changebot report --plan <plan.json>
 
 For Hermes cron, prefer `orchestrate` when a run should persist deterministic
 stage artifacts. It writes `plan.json`, `apply-report.json`, optional
-`scan-report.json`, optional `publish-report.json`, and
-`orchestration-report.json` under the explicit `--state-dir`. Use a per-run
-state directory; Changebot intentionally does not invent output locations or
-infer remotes/tokens from ambient environment state.
+`scan-report.json`, optional `hermes-requests.json`, optional
+`hermes-report.json`, optional `publish-report.json`, and
+`orchestration-report.json` under the explicit state directory; Changebot
+intentionally does not invent output locations or infer remotes/tokens from
+ambient environment state. `--hermes-dry-run` validates extracted `AskHermes`
+requests without model calls. `--hermes-execute` runs the same bounded Hermes
+CLI client as `changebot hermes` and persists only validated typed responses.
 
 Use `changebot hermes` for a saved `AskHermes` request when the operator wants
 Changebot to execute the model reasoning effect through Hermes rather than only

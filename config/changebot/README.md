@@ -14,8 +14,11 @@ The Rust CLI validates exported JSON again before using it. The default policy k
 
 For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --config <exported-config.json> --state-dir <per-run-dir> --root <repo>
---dry-run` to persist `plan.json`, `apply-report.json`, and
-`orchestration-report.json` without shell stdout scraping. Add `--execute`,
+--dry-run` to persist `plan.json`, `apply-report.json`, optional
+`hermes-requests.json`, and `orchestration-report.json`. Add
+`--hermes-dry-run` to also persist `hermes-report.json` after validating
+extracted requests without launching Hermes, or `--hermes-execute` to run the
+bounded Hermes CLI client. Add `--scan-root`, `--execute`,
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.
 
