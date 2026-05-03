@@ -6,8 +6,8 @@ use depbot_core::{
     RepositoryRef, Result, RunBounds, UpdateCandidate, UpdatePolicy, plan_update_run,
 };
 use depbot_std::{
-    CargoDiscoveryLimits, CargoManifestDiscovery, ExecutableEffectPlan, ExecutablePlanLimits,
-    plan_executable_effects,
+    CargoDiscoveryLimits, CargoManifestDiscovery, CommandExecutionPlan, ExecutablePlanLimits,
+    build_command_execution_plan,
 };
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +44,7 @@ struct ApplyReport {
     mode: String,
     effect_count: u32,
     effects: Vec<Effect>,
-    executable_effects: Vec<ExecutableEffectPlan>,
+    execution_plan: CommandExecutionPlan,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +150,7 @@ fn run_apply(args: &[String]) -> Result<String> {
         .unwrap_or_else(|| PathBuf::from("."));
     let plan: depbot_core::UpdatePlan = read_json_file(&input_path)?;
     let effect_count = bounded_u32(plan.effects.len())?;
-    let executable_effects = plan_executable_effects(
+    let execution_plan = build_command_execution_plan(
         &root,
         &plan.effects,
         ExecutablePlanLimits::conservative_default(),
@@ -160,7 +160,7 @@ fn run_apply(args: &[String]) -> Result<String> {
         mode: "dry-run".to_owned(),
         effect_count,
         effects: plan.effects,
-        executable_effects,
+        execution_plan,
     };
     to_json(&report)
 }
@@ -592,7 +592,8 @@ mod tests {
         ]);
         let output = run_cli(&args)?;
         let _ = fs::remove_dir_all(&root);
-        assert!(output.contains("executable_effects"));
+        assert!(output.contains("execution_plan"));
+        assert!(output.contains("preflight"));
         assert!(output.contains("cargo"));
         assert!(output.contains("--precise"));
         Ok(())

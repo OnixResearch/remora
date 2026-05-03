@@ -18,6 +18,7 @@
         commonArgs = {
           src = craneLib.cleanCargoSource ./.;
           strictDeps = true;
+          nativeBuildInputs = [ pkgs.git ];
         };
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
         package = craneLib.buildPackage (commonArgs // { inherit cargoArtifacts; });

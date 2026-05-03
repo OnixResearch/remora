@@ -58,6 +58,13 @@ The shell MUST translate dependency update effects into bounded executable comma
 - THEN it reports the Git branch command, Cargo update commands, check commands, and patch-series command that would run
 - AND forge, Hermes, and escalation effects remain explicitly deferred until concrete clients are configured
 
+#### Scenario: Preflight blocks unsafe execution [r[dependency-updates.executable-update-effects.scenario.preflight-blocks]]
+
+- GIVEN an executable command plan that would mutate the workspace
+- WHEN the shell evaluates execution preflight
+- THEN it checks git availability, cargo availability when Cargo commands are present, Git repository detection, clean worktree state, and deferred client requirements
+- AND it reports a structured blocked status instead of allowing execution when any required preflight check fails
+
 #### Scenario: Unsupported executable update fails closed [r[dependency-updates.executable-update-effects.scenario.unsupported-update]]
 
 - GIVEN an executable update branch effect containing an unsupported ecosystem or unsafe manifest path

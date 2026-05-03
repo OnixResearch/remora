@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use depbot_core::{Ecosystem, Effect, Error, Result, UpdateCandidate};
 use serde::{Deserialize, Serialize};
@@ -20,11 +21,63 @@ pub struct ExecutableCommand {
     pub mutates_workspace: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandExecutionPlan {
+    pub preflight: WorkspacePreflightReport,
+    pub effects: Vec<ExecutableEffectPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePreflightReport {
+    pub status: PreflightStatus,
+    pub root: String,
+    pub command_count: u32,
+    pub mutating_command_count: u32,
+    pub checks: Vec<WorkspacePreflightCheck>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreflightStatus {
+    Ready,
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreflightCheckStatus {
+    Pass,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePreflightCheck {
+    pub name: String,
+    pub status: PreflightCheckStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandExecutionResult {
+    pub command: ExecutableCommand,
+    pub status: CommandExecutionStatus,
+    pub exit_code: Option<i32>,
+    pub stdout_bytes: u32,
+    pub stderr_bytes: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandExecutionStatus {
+    NotStarted,
+    Succeeded,
+    Failed,
+    TimedOut,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecutablePlanLimits {
     pub max_effects: u32,
     pub max_updates_per_effect: u32,
     pub max_checks_per_effect: u32,
+    pub max_commands: u32,
 }
 
 impl ExecutablePlanLimits {
@@ -33,6 +86,7 @@ impl ExecutablePlanLimits {
             max_effects: 64,
             max_updates_per_effect: 16,
             max_checks_per_effect: 16,
+            max_commands: 128,
         }
     }
 
@@ -40,8 +94,87 @@ impl ExecutablePlanLimits {
         validate_positive("max_effects", self.max_effects)?;
         validate_positive("max_updates_per_effect", self.max_updates_per_effect)?;
         validate_positive("max_checks_per_effect", self.max_checks_per_effect)?;
+        validate_positive("max_commands", self.max_commands)?;
         Ok(())
     }
+}
+
+pub fn build_command_execution_plan(
+    root: &Path,
+    effects: &[Effect],
+    limits: ExecutablePlanLimits,
+) -> Result<CommandExecutionPlan> {
+    let effect_plans = plan_executable_effects(root, effects, limits)?;
+    let preflight = preflight_executable_effects(root, &effect_plans, limits)?;
+    Ok(CommandExecutionPlan {
+        preflight,
+        effects: effect_plans,
+    })
+}
+
+pub fn preflight_executable_effects(
+    root: &Path,
+    effect_plans: &[ExecutableEffectPlan],
+    limits: ExecutablePlanLimits,
+) -> Result<WorkspacePreflightReport> {
+    limits.validate()?;
+    validate_existing_root(root)?;
+    validate_count("effect_count", effect_plans.len(), limits.max_effects)?;
+
+    let mut command_count = 0u32;
+    let mut mutating_command_count = 0u32;
+    let mut has_cargo_command = false;
+    let mut has_deferred_effect = false;
+    for effect_plan in effect_plans {
+        if effect_plan.deferred_reason.is_some() {
+            has_deferred_effect = true;
+        }
+        validate_count(
+            "command_count",
+            effect_plan.commands.len(),
+            limits.max_commands,
+        )?;
+        for command in &effect_plan.commands {
+            command_count = checked_increment("command_count", command_count, limits.max_commands)?;
+            if command.mutates_workspace {
+                mutating_command_count = checked_increment(
+                    "mutating_command_count",
+                    mutating_command_count,
+                    limits.max_commands,
+                )?;
+            }
+            if command.program == "cargo" {
+                has_cargo_command = true;
+            }
+        }
+    }
+
+    let mut checks = Vec::with_capacity(6);
+    push_command_available_check(&mut checks, "git_available", "git");
+    if has_cargo_command {
+        push_command_available_check(&mut checks, "cargo_available", "cargo");
+    }
+    push_git_repository_check(&mut checks, root);
+    if mutating_command_count > 0 {
+        push_clean_worktree_check(&mut checks, root);
+    }
+    push_deferred_effect_check(&mut checks, has_deferred_effect);
+
+    let status = if checks
+        .iter()
+        .all(|check| check.status == PreflightCheckStatus::Pass)
+    {
+        PreflightStatus::Ready
+    } else {
+        PreflightStatus::Blocked
+    };
+    Ok(WorkspacePreflightReport {
+        status,
+        root: root.to_string_lossy().into_owned(),
+        command_count,
+        mutating_command_count,
+        checks,
+    })
 }
 
 pub fn plan_executable_effects(
@@ -219,6 +352,127 @@ fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<Executa
             update.dependency.value, update.target_version.value
         ),
         mutates_workspace: true,
+    })
+}
+
+fn push_command_available_check(
+    checks: &mut Vec<WorkspacePreflightCheck>,
+    name: &str,
+    program: &str,
+) {
+    let status = Command::new(program).arg("--version").output();
+    match status {
+        Ok(output) if output.status.success() => checks.push(WorkspacePreflightCheck {
+            name: name.to_owned(),
+            status: PreflightCheckStatus::Pass,
+            detail: format!("`{program}` is available"),
+        }),
+        Ok(output) => checks.push(WorkspacePreflightCheck {
+            name: name.to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: format!("`{program}` exited with status {:?}", output.status.code()),
+        }),
+        Err(error) => checks.push(WorkspacePreflightCheck {
+            name: name.to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: format!("`{program}` is unavailable: {error}"),
+        }),
+    }
+}
+
+fn push_git_repository_check(checks: &mut Vec<WorkspacePreflightCheck>, root: &Path) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("rev-parse")
+        .arg("--show-toplevel")
+        .output();
+    match output {
+        Ok(value) if value.status.success() => checks.push(WorkspacePreflightCheck {
+            name: "git_repository".to_owned(),
+            status: PreflightCheckStatus::Pass,
+            detail: String::from_utf8_lossy(&value.stdout).trim().to_owned(),
+        }),
+        Ok(value) => checks.push(WorkspacePreflightCheck {
+            name: "git_repository".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: String::from_utf8_lossy(&value.stderr).trim().to_owned(),
+        }),
+        Err(error) => checks.push(WorkspacePreflightCheck {
+            name: "git_repository".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: error.to_string(),
+        }),
+    }
+}
+
+fn push_clean_worktree_check(checks: &mut Vec<WorkspacePreflightCheck>, root: &Path) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("status")
+        .arg("--porcelain")
+        .output();
+    match output {
+        Ok(value) if value.status.success() && value.stdout.is_empty() => {
+            checks.push(WorkspacePreflightCheck {
+                name: "clean_worktree".to_owned(),
+                status: PreflightCheckStatus::Pass,
+                detail: "workspace has no tracked or untracked changes".to_owned(),
+            });
+        }
+        Ok(value) if value.status.success() => checks.push(WorkspacePreflightCheck {
+            name: "clean_worktree".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: "workspace has tracked or untracked changes".to_owned(),
+        }),
+        Ok(value) => checks.push(WorkspacePreflightCheck {
+            name: "clean_worktree".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: String::from_utf8_lossy(&value.stderr).trim().to_owned(),
+        }),
+        Err(error) => checks.push(WorkspacePreflightCheck {
+            name: "clean_worktree".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: error.to_string(),
+        }),
+    }
+}
+
+fn push_deferred_effect_check(
+    checks: &mut Vec<WorkspacePreflightCheck>,
+    has_deferred_effect: bool,
+) {
+    if has_deferred_effect {
+        checks.push(WorkspacePreflightCheck {
+            name: "no_deferred_effects".to_owned(),
+            status: PreflightCheckStatus::Fail,
+            detail: "one or more effects require a concrete shell client".to_owned(),
+        });
+        return;
+    }
+    checks.push(WorkspacePreflightCheck {
+        name: "no_deferred_effects".to_owned(),
+        status: PreflightCheckStatus::Pass,
+        detail: "all effects have executable shell command plans".to_owned(),
+    });
+}
+
+fn checked_increment(field: &'static str, value: u32, max: u32) -> Result<u32> {
+    let Some(next) = value.checked_add(1) else {
+        return Err(Error::BoundExceeded {
+            field,
+            actual: u32::MAX,
+            max,
+        });
+    };
+    if next <= max {
+        return Ok(next);
+    }
+    Err(Error::BoundExceeded {
+        field,
+        actual: next,
+        max,
     })
 }
 
@@ -427,6 +681,88 @@ mod tests {
     }
 
     #[test]
+    fn preflight_ready_for_clean_git_workspace() -> std::result::Result<(), String> {
+        let root = create_test_directory("preflight_ready_for_clean_git_workspace")?;
+        initialize_git_repository(&root)?;
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "depbot/serde-1.0.1".to_owned(),
+            updates: vec![sample_cargo_update()],
+        }];
+
+        let execution_plan = build_command_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(execution_plan.preflight.status, PreflightStatus::Ready);
+        assert_eq!(execution_plan.preflight.mutating_command_count, 2);
+        assert!(
+            execution_plan
+                .preflight
+                .checks
+                .iter()
+                .any(|check| check.name == "clean_worktree")
+        );
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_blocks_dirty_git_workspace() -> std::result::Result<(), String> {
+        let root = create_test_directory("preflight_blocks_dirty_git_workspace")?;
+        initialize_git_repository(&root)?;
+        fs::write(root.join("dirty.txt"), "untracked\n").map_err(|error| error.to_string())?;
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "depbot/serde-1.0.1".to_owned(),
+            updates: vec![sample_cargo_update()],
+        }];
+
+        let execution_plan = build_command_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(execution_plan.preflight.status, PreflightStatus::Blocked);
+        assert!(execution_plan.preflight.checks.iter().any(|check| {
+            check.name == "clean_worktree" && check.status == PreflightCheckStatus::Fail
+        }));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_blocks_deferred_effects() -> std::result::Result<(), String> {
+        let root = create_test_directory("preflight_blocks_deferred_effects")?;
+        initialize_git_repository(&root)?;
+        let effects = vec![Effect::OpenChangeRequest {
+            draft: depbot_core::ChangeRequestDraft {
+                title: "Update serde".to_owned(),
+                body: "Generated by depbot.".to_owned(),
+                branch_name: "depbot/check".to_owned(),
+                mode: PublicationMode::PatchSeries,
+            },
+        }];
+
+        let execution_plan = build_command_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(execution_plan.preflight.status, PreflightStatus::Blocked);
+        assert!(execution_plan.preflight.checks.iter().any(|check| {
+            check.name == "no_deferred_effects" && check.status == PreflightCheckStatus::Fail
+        }));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn plans_check_commands_and_defers_forge_effects() -> std::result::Result<(), String> {
         let root = create_test_directory("plans_check_commands_and_defers_forge_effects")?;
         let effects = vec![
@@ -498,5 +834,19 @@ mod tests {
         }
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(root)
+    }
+
+    fn initialize_git_repository(root: &Path) -> std::result::Result<(), String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .arg("init")
+            .arg("-q")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
     }
 }
