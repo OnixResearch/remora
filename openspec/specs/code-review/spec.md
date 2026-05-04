@@ -184,7 +184,7 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 
 - GIVEN scheduled review config with enabled repositories and change-request ids below configured bounds
 - WHEN the operator runs review scheduling in dry-run mode
-- THEN the system MUST write a top-level schedule report and per-item planned entries without resolving provider tokens or calling providers
+- THEN the system MUST write a top-level schedule report, a bounded rollup artifact, and per-item planned entries without resolving provider tokens or calling providers
 
 #### Scenario: Discovery expands queue only when enabled [r[code-review.scheduled-review-iteration.scenario.discovery-enabled]]
 
@@ -209,6 +209,14 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - GIVEN an existing scheduler lockfile in the explicit state directory
 - WHEN another scheduled review run starts
 - THEN the system MUST fail closed before processing configured entries
+
+#### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
+
+- GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
+- WHEN the scheduled review run completes
+- THEN the system MUST write `review-schedule-rollup.json`
+- AND the rollup MUST include bounded totals for run statuses, dashboard count, findings, effects, escalation reason codes, inline-anchor coverage, posted comments, and publication routing reason codes
+- AND the rollup MUST NOT include raw diffs, provider payloads, provider-specific positions, or credentials
 
 #### Scenario: Retention prunes old run directories [r[code-review.scheduled-review-iteration.scenario.retention]]
 

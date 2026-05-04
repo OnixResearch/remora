@@ -198,8 +198,33 @@ struct ReviewScheduleReport {
     planned_count: u32,
     failed_count: u32,
     skipped_count: u32,
+    rollup_report_path: String,
     removed_run_dirs: Vec<String>,
     runs: Vec<ReviewScheduleRunReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleRollupReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    schedule_report_path: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    dashboard_count: u32,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,6 +236,7 @@ struct ReviewScheduleRunReport {
     state_dir: String,
     status: String,
     review_report_path: Option<String>,
+    review_dashboard_path: Option<String>,
     error: Option<String>,
 }
 
@@ -1105,6 +1131,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
                 state_dir: run_dir.display().to_string(),
                 status: "planned".to_owned(),
                 review_report_path: None,
+                review_dashboard_path: None,
                 error: None,
             };
             let path = run_dir.join("review-schedule-item.json");
@@ -1128,9 +1155,15 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         .iter()
         .filter(|report| report.status == "failed")
         .count();
+    let mode = if is_dry_run { "dry-run" } else { "execute" };
+    let report_path = state_dir.join("review-schedule-report.json");
+    let rollup_report_path = state_dir.join("review-schedule-rollup.json");
+    let skipped_count = bounded_u32(skipped)?;
+    let rollup_report =
+        review_schedule_rollup_report(mode, &state_dir, &report_path, skipped_count, &reports)?;
     let report = ReviewScheduleReport {
         command: "review-schedule".to_owned(),
-        mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
+        mode: mode.to_owned(),
         state_dir: state_dir.display().to_string(),
         lock_path: lock_path.display().to_string(),
         run_count: bounded_u32(reports.len())?,
@@ -1141,12 +1174,13 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
                 .count(),
         )?,
         failed_count: bounded_u32(failed_count)?,
-        skipped_count: bounded_u32(skipped)?,
+        skipped_count,
+        rollup_report_path: rollup_report_path.display().to_string(),
         removed_run_dirs,
         runs: reports,
     };
-    let report_path = state_dir.join("review-schedule-report.json");
     write_json_file(&report_path, &report)?;
+    write_json_file(&rollup_report_path, &rollup_report)?;
     to_json(&report)
 }
 
@@ -1382,6 +1416,7 @@ fn run_scheduled_review_entry(
             state_dir: run_dir.display().to_string(),
             status: "ok".to_owned(),
             review_report_path: Some(report.review_report_path),
+            review_dashboard_path: Some(report.review_dashboard_path),
             error: None,
         },
         Err(error) => ReviewScheduleRunReport {
@@ -1392,6 +1427,7 @@ fn run_scheduled_review_entry(
             state_dir: run_dir.display().to_string(),
             status: "failed".to_owned(),
             review_report_path: None,
+            review_dashboard_path: None,
             error: Some(error.to_string()),
         },
     }
@@ -1427,6 +1463,143 @@ fn review_dashboard_report(
             .map(|report| report.routing_reason_code_counts.clone())
             .unwrap_or_default(),
     }
+}
+
+fn review_schedule_rollup_report(
+    mode: &str,
+    state_dir: &Path,
+    schedule_report_path: &Path,
+    skipped_count: u32,
+    runs: &[ReviewScheduleRunReport],
+) -> Result<ReviewScheduleRollupReport> {
+    let mut rollup = ReviewScheduleRollupReport {
+        command: "review-schedule-rollup".to_owned(),
+        mode: mode.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        schedule_report_path: schedule_report_path.display().to_string(),
+        run_count: bounded_u32(runs.len())?,
+        planned_count: 0,
+        ok_count: 0,
+        failed_count: 0,
+        skipped_count,
+        dashboard_count: 0,
+        finding_count: 0,
+        effect_count: 0,
+        escalation_note_count: 0,
+        escalation_reason_code_counts: Vec::new(),
+        total_anchor_count: 0,
+        left_anchor_count: 0,
+        right_anchor_count: 0,
+        files_with_anchors: 0,
+        posted_comment_count: 0,
+        routing_reason_code_counts: Vec::new(),
+    };
+    for run in runs {
+        add_review_schedule_status(&mut rollup, &run.status)?;
+        if let Some(path) = run.review_dashboard_path.as_ref() {
+            let dashboard_path = PathBuf::from(path);
+            let dashboard: ReviewDashboardReport = read_json_file(&dashboard_path)?;
+            add_review_dashboard_to_rollup(&mut rollup, &dashboard)?;
+        }
+    }
+    Ok(rollup)
+}
+
+fn add_review_schedule_status(rollup: &mut ReviewScheduleRollupReport, status: &str) -> Result<()> {
+    match status {
+        "planned" => rollup.planned_count = checked_add_u32(rollup.planned_count, 1)?,
+        "ok" => rollup.ok_count = checked_add_u32(rollup.ok_count, 1)?,
+        "failed" => rollup.failed_count = checked_add_u32(rollup.failed_count, 1)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn add_review_dashboard_to_rollup(
+    rollup: &mut ReviewScheduleRollupReport,
+    dashboard: &ReviewDashboardReport,
+) -> Result<()> {
+    rollup.dashboard_count = checked_add_u32(rollup.dashboard_count, 1)?;
+    rollup.finding_count = checked_add_u32(rollup.finding_count, dashboard.finding_count)?;
+    rollup.effect_count = checked_add_u32(rollup.effect_count, dashboard.effect_count)?;
+    rollup.escalation_note_count = checked_add_u32(
+        rollup.escalation_note_count,
+        dashboard.escalation_note_count,
+    )?;
+    rollup.total_anchor_count =
+        checked_add_u32(rollup.total_anchor_count, dashboard.total_anchor_count)?;
+    rollup.left_anchor_count =
+        checked_add_u32(rollup.left_anchor_count, dashboard.left_anchor_count)?;
+    rollup.right_anchor_count =
+        checked_add_u32(rollup.right_anchor_count, dashboard.right_anchor_count)?;
+    rollup.files_with_anchors =
+        checked_add_u32(rollup.files_with_anchors, dashboard.files_with_anchors)?;
+    rollup.posted_comment_count =
+        checked_add_u32(rollup.posted_comment_count, dashboard.posted_comment_count)?;
+    add_escalation_reason_code_counts(
+        &mut rollup.escalation_reason_code_counts,
+        &dashboard.escalation_reason_code_counts,
+    )?;
+    add_routing_reason_code_counts(
+        &mut rollup.routing_reason_code_counts,
+        &dashboard.routing_reason_code_counts,
+    )?;
+    Ok(())
+}
+
+fn add_escalation_reason_code_counts(
+    totals: &mut Vec<ReviewEscalationReasonCodeCount>,
+    incoming: &[ReviewEscalationReasonCodeCount],
+) -> Result<()> {
+    for count in incoming {
+        add_escalation_reason_code_count(totals, count.reason_code, count.count)?;
+    }
+    Ok(())
+}
+
+fn add_escalation_reason_code_count(
+    totals: &mut Vec<ReviewEscalationReasonCodeCount>,
+    reason_code: ReviewEscalationReasonCode,
+    count: u32,
+) -> Result<()> {
+    if let Some(total) = totals
+        .iter_mut()
+        .find(|total| total.reason_code == reason_code)
+    {
+        total.count = checked_add_u32(total.count, count)?;
+    } else if count > 0 {
+        totals.push(ReviewEscalationReasonCodeCount { reason_code, count });
+    }
+    Ok(())
+}
+
+fn add_routing_reason_code_counts(
+    totals: &mut Vec<ReviewCommentRoutingReasonCodeCount>,
+    incoming: &[ReviewCommentRoutingReasonCodeCount],
+) -> Result<()> {
+    for count in incoming {
+        add_routing_reason_code_count(totals, count.routing_reason_code, count.count)?;
+    }
+    Ok(())
+}
+
+fn add_routing_reason_code_count(
+    totals: &mut Vec<ReviewCommentRoutingReasonCodeCount>,
+    routing_reason_code: ReviewCommentRoutingReasonCode,
+    count: u32,
+) -> Result<()> {
+    if let Some(total) = totals
+        .iter_mut()
+        .find(|total| total.routing_reason_code == routing_reason_code)
+    {
+        total.count = checked_add_u32(total.count, count)?;
+    } else if count > 0 {
+        totals.push(ReviewCommentRoutingReasonCodeCount {
+            routing_reason_code,
+            count,
+        });
+    }
+    Ok(())
 }
 
 fn scheduled_reasoning_cli_name(
@@ -3125,6 +3298,15 @@ fn bounded_u32(value: usize) -> Result<u32> {
     })
 }
 
+fn checked_add_u32(left: u32, right: u32) -> Result<u32> {
+    left.checked_add(right)
+        .ok_or(changebot_core::Error::BoundExceeded {
+            field: "u32_add",
+            actual: u32::MAX,
+            max: u32::MAX,
+        })
+}
+
 fn to_json<T>(value: &T) -> Result<String>
 where
     T: Serialize,
@@ -3555,6 +3737,15 @@ mod tests {
         assert!(output.contains("\"planned_count\": 1"));
         assert!(output.contains("\"skipped_count\": 1"));
         assert!(state_dir.join("review-schedule-report.json").exists());
+        assert!(state_dir.join("review-schedule-rollup.json").exists());
+        assert!(output.contains("\"rollup_report_path\""));
+        let rollup: ReviewScheduleRollupReport =
+            read_json_file(&state_dir.join("review-schedule-rollup.json"))?;
+        assert_eq!(rollup.command, "review-schedule-rollup");
+        assert_eq!(rollup.run_count, 1);
+        assert_eq!(rollup.planned_count, 1);
+        assert_eq!(rollup.skipped_count, 1);
+        assert_eq!(rollup.dashboard_count, 0);
         assert!(
             state_dir
                 .join("runs/0000-acme-project-7/review-schedule-item.json")
@@ -4011,6 +4202,91 @@ mod tests {
         assert!(!dashboard.routing_reason_code_counts.is_empty());
         let _ = fs::remove_file(&input_path);
         let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_rollup_aggregates_child_dashboard_counts() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-review-schedule-rollup");
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.state_dir",
+            reason: error.to_string(),
+        })?;
+        let repository = sample_review_input().repository;
+        let dashboard_path = state_dir.join("review-dashboard.json");
+        let dashboard = ReviewDashboardReport {
+            command: "review-dashboard".to_owned(),
+            repository: repository.clone(),
+            change_request_id: "7".to_owned(),
+            review_report_path: state_dir.join("review-report.json").display().to_string(),
+            inline_anchor_coverage_path: state_dir
+                .join("inline-anchor-coverage.json")
+                .display()
+                .to_string(),
+            publish_report_path: Some(
+                state_dir
+                    .join("review-publish-report.json")
+                    .display()
+                    .to_string(),
+            ),
+            finding_count: 2,
+            effect_count: 3,
+            escalation_note_count: 1,
+            escalation_reason_code_counts: vec![ReviewEscalationReasonCodeCount {
+                reason_code: ReviewEscalationReasonCode::UnanchoredInlineComment,
+                count: 1,
+            }],
+            total_anchor_count: 4,
+            left_anchor_count: 1,
+            right_anchor_count: 3,
+            files_with_anchors: 2,
+            posted_comment_count: 1,
+            routing_reason_code_counts: vec![ReviewCommentRoutingReasonCodeCount {
+                routing_reason_code: ReviewCommentRoutingReasonCode::MissingInlineAnchor,
+                count: 1,
+            }],
+        };
+        write_json_file(&dashboard_path, &dashboard)?;
+        let runs = vec![ReviewScheduleRunReport {
+            provider: ProviderKind::Forgejo,
+            repository,
+            change_request_id: "7".to_owned(),
+            reasoning_cli: "hermes".to_owned(),
+            state_dir: state_dir.display().to_string(),
+            status: "ok".to_owned(),
+            review_report_path: Some(state_dir.join("review-report.json").display().to_string()),
+            review_dashboard_path: Some(dashboard_path.display().to_string()),
+            error: None,
+        }];
+        let rollup = review_schedule_rollup_report(
+            "execute",
+            &state_dir,
+            &state_dir.join("review-schedule-report.json"),
+            0,
+            &runs,
+        )?;
+        assert_eq!(rollup.dashboard_count, 1);
+        assert_eq!(rollup.ok_count, 1);
+        assert_eq!(rollup.finding_count, 2);
+        assert_eq!(rollup.total_anchor_count, 4);
+        assert_eq!(rollup.posted_comment_count, 1);
+        let escalation_count = rollup
+            .escalation_reason_code_counts
+            .first()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.escalation_reason_code_counts",
+                reason: "expected escalation reason-code count".to_owned(),
+            })?;
+        let routing_count = rollup.routing_reason_code_counts.first().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.routing_reason_code_counts",
+                reason: "expected routing reason-code count".to_owned(),
+            }
+        })?;
+        assert_eq!(escalation_count.count, 1);
+        assert_eq!(routing_count.count, 1);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
     }

@@ -135,7 +135,8 @@ it requires explicit `schedule` entries in the exported operator config, creates
 local lockfile under `--state-dir`, processes at most
 `schedule.max_runs_per_invocation` configured or explicitly discovered change
 requests into `runs/<safe-repo-and-cr-id>/`, writes
-`review-schedule-report.json`, and prunes old child run directories according to
+`review-schedule-report.json` plus `review-schedule-rollup.json`, and prunes old
+child run directories according to
 `schedule.retention_run_count`. Per-repository discovery is disabled by default;
 when `discover_open_change_requests = true`, `--execute` fetches one bounded page
 of open CRs/PRs for the configured or overridden base branch using

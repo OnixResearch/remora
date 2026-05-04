@@ -150,13 +150,15 @@ changebot review-schedule \
 ```
 
 `review-schedule --dry-run` validates the queue and any discovery bounds,
-acquires the local state-dir lock, writes `review-schedule-report.json` and
-per-item planned artifacts, and does not resolve provider tokens or fetch
-providers. `--execute` fetches discovered ids for discovery-enabled repositories,
+acquires the local state-dir lock, writes `review-schedule-report.json`,
+`review-schedule-rollup.json`, and per-item planned artifacts, and does not
+resolve provider tokens or fetch providers. `--execute` fetches discovered ids for discovery-enabled repositories,
 fetches and orchestrates each configured or discovered change request into a
 bounded child `runs/` directory, continuing through per-item failures and
-recording them in the top level report. A pre-existing `review-schedule.lock`
-fails closed before work starts. Retention removes only excess child directories
+recording them in the top level report and rollup. A pre-existing `review-schedule.lock`
+fails closed before work starts. The rollup aggregates bounded dashboard counts
+from successful child `review-dashboard.json` artifacts and only records paths,
+counts, statuses, and stable reason-code totals. Retention removes only excess child directories
 under `runs/` and records removed paths.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
