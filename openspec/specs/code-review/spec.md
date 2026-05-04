@@ -57,7 +57,7 @@ Review output MUST distinguish deterministic findings, Hermes-assisted findings,
 
 ### Requirement: Review publication reports SHALL expose comment channel evidence [r[code-review.publication-channel-evidence]]
 
-Review publication reports SHALL include bounded per-comment details that identify whether each posted review comment used a true inline review-comment channel or an issue-thread fallback channel.
+Review publication reports SHALL include bounded per-comment details that identify whether each posted review comment used a true inline review-comment channel or an issue-thread fallback channel, plus a machine-readable neutral routing reason code for the selected route.
 
 #### Scenario: Inline comment report detail [r[code-review.publication-channel-evidence.scenario.inline-detail]]
 
@@ -65,6 +65,7 @@ Review publication reports SHALL include bounded per-comment details that identi
 - AND the selected provider publishes the comment through a true inline review-comment endpoint
 - WHEN Changebot writes the review publication report
 - THEN the matching comment detail SHALL report `channel = "inline"`
+- AND the matching comment detail SHALL include a stable routing reason code for inline publication
 - AND the report SHALL include the provider result id and URL
 - AND existing posted comment counts and URL lists SHALL remain present
 
@@ -73,6 +74,7 @@ Review publication reports SHALL include bounded per-comment details that identi
 - GIVEN a review comment effect without usable inline publication metadata or provider inline support
 - WHEN Changebot publishes the comment through the issue-thread fallback path
 - THEN the matching comment detail SHALL report `channel = "issue-thread"`
+- AND the matching comment detail SHALL include a bounded machine-readable routing reason code
 - AND the report SHALL include the provider result id and URL
 
 ### Requirement: Review fetch inline anchor coverage evidence [r[code-review.review-fetch-inline-anchor-coverage]]

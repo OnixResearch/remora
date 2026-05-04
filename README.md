@@ -162,8 +162,10 @@ requested inline comment could not be anchored. Review reports expose bounded
 category, and neutral file/line metadata, so operators do not
 need to inspect raw effects for fallback causes. Review
 publication reports preserve existing comment URL lists and add bounded
-`comment_details` entries with provider result id, URL, and neutral channel
-(`inline` or `issue-thread`) so operators can see whether fallback was used.
+`comment_details` entries with provider result id, URL, neutral channel
+(`inline` or `issue-thread`), and stable `routing_reason_code` values such as
+`inline_posted`, `missing_inline_anchor`, `range_unsupported`, or
+`provider_inline_unavailable` so operators can see whether fallback was used.
 
 Forgejo/Gitea and GitHub publication are opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

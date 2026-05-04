@@ -119,9 +119,9 @@ exposes `escalation_note_count`, `escalation_reason_code_counts`, and
 `escalation_notes` with bounded reason, stable `reason_code`, finding count,
 category, and neutral file/line metadata for operator audit.
 `review-publish-report.json` records bounded
-`comment_details` for every posted comment with result id, URL, and neutral
-channel (`inline` or `issue-thread`) while keeping existing counts and URL
-arrays. It fails closed
+`comment_details` for every posted comment with result id, URL, neutral channel
+(`inline` or `issue-thread`), and stable `routing_reason_code` for fallback
+audit while keeping existing counts and URL arrays. It fails closed
 for missing config, disabled publication, repository mismatch, unsupported
 provider patch effects, missing credentials, malformed anchors, or provider
 errors.

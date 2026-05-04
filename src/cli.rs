@@ -234,11 +234,21 @@ struct ReviewPublicationReport {
     patch_artifacts: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewCommentRoutingReasonCode {
+    InlinePosted,
+    MissingInlineAnchor,
+    RangeUnsupported,
+    ProviderInlineUnavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReviewPublishedCommentDetail {
     id: String,
     url: String,
     channel: ReviewCommentPublicationChannel,
+    routing_reason_code: ReviewCommentRoutingReasonCode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1774,6 +1784,25 @@ fn publish_review_effects_execute(
     }
 }
 
+fn review_comment_routing_reason_code(
+    comment: &ReviewCommentDraft,
+    channel: ReviewCommentPublicationChannel,
+) -> ReviewCommentRoutingReasonCode {
+    if channel == ReviewCommentPublicationChannel::Inline {
+        return ReviewCommentRoutingReasonCode::InlinePosted;
+    }
+
+    let Some(anchor) = &comment.inline_anchor else {
+        return ReviewCommentRoutingReasonCode::MissingInlineAnchor;
+    };
+
+    if anchor.start_line.is_some() || anchor.start_side.is_some() {
+        return ReviewCommentRoutingReasonCode::RangeUnsupported;
+    }
+
+    ReviewCommentRoutingReasonCode::ProviderInlineUnavailable
+}
+
 fn publish_review_effects_with_client(
     repository: &RepositoryRef,
     client: &impl ForgeClient,
@@ -1790,11 +1819,14 @@ fn publish_review_effects_with_client(
         match effect {
             Effect::PostReviewComment { comment } => {
                 let result = client.post_review_comment(repository, comment)?;
+                let routing_reason_code =
+                    review_comment_routing_reason_code(comment, result.channel);
                 comment_urls.push(result.url.clone());
                 comment_details.push(ReviewPublishedCommentDetail {
                     id: result.id,
                     url: result.url,
                     channel: result.channel,
+                    routing_reason_code,
                 });
             }
             Effect::SubmitReview { summary } => {
@@ -3604,6 +3636,7 @@ mod tests {
         assert!(output.contains("review-comment-1"));
         assert!(output.contains("\"comment_details\""));
         assert!(output.contains("\"channel\": \"inline\""));
+        assert!(output.contains("\"routing_reason_code\": \"inline_posted\""));
         Ok(())
     }
 
@@ -3636,6 +3669,32 @@ mod tests {
                     reason: "expected one comment detail".to_owned(),
                 })?;
         assert_eq!(detail.channel, ReviewCommentPublicationChannel::IssueThread);
+        assert_eq!(
+            detail.routing_reason_code,
+            ReviewCommentRoutingReasonCode::MissingInlineAnchor
+        );
+        let ranged_comment = ReviewCommentDraft {
+            change_request_id: "cr-7".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line_range: Some(LineRange { start: 3, end: 5 }),
+            body: "Ranged fallback comment.".to_owned(),
+            severity: ReviewSeverity::Warning,
+            inline_anchor: Some(ReviewInlineAnchor {
+                commit_id: "abc123".to_owned(),
+                file_path: "src/lib.rs".to_owned(),
+                line: 5,
+                side: ReviewInlineSide::Right,
+                start_line: Some(3),
+                start_side: Some(ReviewInlineSide::Right),
+            }),
+        };
+        assert_eq!(
+            review_comment_routing_reason_code(
+                &ranged_comment,
+                ReviewCommentPublicationChannel::IssueThread,
+            ),
+            ReviewCommentRoutingReasonCode::RangeUnsupported
+        );
         Ok(())
     }
 
