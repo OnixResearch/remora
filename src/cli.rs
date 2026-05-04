@@ -199,6 +199,7 @@ struct ReviewScheduleReport {
     failed_count: u32,
     skipped_count: u32,
     rollup_report_path: String,
+    index_report_path: String,
     removed_run_dirs: Vec<String>,
     runs: Vec<ReviewScheduleRunReport>,
 }
@@ -225,6 +226,21 @@ struct ReviewScheduleRollupReport {
     files_with_anchors: u32,
     posted_comment_count: u32,
     routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleIndexReport {
+    command: String,
+    state_dir: String,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    retained_rollups: Vec<ReviewScheduleIndexEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleIndexEntry {
+    schedule_report_path: String,
+    rollup_report_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1158,6 +1174,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     let mode = if is_dry_run { "dry-run" } else { "execute" };
     let report_path = state_dir.join("review-schedule-report.json");
     let rollup_report_path = state_dir.join("review-schedule-rollup.json");
+    let index_report_path = state_dir.join("review-schedule-index.json");
     let skipped_count = bounded_u32(skipped)?;
     let rollup_report =
         review_schedule_rollup_report(mode, &state_dir, &report_path, skipped_count, &reports)?;
@@ -1176,11 +1193,20 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         failed_count: bounded_u32(failed_count)?,
         skipped_count,
         rollup_report_path: rollup_report_path.display().to_string(),
+        index_report_path: index_report_path.display().to_string(),
         removed_run_dirs,
         runs: reports,
     };
     write_json_file(&report_path, &report)?;
     write_json_file(&rollup_report_path, &rollup_report)?;
+    let index_report = review_schedule_index_report(
+        &state_dir,
+        &index_report_path,
+        &report_path,
+        &rollup_report_path,
+        config.schedule.retention_run_count,
+    )?;
+    write_json_file(&index_report_path, &index_report)?;
     to_json(&report)
 }
 
@@ -1503,6 +1529,53 @@ fn review_schedule_rollup_report(
         }
     }
     Ok(rollup)
+}
+
+fn review_schedule_index_report(
+    state_dir: &Path,
+    index_report_path: &Path,
+    schedule_report_path: &Path,
+    rollup_report_path: &Path,
+    retention_run_count: u32,
+) -> Result<ReviewScheduleIndexReport> {
+    let current_entry = ReviewScheduleIndexEntry {
+        schedule_report_path: schedule_report_path.display().to_string(),
+        rollup_report_path: rollup_report_path.display().to_string(),
+    };
+    let mut retained_rollups = if index_report_path.exists() {
+        let existing_path = index_report_path.to_path_buf();
+        let existing_index: ReviewScheduleIndexReport = read_json_file(&existing_path)?;
+        existing_index.retained_rollups
+    } else {
+        Vec::new()
+    };
+    retained_rollups.push(current_entry.clone());
+    retained_rollups.dedup_by(|left, right| {
+        left.schedule_report_path == right.schedule_report_path
+            && left.rollup_report_path == right.rollup_report_path
+    });
+    let max_retained_count = if retention_run_count == 0 {
+        1
+    } else {
+        retention_run_count
+    };
+    let max_retained_count = usize::try_from(max_retained_count).map_err(|error| {
+        changebot_core::Error::InvalidPolicy {
+            field: "review_schedule.index_retention",
+            reason: error.to_string(),
+        }
+    })?;
+    if retained_rollups.len() > max_retained_count {
+        let remove_count = retained_rollups.len() - max_retained_count;
+        retained_rollups.drain(0..remove_count);
+    }
+    Ok(ReviewScheduleIndexReport {
+        command: "review-schedule-index".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        latest_schedule_report_path: current_entry.schedule_report_path,
+        latest_rollup_report_path: current_entry.rollup_report_path,
+        retained_rollups,
+    })
 }
 
 fn add_review_schedule_status(rollup: &mut ReviewScheduleRollupReport, status: &str) -> Result<()> {
@@ -3738,7 +3811,9 @@ mod tests {
         assert!(output.contains("\"skipped_count\": 1"));
         assert!(state_dir.join("review-schedule-report.json").exists());
         assert!(state_dir.join("review-schedule-rollup.json").exists());
+        assert!(state_dir.join("review-schedule-index.json").exists());
         assert!(output.contains("\"rollup_report_path\""));
+        assert!(output.contains("\"index_report_path\""));
         let rollup: ReviewScheduleRollupReport =
             read_json_file(&state_dir.join("review-schedule-rollup.json"))?;
         assert_eq!(rollup.command, "review-schedule-rollup");
@@ -3746,6 +3821,24 @@ mod tests {
         assert_eq!(rollup.planned_count, 1);
         assert_eq!(rollup.skipped_count, 1);
         assert_eq!(rollup.dashboard_count, 0);
+        let index: ReviewScheduleIndexReport =
+            read_json_file(&state_dir.join("review-schedule-index.json"))?;
+        assert_eq!(index.command, "review-schedule-index");
+        assert_eq!(
+            index.latest_schedule_report_path,
+            state_dir
+                .join("review-schedule-report.json")
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            index.latest_rollup_report_path,
+            state_dir
+                .join("review-schedule-rollup.json")
+                .display()
+                .to_string()
+        );
+        assert_eq!(index.retained_rollups.len(), 1);
         assert!(
             state_dir
                 .join("runs/0000-acme-project-7/review-schedule-item.json")
@@ -4287,6 +4380,76 @@ mod tests {
         })?;
         assert_eq!(escalation_count.count, 1);
         assert_eq!(routing_count.count, 1);
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_index_retains_bounded_latest_rollups() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-review-schedule-index");
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.state_dir",
+            reason: error.to_string(),
+        })?;
+        let index_path = state_dir.join("review-schedule-index.json");
+        let existing = ReviewScheduleIndexReport {
+            command: "review-schedule-index".to_owned(),
+            state_dir: state_dir.display().to_string(),
+            latest_schedule_report_path: "previous-schedule-b.json".to_owned(),
+            latest_rollup_report_path: "previous-rollup-b.json".to_owned(),
+            retained_rollups: vec![
+                ReviewScheduleIndexEntry {
+                    schedule_report_path: "previous-schedule-a.json".to_owned(),
+                    rollup_report_path: "previous-rollup-a.json".to_owned(),
+                },
+                ReviewScheduleIndexEntry {
+                    schedule_report_path: "previous-schedule-b.json".to_owned(),
+                    rollup_report_path: "previous-rollup-b.json".to_owned(),
+                },
+            ],
+        };
+        write_json_file(&index_path, &existing)?;
+        let latest_schedule_path = state_dir.join("review-schedule-report.json");
+        let latest_rollup_path = state_dir.join("review-schedule-rollup.json");
+        let index = review_schedule_index_report(
+            &state_dir,
+            &index_path,
+            &latest_schedule_path,
+            &latest_rollup_path,
+            2,
+        )?;
+        assert_eq!(index.command, "review-schedule-index");
+        assert_eq!(
+            index.latest_schedule_report_path,
+            latest_schedule_path.display().to_string()
+        );
+        assert_eq!(
+            index.latest_rollup_report_path,
+            latest_rollup_path.display().to_string()
+        );
+        assert_eq!(index.retained_rollups.len(), 2);
+        let first =
+            index
+                .retained_rollups
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.retained_rollups",
+                    reason: "expected first retained rollup".to_owned(),
+                })?;
+        let latest =
+            index
+                .retained_rollups
+                .last()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.retained_rollups",
+                    reason: "expected latest retained rollup".to_owned(),
+                })?;
+        assert_eq!(first.rollup_report_path, "previous-rollup-b.json");
+        assert_eq!(
+            latest.rollup_report_path,
+            latest_rollup_path.display().to_string()
+        );
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
     }
