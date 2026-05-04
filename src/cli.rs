@@ -249,10 +249,27 @@ struct ReviewRunReport {
     change_request_id: String,
     finding_count: u32,
     effect_count: u32,
+    escalation_note_count: u32,
+    escalation_notes: Vec<ReviewEscalationNote>,
     plan: CodeReviewPlan,
     hermes_requests: ReasoningRequestsArtifact,
     hermes_report: Option<ReasoningStageReport>,
     publication_report: Option<ReviewPublicationReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationNote {
+    reason: String,
+    finding_count: u32,
+    findings: Vec<ReviewEscalationFindingSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationFindingSummary {
+    category: String,
+    file_path: Option<String>,
+    line_start: Option<u32>,
+    line_end: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,6 +718,29 @@ fn inline_anchor_coverage_report(
     })
 }
 
+fn review_escalation_notes(effects: &[Effect]) -> Result<Vec<ReviewEscalationNote>> {
+    let mut notes = Vec::with_capacity(effects.len());
+    for effect in effects {
+        if let Effect::EscalateReview { reason, findings } = effect {
+            let mut summaries = Vec::with_capacity(findings.len());
+            for finding in findings {
+                summaries.push(ReviewEscalationFindingSummary {
+                    category: finding.category.clone(),
+                    file_path: finding.file_path.clone(),
+                    line_start: finding.line_range.map(|range| range.start),
+                    line_end: finding.line_range.map(|range| range.end),
+                });
+            }
+            notes.push(ReviewEscalationNote {
+                reason: reason.clone(),
+                finding_count: bounded_u32(findings.len())?,
+                findings: summaries,
+            });
+        }
+    }
+    Ok(notes)
+}
+
 fn review_policy_from_config(config: &OperatorConfig) -> ReviewPolicy {
     ReviewPolicy {
         publish_inline_comments: config.forge_capabilities.inline_review_comments,
@@ -825,6 +865,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         None
     };
 
+    let escalation_notes = review_escalation_notes(&plan.effects)?;
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: "orchestrate".to_owned(),
@@ -832,6 +873,8 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         change_request_id: plan.change_request.id.clone(),
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
+        escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_notes,
         plan,
         hermes_requests,
         hermes_report: hermes_report.as_ref().map(|(_path, report)| report.clone()),
@@ -1299,6 +1342,7 @@ fn run_review_orchestration_from_input(
         None
     };
 
+    let escalation_notes = review_escalation_notes(&plan.effects)?;
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: "orchestrate".to_owned(),
@@ -1306,6 +1350,8 @@ fn run_review_orchestration_from_input(
         change_request_id: plan.change_request.id.clone(),
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
+        escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_notes,
         plan,
         hermes_requests,
         hermes_report: hermes_report.as_ref().map(|(_path, report)| report.clone()),
@@ -1523,6 +1569,7 @@ fn run_review(args: &[String]) -> Result<String> {
         )?),
         ReviewMode::DryRun | ReviewMode::HermesDryRun | ReviewMode::HermesExecute => None,
     };
+    let escalation_notes = review_escalation_notes(&plan.effects)?;
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: review_mode_name(mode).to_owned(),
@@ -1530,6 +1577,8 @@ fn run_review(args: &[String]) -> Result<String> {
         change_request_id: plan.change_request.id.clone(),
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
+        escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_notes,
         plan,
         hermes_requests,
         hermes_report,
@@ -3405,6 +3454,38 @@ mod tests {
         assert!(output.contains("PostReviewComment"));
         assert!(output.contains("SubmitReview"));
         assert!(output.contains("\"publication_report\": null"));
+        Ok(())
+    }
+
+    #[test]
+    fn review_report_exposes_escalation_notes() -> Result<()> {
+        let mut input = sample_review_input();
+        let file =
+            input
+                .diff
+                .files
+                .first_mut()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.diff.files",
+                    reason: "missing sample file".to_owned(),
+                })?;
+        file.inline_anchors.clear();
+        let path = write_temp_json("changebot-cli-review-escalations-input.json", &input)?;
+        let args = string_args(&[
+            "review",
+            "--input",
+            &path.display().to_string(),
+            "--dry-run",
+        ]);
+
+        let output = run_cli(&args)?;
+        let _ = fs::remove_file(&path);
+
+        assert!(output.contains("\"escalation_note_count\": 1"));
+        assert!(output.contains("\"escalation_notes\""));
+        assert!(output.contains("requested inline review comment could not be anchored"));
+        assert!(output.contains("\"finding_count\": 1"));
+        assert!(output.contains("\"file_path\": \"src/lib.rs\""));
         Ok(())
     }
 

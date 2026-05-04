@@ -114,7 +114,10 @@ exactly one old or new position; ranged anchors fall back to the issue thread
 until a verified ranged provider contract exists. Unanchored comments and
 configurations without inline support use the issue-thread or summary fallback
 rather than guessing positions; review planning also emits a bounded escalation
-reason when requested inline publication cannot be anchored. `review-publish-report.json` records bounded
+reason when requested inline publication cannot be anchored. `review-report.json`
+exposes `escalation_note_count` and `escalation_notes` with bounded reason,
+finding count, category, and neutral file/line metadata for operator audit.
+`review-publish-report.json` records bounded
 `comment_details` for every posted comment with result id, URL, and neutral
 channel (`inline` or `issue-thread`) while keeping existing counts and URL
 arrays. It fails closed
