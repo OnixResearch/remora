@@ -250,11 +250,18 @@ struct ReviewRunReport {
     finding_count: u32,
     effect_count: u32,
     escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
     escalation_notes: Vec<ReviewEscalationNote>,
     plan: CodeReviewPlan,
     hermes_requests: ReasoningRequestsArtifact,
     hermes_report: Option<ReasoningStageReport>,
     publication_report: Option<ReviewPublicationReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationReasonCodeCount {
+    reason_code: ReviewEscalationReasonCode,
+    count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -765,6 +772,59 @@ fn review_escalation_notes(effects: &[Effect]) -> Result<Vec<ReviewEscalationNot
     Ok(notes)
 }
 
+fn review_escalation_reason_code_counts(
+    notes: &[ReviewEscalationNote],
+) -> Vec<ReviewEscalationReasonCodeCount> {
+    let mut unanchored_inline_comment_count = 0_u32;
+    let mut low_confidence_finding_count = 0_u32;
+    let mut ci_repair_limit_reached_count = 0_u32;
+    let mut unknown_count = 0_u32;
+    for note in notes {
+        match note.reason_code {
+            ReviewEscalationReasonCode::UnanchoredInlineComment => {
+                unanchored_inline_comment_count = unanchored_inline_comment_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::LowConfidenceFinding => {
+                low_confidence_finding_count = low_confidence_finding_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::CiRepairLimitReached => {
+                ci_repair_limit_reached_count = ci_repair_limit_reached_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::Unknown => {
+                unknown_count = unknown_count.saturating_add(1);
+            }
+        }
+    }
+    let mut counts = Vec::with_capacity(4);
+    if unanchored_inline_comment_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::UnanchoredInlineComment,
+            count: unanchored_inline_comment_count,
+        });
+    }
+    if low_confidence_finding_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::LowConfidenceFinding,
+            count: low_confidence_finding_count,
+        });
+    }
+    if ci_repair_limit_reached_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::CiRepairLimitReached,
+            count: ci_repair_limit_reached_count,
+        });
+    }
+    if unknown_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::Unknown,
+            count: unknown_count,
+        });
+    }
+    debug_assert!(counts.len() <= 4);
+    debug_assert!(notes.len() <= usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+    counts
+}
+
 fn review_policy_from_config(config: &OperatorConfig) -> ReviewPolicy {
     ReviewPolicy {
         publish_inline_comments: config.forge_capabilities.inline_review_comments,
@@ -890,6 +950,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     };
 
     let escalation_notes = review_escalation_notes(&plan.effects)?;
+    let escalation_reason_code_counts = review_escalation_reason_code_counts(&escalation_notes);
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: "orchestrate".to_owned(),
@@ -898,6 +959,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
         escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_reason_code_counts,
         escalation_notes,
         plan,
         hermes_requests,
@@ -1367,6 +1429,7 @@ fn run_review_orchestration_from_input(
     };
 
     let escalation_notes = review_escalation_notes(&plan.effects)?;
+    let escalation_reason_code_counts = review_escalation_reason_code_counts(&escalation_notes);
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: "orchestrate".to_owned(),
@@ -1375,6 +1438,7 @@ fn run_review_orchestration_from_input(
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
         escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_reason_code_counts,
         escalation_notes,
         plan,
         hermes_requests,
@@ -1594,6 +1658,7 @@ fn run_review(args: &[String]) -> Result<String> {
         ReviewMode::DryRun | ReviewMode::HermesDryRun | ReviewMode::HermesExecute => None,
     };
     let escalation_notes = review_escalation_notes(&plan.effects)?;
+    let escalation_reason_code_counts = review_escalation_reason_code_counts(&escalation_notes);
     let report = ReviewRunReport {
         command: "review".to_owned(),
         mode: review_mode_name(mode).to_owned(),
@@ -1602,6 +1667,7 @@ fn run_review(args: &[String]) -> Result<String> {
         finding_count: bounded_u32(plan.findings.len())?,
         effect_count: bounded_u32(plan.effects.len())?,
         escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_reason_code_counts,
         escalation_notes,
         plan,
         hermes_requests,
@@ -3506,6 +3572,8 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         assert!(output.contains("\"escalation_note_count\": 1"));
+        assert!(output.contains("\"escalation_reason_code_counts\""));
+        assert!(output.contains("\"count\": 1"));
         assert!(output.contains("\"escalation_notes\""));
         assert!(output.contains("requested inline review comment could not be anchored"));
         assert!(output.contains("\"reason_code\": \"unanchored_inline_comment\""));

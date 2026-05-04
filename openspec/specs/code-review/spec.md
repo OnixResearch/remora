@@ -101,14 +101,15 @@ Review fetch and review orchestration MUST persist bounded inline-anchor coverag
 
 ### Requirement: Review report escalation note summary [r[code-review.report-escalation-notes]]
 
-Review report artifacts MUST expose bounded escalation-note summaries derived from review planning effects so operators can audit fallback and escalation reasons without inspecting raw effects. Each note MUST include a bounded machine-readable reason code alongside human-readable reason text.
+Review report artifacts MUST expose bounded escalation-note summaries derived from review planning effects so operators can audit fallback and escalation reasons without inspecting raw effects. Each note MUST include a bounded machine-readable reason code alongside human-readable reason text, and the report MUST include bounded aggregate counts by reason code for dashboard consumers.
 
 #### Scenario: Unanchored inline fallback note is visible [r[code-review.report-escalation-notes.unanchored-inline]]
 
 - GIVEN review planning emits an escalation because a requested inline comment could not be anchored
 - WHEN the CLI writes a review report artifact
 - THEN the report MUST include an escalation note with the reason, machine-readable reason code, and bounded finding metadata
-- AND the report MUST NOT include provider secrets or provider-specific position payloads in the note
+- AND the report MUST include aggregate counts keyed by machine-readable reason code
+- AND the report MUST NOT include provider secrets or provider-specific position payloads in the note or aggregate counts
 
 #### Scenario: Unknown escalation reason remains bounded [r[code-review.report-escalation-notes.unknown-code]]
 
