@@ -87,6 +87,16 @@ let ForgejoPublicationConfig =
     },
   ]
 in
+let ScheduleSummaryFailOnSelector =
+  std.contract.any_of [
+    (std.contract.from_predicate (fun value => value == "failed")),
+    (std.contract.from_predicate (fun value => value == "config_error")),
+    (std.contract.from_predicate (fun value => value == "lock_contention")),
+    (std.contract.from_predicate (fun value => value == "provider_failure")),
+    (std.contract.from_predicate (fun value => value == "child_review_failure")),
+    (std.contract.from_predicate (fun value => value == "other")),
+  ]
+in
 let ReasoningConfig = {
   cli | ReasoningCliProfile,
   binary | NonEmptyString,
@@ -167,11 +177,13 @@ in
         enabled | Bool,
         max_runs_per_invocation | Positive,
         retention_run_count | NonNegative,
+        summary_fail_on | Array ScheduleSummaryFailOnSelector,
         repositories | Array {
           provider | ScheduledProviderKind,
           forgejo | ForgejoPublicationConfig,
           github | ForgejoPublicationConfig,
           reasoning | OptionalReasoningConfig | default = null,
+          summary_fail_on | Array ScheduleSummaryFailOnSelector | default = [],
           discover_open_change_requests | Bool,
           discovery_base_branch | std.contract.any_of [
             (std.contract.from_predicate (fun value => value == null)),

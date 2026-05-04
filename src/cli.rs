@@ -511,6 +511,8 @@ struct ReviewSchedulePolicy {
     enabled: bool,
     max_runs_per_invocation: u32,
     retention_run_count: u32,
+    #[serde(default)]
+    summary_fail_on: Vec<String>,
     repositories: Vec<ScheduledReviewRepository>,
 }
 
@@ -521,6 +523,8 @@ struct ScheduledReviewRepository {
     github: Option<ForgejoPublicationConfig>,
     #[serde(default)]
     reasoning: Option<ReasoningOperatorPolicy>,
+    #[serde(default)]
+    summary_fail_on: Vec<String>,
     #[serde(default)]
     discover_open_change_requests: bool,
     #[serde(default)]
@@ -1277,7 +1281,7 @@ fn run_review_schedule_summarize(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let state_dir = require_path(&options, "--state-dir")?;
     let format = options.string_value("--format").unwrap_or("json");
-    let fail_on_selectors = parse_review_schedule_fail_on_selectors(&options)?;
+    let fail_on_selectors = review_schedule_fail_on_selectors_for_summary(&options)?;
     let summary = review_schedule_summary_report(&state_dir)?;
     enforce_review_schedule_fail_on_selectors(&summary, &fail_on_selectors)?;
     match format {
@@ -1341,6 +1345,44 @@ fn review_schedule_summary_text(summary: &ReviewScheduleSummaryReport) -> String
     )
 }
 
+fn review_schedule_fail_on_selectors_for_summary(
+    options: &ParsedOptions<'_>,
+) -> Result<Vec<ReviewScheduleFailOnSelector>> {
+    let cli_selectors = parse_review_schedule_fail_on_selectors(options)?;
+    if !cli_selectors.is_empty() || options.has_pair("--fail-on") {
+        return Ok(cli_selectors);
+    }
+    let Some(config_path) = options.path_value("--config")? else {
+        return Ok(Vec::new());
+    };
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    configured_review_schedule_fail_on_selectors(&config)
+}
+
+fn configured_review_schedule_fail_on_selectors(
+    config: &OperatorConfig,
+) -> Result<Vec<ReviewScheduleFailOnSelector>> {
+    let mut selectors = Vec::new();
+    for raw_selector in &config.schedule.summary_fail_on {
+        push_review_schedule_fail_on_selector(
+            &mut selectors,
+            "schedule.summary_fail_on",
+            raw_selector,
+        )?;
+    }
+    for repository in &config.schedule.repositories {
+        for raw_selector in &repository.summary_fail_on {
+            push_review_schedule_fail_on_selector(
+                &mut selectors,
+                "schedule.repositories.summary_fail_on",
+                raw_selector,
+            )?;
+        }
+    }
+    Ok(selectors)
+}
+
 fn parse_review_schedule_fail_on_selectors(
     options: &ParsedOptions<'_>,
 ) -> Result<Vec<ReviewScheduleFailOnSelector>> {
@@ -1355,21 +1397,37 @@ fn parse_review_schedule_fail_on_selectors(
     }
     let mut selectors = Vec::new();
     for raw_selector in raw_selectors.split(',') {
-        let selector = parse_review_schedule_fail_on_selector(raw_selector)?;
-        selectors.push(selector);
-        if selectors.len() > MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS {
-            return Err(changebot_core::Error::BoundExceeded {
-                field: "review_schedule.summarize.fail_on_count",
-                actual: bounded_u32(selectors.len())?,
-                max: bounded_u32(MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS)?,
-            });
-        }
+        push_review_schedule_fail_on_selector(
+            &mut selectors,
+            "review_schedule.summarize.fail_on",
+            raw_selector,
+        )?;
     }
     Ok(selectors)
 }
 
+fn push_review_schedule_fail_on_selector(
+    selectors: &mut Vec<ReviewScheduleFailOnSelector>,
+    field: &'static str,
+    raw_selector: &str,
+) -> Result<()> {
+    let selector = parse_review_schedule_fail_on_selector(raw_selector, field)?;
+    if !selectors.contains(&selector) {
+        selectors.push(selector);
+    }
+    if selectors.len() > MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS {
+        return Err(changebot_core::Error::BoundExceeded {
+            field: "review_schedule.summarize.fail_on_count",
+            actual: bounded_u32(selectors.len())?,
+            max: bounded_u32(MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS)?,
+        });
+    }
+    Ok(())
+}
+
 fn parse_review_schedule_fail_on_selector(
     raw_selector: &str,
+    field: &'static str,
 ) -> Result<ReviewScheduleFailOnSelector> {
     match raw_selector {
         "failed" => Ok(ReviewScheduleFailOnSelector::Failed),
@@ -1389,7 +1447,7 @@ fn parse_review_schedule_fail_on_selector(
             ReviewScheduleFailureCode::Other,
         )),
         _ => invalid_policy(
-            "review_schedule.summarize.fail_on",
+            field,
             format!("unsupported fail-on selector `{raw_selector}`"),
         ),
     }
@@ -3234,6 +3292,10 @@ impl ParsedOptions<'_> {
         self.flags.contains(&name)
     }
 
+    fn has_pair(&self, name: &str) -> bool {
+        self.pairs.iter().any(|(key, _value)| *key == name)
+    }
+
     fn path_value(&self, name: &'static str) -> Result<Option<PathBuf>> {
         let Some(value) = self.string_value(name) else {
             return Ok(None);
@@ -3476,6 +3538,10 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
             "max runs per invocation must not exceed max_queued_change_requests",
         );
     }
+    validate_review_schedule_fail_on_policy(
+        "schedule.summary_fail_on",
+        &config.schedule.summary_fail_on,
+    )?;
     if config.schedule.repositories.is_empty() {
         return invalid_policy(
             "schedule.repositories",
@@ -3494,6 +3560,10 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
         if let Some(reasoning) = repository.reasoning.as_ref() {
             validate_reasoning_operator_policy(config.bounds, reasoning)?;
         }
+        validate_review_schedule_fail_on_policy(
+            "schedule.repositories.summary_fail_on",
+            &repository.summary_fail_on,
+        )?;
         match repository.provider {
             ProviderKind::Forgejo | ProviderKind::Gitea => {
                 if repository.github.is_some() {
@@ -3542,6 +3612,17 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
                 "disabled discovery must not include discovery limit or base branch override",
             );
         }
+    }
+    Ok(())
+}
+
+fn validate_review_schedule_fail_on_policy(
+    field: &'static str,
+    raw_selectors: &[String],
+) -> Result<()> {
+    let mut selectors = Vec::new();
+    for raw_selector in raw_selectors {
+        push_review_schedule_fail_on_selector(&mut selectors, field, raw_selector)?;
     }
     Ok(())
 }
@@ -3740,7 +3821,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -4079,6 +4160,7 @@ mod tests {
             enabled: true,
             max_runs_per_invocation: 1,
             retention_run_count: 2,
+            summary_fail_on: vec!["failed".to_owned()],
             repositories: vec![ScheduledReviewRepository {
                 provider: ProviderKind::GitHub,
                 forgejo: None,
@@ -4092,6 +4174,7 @@ mod tests {
                     max_response_bytes: 16384,
                 }),
                 reasoning: None,
+                summary_fail_on: Vec::new(),
                 discover_open_change_requests: false,
                 discovery_base_branch: None,
                 discovery_limit: 0,
@@ -4984,6 +5067,95 @@ mod tests {
             "provider_failure",
         ]))?;
         assert!(provider_only_output.contains("\"failed_count\": 1"));
+        let mut default_fail_on_config = sample_schedule_config();
+        default_fail_on_config.schedule.summary_fail_on = vec!["child_review_failure".to_owned()];
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-summary-fail-on-config.json",
+            &default_fail_on_config,
+        )?;
+        let configured_failure_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+        ]));
+        assert!(matches!(
+            configured_failure_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.summarize.fail_on",
+                ..
+            })
+        ));
+        let configured_override_output = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--fail-on",
+            "provider_failure",
+        ]))?;
+        assert!(configured_override_output.contains("\"failed_count\": 1"));
+        default_fail_on_config
+            .schedule
+            .repositories
+            .get_mut(0)
+            .ok_or(changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "missing scheduled repository".to_owned(),
+            })?
+            .summary_fail_on = vec!["child_review_failure".to_owned()];
+        default_fail_on_config.schedule.summary_fail_on = Vec::new();
+        let repo_config_path = write_temp_json(
+            "changebot-cli-review-schedule-repo-summary-fail-on-config.json",
+            &default_fail_on_config,
+        )?;
+        let repo_configured_failure_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--config",
+            &repo_config_path.display().to_string(),
+        ]));
+        assert!(matches!(
+            repo_configured_failure_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.summarize.fail_on",
+                ..
+            })
+        ));
+        default_fail_on_config
+            .schedule
+            .repositories
+            .get_mut(0)
+            .ok_or(changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "missing scheduled repository".to_owned(),
+            })?
+            .summary_fail_on = vec!["unknown".to_owned()];
+        let invalid_config_path = write_temp_json(
+            "changebot-cli-review-schedule-invalid-summary-fail-on-config.json",
+            &default_fail_on_config,
+        )?;
+        let invalid_config_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--config",
+            &invalid_config_path.display().to_string(),
+        ]));
+        assert!(matches!(
+            invalid_config_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "schedule.repositories.summary_fail_on",
+                ..
+            })
+        ));
         let invalid_fail_on_result = run_cli(&string_args(&[
             "review-schedule",
             "summarize",

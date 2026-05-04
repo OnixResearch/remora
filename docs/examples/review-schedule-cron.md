@@ -19,7 +19,7 @@ changebot review-schedule \
 changebot review-schedule summarize \
   --state-dir "${STATE_DIR}" \
   --format text \
-  --fail-on failed,provider_failure,child_review_failure
+  --config "${CONFIG}"
 ```
 
 Use `--dry-run` instead of `--execute` when validating queue shape, discovery bounds, reasoning overrides, artifact paths, and retention behavior without resolving provider tokens or calling providers.
@@ -37,6 +37,8 @@ Successful executed child reviews write bounded artifacts below `STATE_DIR/runs/
 ## Failure behavior
 
 `review-schedule` fails closed before provider calls when config, queue bounds, lock acquisition, reasoning overrides, or publication preconditions are invalid. A pre-existing `review-schedule.lock` is an overlap error. Per-item execution failures are recorded in the top-level report and rollup while the scheduler continues to the next bounded item.
+
+Use configured `schedule.summary_fail_on` defaults for normal cron routing. Re-run summarize with an explicit `--fail-on failed,provider_failure,child_review_failure` selector list when you need to override config defaults for an ad hoc cron check.
 
 `review-schedule summarize` fails closed if `review-schedule-index.json` is missing or points at an unreadable/malformed rollup. Alert on the nonzero exit, command stderr/stdout, and the `STATE_DIR` path. Add `--fail-on failed`, `--fail-on provider_failure`, or comma-separated selectors such as `--fail-on failed,provider_failure,child_review_failure` when cron should fail on classified outcomes without parsing JSON. When artifacts are present, route notifications using `failure_code_counts` codes (`config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, `other`) instead of parsing human `error` strings. Do not include raw provider payloads, diffs, tokens, or token-bearing config values in alerts.
 

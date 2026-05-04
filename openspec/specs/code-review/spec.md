@@ -229,8 +229,9 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 #### Scenario: Schedule summary fail-on thresholds [r[code-review.scheduled-review-iteration.scenario.summary-fail-on]]
 
 - GIVEN the latest schedule rollup contains failed runs or matching `failure_code_counts` rows
-- WHEN an operator runs `review-schedule summarize --fail-on failed` or `--fail-on <failure_code>`
+- WHEN an operator runs `review-schedule summarize --fail-on failed`, `--fail-on <failure_code>`, or `review-schedule summarize --config <config>` with configured schedule/repository fail-on defaults
 - THEN the CLI MUST exit nonzero when any selected outcome is present
+- AND explicit CLI selectors MUST override configured defaults
 - AND the selector set MUST be bounded to `failed`, `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
 - AND unsupported selectors MUST fail closed before returning a success summary
 

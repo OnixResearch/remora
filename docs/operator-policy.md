@@ -165,9 +165,9 @@ bounded rollup history. `review-schedule summarize --state-dir <dir>` reads that
 index plus the latest rollup and emits bounded JSON by default, or one-line text
 with `--format text`; it does not scan `runs/` or read child provider artifacts.
 `--fail-on failed` and comma-separated stable failure-code selectors such as
-`--fail-on provider_failure,child_review_failure` make the command exit nonzero
-when matching outcomes are present, allowing cron wrappers to gate without JSON
-parsing. Schedule report, rollup, and summary artifacts include bounded
+`--fail-on provider_failure,child_review_failure` make the summary command return
+nonzero when selected outcomes are present, while still emitting no raw provider
+payloads. When no explicit `--fail-on` is supplied, `review-schedule summarize --config <operator-config.json>` uses schedule-level `summary_fail_on` selectors plus per-repository `summary_fail_on` selectors from `schedule.repositories[]`; explicit CLI selectors override configured defaults. Schedule report, rollup, and summary artifacts include bounded
 `failure_code_counts` using stable codes: `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`; cron notifications
 should route on those codes rather than parsing `error` strings. See

@@ -64,6 +64,7 @@ let { OperatorConfig } = import "schema.ncl" in
     enabled = false,
     max_runs_per_invocation = 1,
     retention_run_count = 8,
+    summary_fail_on = ["failed"],
     repositories = [],
   },
 } | OperatorConfig
