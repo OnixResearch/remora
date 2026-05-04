@@ -229,6 +229,7 @@ struct ReviewPublicationReport {
     patch_artifact_count: u32,
     skipped_effect_count: u32,
     comment_urls: Vec<String>,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
     comment_details: Vec<ReviewPublishedCommentDetail>,
     review_urls: Vec<String>,
     patch_artifacts: Vec<String>,
@@ -241,6 +242,12 @@ enum ReviewCommentRoutingReasonCode {
     MissingInlineAnchor,
     RangeUnsupported,
     ProviderInlineUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewCommentRoutingReasonCodeCount {
+    routing_reason_code: ReviewCommentRoutingReasonCode,
+    count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1803,6 +1810,60 @@ fn review_comment_routing_reason_code(
     ReviewCommentRoutingReasonCode::ProviderInlineUnavailable
 }
 
+fn review_comment_routing_reason_code_counts(
+    details: &[ReviewPublishedCommentDetail],
+) -> Vec<ReviewCommentRoutingReasonCodeCount> {
+    let mut inline_posted_count = 0_u32;
+    let mut missing_inline_anchor_count = 0_u32;
+    let mut range_unsupported_count = 0_u32;
+    let mut provider_inline_unavailable_count = 0_u32;
+
+    for detail in details {
+        match detail.routing_reason_code {
+            ReviewCommentRoutingReasonCode::InlinePosted => {
+                inline_posted_count = inline_posted_count.saturating_add(1);
+            }
+            ReviewCommentRoutingReasonCode::MissingInlineAnchor => {
+                missing_inline_anchor_count = missing_inline_anchor_count.saturating_add(1);
+            }
+            ReviewCommentRoutingReasonCode::RangeUnsupported => {
+                range_unsupported_count = range_unsupported_count.saturating_add(1);
+            }
+            ReviewCommentRoutingReasonCode::ProviderInlineUnavailable => {
+                provider_inline_unavailable_count =
+                    provider_inline_unavailable_count.saturating_add(1);
+            }
+        }
+    }
+
+    let mut counts = Vec::with_capacity(4);
+    if inline_posted_count > 0 {
+        counts.push(ReviewCommentRoutingReasonCodeCount {
+            routing_reason_code: ReviewCommentRoutingReasonCode::InlinePosted,
+            count: inline_posted_count,
+        });
+    }
+    if missing_inline_anchor_count > 0 {
+        counts.push(ReviewCommentRoutingReasonCodeCount {
+            routing_reason_code: ReviewCommentRoutingReasonCode::MissingInlineAnchor,
+            count: missing_inline_anchor_count,
+        });
+    }
+    if range_unsupported_count > 0 {
+        counts.push(ReviewCommentRoutingReasonCodeCount {
+            routing_reason_code: ReviewCommentRoutingReasonCode::RangeUnsupported,
+            count: range_unsupported_count,
+        });
+    }
+    if provider_inline_unavailable_count > 0 {
+        counts.push(ReviewCommentRoutingReasonCodeCount {
+            routing_reason_code: ReviewCommentRoutingReasonCode::ProviderInlineUnavailable,
+            count: provider_inline_unavailable_count,
+        });
+    }
+    counts
+}
+
 fn publish_review_effects_with_client(
     repository: &RepositoryRef,
     client: &impl ForgeClient,
@@ -1848,6 +1909,7 @@ fn publish_review_effects_with_client(
             }
         }
     }
+    let routing_reason_code_counts = review_comment_routing_reason_code_counts(&comment_details);
     Ok(ReviewPublicationReport {
         mode: mode.to_owned(),
         posted_comment_count: bounded_u32(comment_urls.len())?,
@@ -1855,6 +1917,7 @@ fn publish_review_effects_with_client(
         patch_artifact_count: bounded_u32(patch_artifacts.len())?,
         skipped_effect_count,
         comment_urls,
+        routing_reason_code_counts,
         comment_details,
         review_urls,
         patch_artifacts,
@@ -3634,6 +3697,9 @@ mod tests {
         assert!(output.contains("\"posted_comment_count\": 1"));
         assert!(output.contains("\"submitted_review_count\": 1"));
         assert!(output.contains("review-comment-1"));
+        assert!(output.contains("\"routing_reason_code_counts\""));
+        assert!(output.contains("\"routing_reason_code\": \"inline_posted\""));
+        assert!(output.contains("\"count\": 1"));
         assert!(output.contains("\"comment_details\""));
         assert!(output.contains("\"channel\": \"inline\""));
         assert!(output.contains("\"routing_reason_code\": \"inline_posted\""));
@@ -3669,6 +3735,17 @@ mod tests {
                     reason: "expected one comment detail".to_owned(),
                 })?;
         assert_eq!(detail.channel, ReviewCommentPublicationChannel::IssueThread);
+        let count = report.routing_reason_code_counts.first().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.routing_reason_code_counts",
+                reason: "expected one routing reason code count".to_owned(),
+            }
+        })?;
+        assert_eq!(
+            count.routing_reason_code,
+            ReviewCommentRoutingReasonCode::MissingInlineAnchor
+        );
+        assert_eq!(count.count, 1);
         assert_eq!(
             detail.routing_reason_code,
             ReviewCommentRoutingReasonCode::MissingInlineAnchor

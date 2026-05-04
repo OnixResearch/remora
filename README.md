@@ -166,6 +166,8 @@ publication reports preserve existing comment URL lists and add bounded
 (`inline` or `issue-thread`), and stable `routing_reason_code` values such as
 `inline_posted`, `missing_inline_anchor`, `range_unsupported`, or
 `provider_inline_unavailable` so operators can see whether fallback was used.
+The same reports also include bounded `routing_reason_code_counts` aggregates
+for dashboard summaries.
 
 Forgejo/Gitea and GitHub publication are opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

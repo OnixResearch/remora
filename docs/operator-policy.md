@@ -121,7 +121,8 @@ category, and neutral file/line metadata for operator audit.
 `review-publish-report.json` records bounded
 `comment_details` for every posted comment with result id, URL, neutral channel
 (`inline` or `issue-thread`), and stable `routing_reason_code` for fallback
-audit while keeping existing counts and URL arrays. It fails closed
+audit while keeping existing counts and URL arrays. It also records bounded
+`routing_reason_code_counts` aggregates for operator dashboards. It fails closed
 for missing config, disabled publication, repository mismatch, unsupported
 provider patch effects, missing credentials, malformed anchors, or provider
 errors.
