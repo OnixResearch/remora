@@ -140,9 +140,12 @@ requests into `runs/<safe-repo-and-cr-id>/`, writes
 `schedule.retention_run_count`. `review-schedule summarize --state-dir <dir>`
 reads the index plus latest rollup and emits compact JSON by default, or one-line
 text with `--format text`, so cron dashboards do not scan retained run
-directories. `--fail-on failed` or `--fail-on <failure_code>` makes summarize
-exit nonzero when selected outcomes are present, so cron can gate on classified
-outcomes without custom JSON parsing. `review-schedule summarize --config <operator-config.json>` uses configured `schedule.summary_fail_on` and per-repository `schedule.repositories[].summary_fail_on` defaults when explicit CLI `--fail-on` selectors are absent; explicit CLI selectors override config defaults. Schedule reports, rollups, and summaries include bounded
+directories. `review-schedule status --state-dir <dir>` reads the same root index
+and latest rollup-derived summary data, then emits compact health JSON/text
+without scanning child run directories. `--fail-on failed` or `--fail-on
+<failure_code>` makes summarize exit nonzero when selected outcomes are present,
+so cron can gate on classified outcomes without custom JSON parsing. Status uses
+the same selectors to report `health=alert` without forcing a nonzero exit. `review-schedule summarize --config <operator-config.json>` uses configured `schedule.summary_fail_on` and per-repository `schedule.repositories[].summary_fail_on` defaults when explicit CLI `--fail-on` selectors are absent; explicit CLI selectors override config defaults. Schedule reports, rollups, and summaries include bounded
 `failure_code_counts` rows for `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`, allowing cron alerts to
 route without parsing human error text. A copyable cron/operator sequence with

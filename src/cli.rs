@@ -273,6 +273,28 @@ struct ReviewScheduleSummaryReport {
     routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleStatusReport {
+    command: String,
+    state_dir: String,
+    health: String,
+    alerting: bool,
+    fail_on_selector_count: u32,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    mode: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    dashboard_count: u32,
+    finding_count: u32,
+    posted_comment_count: u32,
+    total_anchor_count: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReviewScheduleFailureCode {
@@ -1151,6 +1173,13 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         })?;
         return run_review_schedule_summarize(summarize_args);
     }
+    if args.first().is_some_and(|arg| arg == "status") {
+        let status_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing review-schedule status arguments".to_owned(),
+        })?;
+        return run_review_schedule_status(status_args);
+    }
 
     let options = parse_options(args)?;
     let is_dry_run = options.has_flag("--dry-run");
@@ -1275,6 +1304,80 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     )?;
     write_json_file(&index_report_path, &index_report)?;
     to_json(&report)
+}
+
+fn run_review_schedule_status(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let format = options.string_value("--format").unwrap_or("json");
+    let fail_on_selectors = review_schedule_fail_on_selectors_for_summary(&options)?;
+    let summary = review_schedule_summary_report(&state_dir)?;
+    let status = review_schedule_status_report(&summary, &fail_on_selectors)?;
+    match format {
+        "json" => to_json(&status),
+        "text" => Ok(review_schedule_status_text(&status)),
+        _ => invalid_policy(
+            "review_schedule.status.format",
+            "format must be json or text",
+        ),
+    }
+}
+
+fn review_schedule_status_report(
+    summary: &ReviewScheduleSummaryReport,
+    fail_on_selectors: &[ReviewScheduleFailOnSelector],
+) -> Result<ReviewScheduleStatusReport> {
+    let alerting = review_schedule_fail_on_selectors_match(summary, fail_on_selectors);
+    let health = review_schedule_status_health(summary, alerting);
+    Ok(ReviewScheduleStatusReport {
+        command: "review-schedule status".to_owned(),
+        state_dir: summary.state_dir.clone(),
+        health,
+        alerting,
+        fail_on_selector_count: bounded_u32(fail_on_selectors.len())?,
+        latest_schedule_report_path: summary.latest_schedule_report_path.clone(),
+        latest_rollup_report_path: summary.latest_rollup_report_path.clone(),
+        mode: summary.mode.clone(),
+        run_count: summary.run_count,
+        planned_count: summary.planned_count,
+        ok_count: summary.ok_count,
+        failed_count: summary.failed_count,
+        skipped_count: summary.skipped_count,
+        failure_code_counts: summary.failure_code_counts.clone(),
+        dashboard_count: summary.dashboard_count,
+        finding_count: summary.finding_count,
+        posted_comment_count: summary.posted_comment_count,
+        total_anchor_count: summary.total_anchor_count,
+    })
+}
+
+fn review_schedule_status_health(summary: &ReviewScheduleSummaryReport, alerting: bool) -> String {
+    if alerting {
+        return "alert".to_owned();
+    }
+    if summary.failed_count > 0 || !summary.failure_code_counts.is_empty() {
+        return "degraded".to_owned();
+    }
+    "ok".to_owned()
+}
+
+fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
+    format!(
+        "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
+        health = status.health,
+        alerting = status.alerting,
+        runs = status.run_count,
+        ok = status.ok_count,
+        failed = status.failed_count,
+        planned = status.planned_count,
+        skipped = status.skipped_count,
+        failure_codes = status.failure_code_counts.len(),
+        dashboards = status.dashboard_count,
+        findings = status.finding_count,
+        comments = status.posted_comment_count,
+        anchors = status.total_anchor_count,
+        rollup = status.latest_rollup_report_path,
+    )
 }
 
 fn run_review_schedule_summarize(args: &[String]) -> Result<String> {
@@ -1469,6 +1572,15 @@ fn enforce_review_schedule_fail_on_selectors(
         }
     }
     Ok(())
+}
+
+fn review_schedule_fail_on_selectors_match(
+    summary: &ReviewScheduleSummaryReport,
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> bool {
+    selectors
+        .iter()
+        .any(|selector| review_schedule_fail_on_selector_matches(summary, *selector))
 }
 
 fn review_schedule_fail_on_selector_matches(
@@ -3821,7 +3933,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -5067,6 +5179,55 @@ mod tests {
             "provider_failure",
         ]))?;
         assert!(provider_only_output.contains("\"failed_count\": 1"));
+        let status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let status: ReviewScheduleStatusReport =
+            serde_json::from_str(&status_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.status_json",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(status.command, "review-schedule status");
+        assert_eq!(status.health, "degraded");
+        assert!(!status.alerting);
+        assert_eq!(status.failed_count, 1);
+        assert_eq!(status.fail_on_selector_count, 0);
+        let alert_status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--fail-on",
+            "child_review_failure",
+        ]))?;
+        let alert_status: ReviewScheduleStatusReport = serde_json::from_str(&alert_status_output)
+            .map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.alert_status_json",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(alert_status.health, "alert");
+        assert!(alert_status.alerting);
+        assert_eq!(alert_status.fail_on_selector_count, 1);
+        let text_status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--format",
+            "text",
+            "--fail-on",
+            "child_review_failure",
+        ]))?;
+        assert!(text_status_output.contains("review-schedule status"));
+        assert!(text_status_output.contains("health=alert"));
+        assert!(text_status_output.contains("alerting=true"));
         let mut default_fail_on_config = sample_schedule_config();
         default_fail_on_config.schedule.summary_fail_on = vec!["child_review_failure".to_owned()];
         let config_path = write_temp_json(
@@ -5088,6 +5249,23 @@ mod tests {
                 ..
             })
         ));
+        let configured_status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+        ]))?;
+        let configured_status: ReviewScheduleStatusReport =
+            serde_json::from_str(&configured_status_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.configured_status_json",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(configured_status.health, "alert");
+        assert!(configured_status.alerting);
         let configured_override_output = run_cli(&string_args(&[
             "review-schedule",
             "summarize",

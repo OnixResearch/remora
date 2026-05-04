@@ -19,7 +19,12 @@ changebot review-schedule \
 changebot review-schedule summarize \
   --state-dir "${STATE_DIR}" \
   --format text \
-  --config "${CONFIG}"
+  --config "${CONFIG_PATH}"
+
+changebot review-schedule status \
+  --state-dir "${STATE_DIR}" \
+  --format text \
+  --config "${CONFIG_PATH}"
 ```
 
 Use `--dry-run` instead of `--execute` when validating queue shape, discovery bounds, reasoning overrides, artifact paths, and retention behavior without resolving provider tokens or calling providers.
@@ -32,7 +37,7 @@ Each successful schedule invocation writes these top-level artifacts under `STAT
 - `review-schedule-rollup.json` — bounded aggregate counts from successful child `review-dashboard.json` artifacts.
 - `review-schedule-index.json` — latest schedule/rollup pointers and bounded retained rollup entries.
 
-Successful executed child reviews write bounded artifacts below `STATE_DIR/runs/<safe-repository-and-change-request-id>/`, including `review-dashboard.json`. Dashboard integrations should read `review-schedule-index.json` or `changebot review-schedule summarize` output; they should not scan retained child run directories.
+Successful executed child reviews write bounded artifacts below `STATE_DIR/runs/<safe-repository-and-change-request-id>/`, including `review-dashboard.json`. Dashboard integrations should read `review-schedule-index.json`, `changebot review-schedule summarize`, or `changebot review-schedule status` output; they should not scan retained child run directories.
 
 ## Failure behavior
 
@@ -40,7 +45,7 @@ Successful executed child reviews write bounded artifacts below `STATE_DIR/runs/
 
 Use configured `schedule.summary_fail_on` defaults for normal cron routing. Re-run summarize with an explicit `--fail-on failed,provider_failure,child_review_failure` selector list when you need to override config defaults for an ad hoc cron check.
 
-`review-schedule summarize` fails closed if `review-schedule-index.json` is missing or points at an unreadable/malformed rollup. Alert on the nonzero exit, command stderr/stdout, and the `STATE_DIR` path. Add `--fail-on failed`, `--fail-on provider_failure`, or comma-separated selectors such as `--fail-on failed,provider_failure,child_review_failure` when cron should fail on classified outcomes without parsing JSON. When artifacts are present, route notifications using `failure_code_counts` codes (`config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, `other`) instead of parsing human `error` strings. Do not include raw provider payloads, diffs, tokens, or token-bearing config values in alerts.
+`review-schedule summarize` fails closed if `review-schedule-index.json` is missing or points at an unreadable/malformed rollup. `review-schedule status` reads the same root artifacts and reports `health=ok`, `health=degraded`, or `health=alert`; `alert` means the configured or explicit fail-on selectors matched, while `degraded` means failures exist but no selected threshold matched. Alert on the nonzero exit, command stderr/stdout, and the `STATE_DIR` path. Add `--fail-on failed`, `--fail-on provider_failure`, or comma-separated selectors such as `--fail-on failed,provider_failure,child_review_failure` when cron should fail on classified outcomes without parsing JSON. When artifacts are present, route notifications using `failure_code_counts` codes (`config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, `other`) instead of parsing human `error` strings. Do not include raw provider payloads, diffs, tokens, or token-bearing config values in alerts.
 
 ## Expected text summary shape
 
@@ -48,6 +53,7 @@ The text summary is one line intended for cron logs, for example:
 
 ```text
 review-schedule execute: runs=3 ok=2 failed=1 planned=0 skipped=0 failure_codes=1 dashboards=2 findings=4 escalations=1 comments=2 anchors=9 latest_rollup=/var/lib/changebot/review-schedule-rollup.json
+review-schedule status: health=alert alerting=true runs=3 ok=2 failed=1 planned=0 skipped=0 failure_codes=1 dashboards=2 findings=4 comments=2 anchors=9 latest_rollup=/var/lib/changebot/review-schedule-rollup.json
 ```
 
 Use the default JSON format for machine dashboards that need stable reason-code aggregates.

@@ -235,6 +235,15 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - AND the selector set MUST be bounded to `failed`, `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
 - AND unsupported selectors MUST fail closed before returning a success summary
 
+#### Scenario: Schedule status reads root artifacts [r[code-review.scheduled-review-iteration.scenario.status-root-artifacts]]
+
+- GIVEN a schedule state directory with `review-schedule-index.json` pointing at the latest rollup artifact
+- WHEN an operator runs `review-schedule status --state-dir <dir>`
+- THEN the CLI MUST read only the root index and latest rollup-derived summary data
+- AND it MUST emit bounded stable JSON by default plus optional one-line text
+- AND it MUST report stable health fields derived from failed runs and configured or explicit fail-on threshold selectors
+- AND it MUST NOT scan retained child run directories, raw provider payloads, raw diffs, provider positions, tokens, or secrets
+
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
 
 - GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
