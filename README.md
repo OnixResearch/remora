@@ -118,9 +118,11 @@ providers. `review-fetch` is shell-only, requires explicit enabled Forgejo/Gitea
 config, validates the change-request id and bounds before token resolution, then
 fetches change-request metadata, raw diff data, and bounded provider CI/status
 summaries for GitHub and Forgejo/Gitea through bounded provider requests to
-produce neutral `CodeReviewInput`. `review-orchestrate` is the scheduler-friendly wrapper:
-it writes fixed `review-input.json`, `review-hermes-requests.json`,
-`review-report.json`, optional `review-hermes-report.json`, optional
+produce neutral `CodeReviewInput`. When `--output` is present, `review-fetch`
+also writes a sibling `inline-anchor-coverage.json` artifact with bounded total,
+left-side, right-side, and per-file anchor counts. `review-orchestrate` is the scheduler-friendly wrapper:
+it writes fixed `review-input.json`, `inline-anchor-coverage.json`,
+`review-hermes-requests.json`, `review-report.json`, optional `review-hermes-report.json`, optional
 `review-publish-report.json`, and `review-orchestration-report.json` artifacts
 under an explicit `--state-dir`. It accepts exactly one input source,
 `--change-request <id>` for provider-backed fetch or `--input <json>` for a saved

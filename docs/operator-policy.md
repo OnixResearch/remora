@@ -81,7 +81,9 @@ bounded shell before planning a review. It requires `--config`,
 command validates exported config, provider selection, bounds, and request
 parameters before resolving the configured token environment variable; then it
 fetches change-request metadata, raw diff data, and bounded provider CI/status
-summaries. GitHub check runs and Forgejo/Gitea commit statuses become bounded
+summaries. When `--output` is present it also writes a sibling
+`inline-anchor-coverage.json` artifact with bounded total, left-side,
+right-side, and per-file anchor counts for operator audit. GitHub check runs and Forgejo/Gitea commit statuses become bounded
 neutral CI failure observations when their provider states are failed/error; review planning turns them into existing Hermes check-failure
 explanation requests or escalation effects according to repair-attempt policy.
 Use `changebot review` for bounded review-side shell
@@ -97,7 +99,7 @@ including summary-fallback behavior, without resolving credentials or calling a
 provider. `review-orchestrate` composes the same stages for cron/service use:
 it requires `--config`, `--state-dir`, and exactly one of `--input <json>` or
 `--change-request <id>`, writes fixed bounded artifacts under the state
-directory, and only runs Hermes or review publication when `--hermes-*` or
+directory including `inline-anchor-coverage.json`, and only runs Hermes or review publication when `--hermes-*` or
 `--publish-*` flags are explicitly present. `--publish-execute` requires explicit enabled provider config, validates
 that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated review comments and summaries.

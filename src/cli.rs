@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use changebot_core::{
     BranchName, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan, Effect,
     ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode, RepositoryRef,
-    Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
-    UpdateCandidate, UpdatePolicy, plan_code_review_run, plan_update_run,
+    Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
+    ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy, plan_code_review_run,
+    plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -127,12 +128,43 @@ struct ReviewOrchestrationReport {
     input_source: String,
     state_dir: String,
     review_input_path: String,
+    inline_anchor_coverage_path: String,
     review_report_path: String,
     hermes_requests_path: String,
     hermes_report_path: Option<String>,
     publish_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewFetchReport {
+    command: String,
+    status: String,
+    review_input_path: String,
+    inline_anchor_coverage_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InlineAnchorCoverageReport {
+    command: String,
+    provider: ForgeKind,
+    repository: RepositoryRef,
+    change_request_id: String,
+    file_count: u32,
+    files_with_anchors: u32,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files: Vec<InlineAnchorFileCoverage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InlineAnchorFileCoverage {
+    path: String,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,15 +636,69 @@ fn run_review_fetch(args: &[String]) -> Result<String> {
         observed_at_unix_ms(&options)?,
     )?;
     if let Some(output_path) = options.path_value("--output")? {
+        let coverage_path = output_path.with_file_name("inline-anchor-coverage.json");
         write_json_file(&output_path, &input)?;
-        to_json(&CliReport {
+        write_json_file(
+            &coverage_path,
+            &inline_anchor_coverage_report("review-fetch", &input)?,
+        )?;
+        to_json(&ReviewFetchReport {
             command: "review-fetch".to_owned(),
             status: "written".to_owned(),
-            details: vec![output_path.display().to_string()],
+            review_input_path: output_path.display().to_string(),
+            inline_anchor_coverage_path: coverage_path.display().to_string(),
         })
     } else {
         to_json(&input)
     }
+}
+
+fn inline_anchor_coverage_report(
+    command: &str,
+    input: &CodeReviewInput,
+) -> Result<InlineAnchorCoverageReport> {
+    let mut files = Vec::with_capacity(input.diff.files.len());
+    let mut files_with_anchors = 0_u32;
+    let mut total_anchor_count = 0_u32;
+    let mut left_anchor_count = 0_u32;
+    let mut right_anchor_count = 0_u32;
+
+    for file in &input.diff.files {
+        let mut file_left_count = 0_u32;
+        let mut file_right_count = 0_u32;
+        for anchor in &file.inline_anchors {
+            match anchor.side {
+                ReviewInlineSide::Left => file_left_count = file_left_count.saturating_add(1),
+                ReviewInlineSide::Right => file_right_count = file_right_count.saturating_add(1),
+            }
+        }
+        let file_total_count = bounded_u32(file.inline_anchors.len())?;
+        if file_total_count > 0 {
+            files_with_anchors = files_with_anchors.saturating_add(1);
+        }
+        total_anchor_count = total_anchor_count.saturating_add(file_total_count);
+        left_anchor_count = left_anchor_count.saturating_add(file_left_count);
+        right_anchor_count = right_anchor_count.saturating_add(file_right_count);
+        files.push(InlineAnchorFileCoverage {
+            path: file.path.clone(),
+            total_anchor_count: file_total_count,
+            left_anchor_count: file_left_count,
+            right_anchor_count: file_right_count,
+        });
+    }
+
+    Ok(InlineAnchorCoverageReport {
+        command: command.to_owned(),
+        provider: input.repository.forge,
+        repository: input.repository.clone(),
+        change_request_id: input.change_request.id.clone(),
+        file_count: bounded_u32(input.diff.files.len())?,
+        files_with_anchors,
+        total_anchor_count,
+        left_anchor_count,
+        right_anchor_count,
+        files,
+    })
 }
 
 fn review_policy_from_config(config: &OperatorConfig) -> ReviewPolicy {
@@ -688,8 +774,17 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     let forge_capabilities = input.forge_capabilities;
     let mut stages = Vec::with_capacity(6);
     let review_input_path = state_dir.join("review-input.json");
+    let inline_anchor_coverage_path = state_dir.join("inline-anchor-coverage.json");
     write_json_file(&review_input_path, &input)?;
+    write_json_file(
+        &inline_anchor_coverage_path,
+        &inline_anchor_coverage_report("review-orchestrate", &input)?,
+    )?;
     stages.push(orchestration_stage("review-input", &review_input_path));
+    stages.push(orchestration_stage(
+        "inline-anchor-coverage",
+        &inline_anchor_coverage_path,
+    ));
 
     let plan = plan_code_review_run(input)?;
     let hermes_requests = extract_reasoning_requests("review-orchestrate", &plan.effects)?;
@@ -753,6 +848,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         input_source: input_source.to_owned(),
         state_dir: state_dir.display().to_string(),
         review_input_path: review_input_path.display().to_string(),
+        inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
         review_report_path: review_report_path.display().to_string(),
         hermes_requests_path: hermes_requests_path.display().to_string(),
         hermes_report_path: hermes_report.map(|(path, _report)| path),
@@ -1153,8 +1249,17 @@ fn run_review_orchestration_from_input(
     let forge_capabilities = input.forge_capabilities;
     let mut stages = Vec::with_capacity(6);
     let review_input_path = state_dir.join("review-input.json");
+    let inline_anchor_coverage_path = state_dir.join("inline-anchor-coverage.json");
     write_json_file(&review_input_path, &input)?;
+    write_json_file(
+        &inline_anchor_coverage_path,
+        &inline_anchor_coverage_report("review-orchestrate", &input)?,
+    )?;
     stages.push(orchestration_stage("review-input", &review_input_path));
+    stages.push(orchestration_stage(
+        "inline-anchor-coverage",
+        &inline_anchor_coverage_path,
+    ));
 
     let plan = plan_code_review_run(input)?;
     let hermes_requests = extract_reasoning_requests("review-orchestrate", &plan.effects)?;
@@ -1217,6 +1322,7 @@ fn run_review_orchestration_from_input(
         input_source: input_source.to_owned(),
         state_dir: state_dir.display().to_string(),
         review_input_path: review_input_path.display().to_string(),
+        inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
         review_report_path: review_report_path.display().to_string(),
         hermes_requests_path: hermes_requests_path.display().to_string(),
         hermes_report_path: hermes_report.map(|(path, _report)| path),
@@ -2884,6 +2990,45 @@ mod tests {
         input
     }
 
+    #[test]
+    fn inline_anchor_coverage_report_counts_anchors_by_side() -> Result<()> {
+        let mut input = sample_review_input();
+        let file =
+            input
+                .diff
+                .files
+                .first_mut()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.diff.files",
+                    reason: "missing sample file".to_owned(),
+                })?;
+        file.inline_anchors.push(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 2,
+            side: ReviewInlineSide::Left,
+            start_line: None,
+            start_side: None,
+        });
+
+        let report = inline_anchor_coverage_report("test", &input)?;
+        let file_report =
+            report
+                .files
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.coverage.files",
+                    reason: "missing coverage file".to_owned(),
+                })?;
+        assert_eq!(report.total_anchor_count, 2);
+        assert_eq!(report.left_anchor_count, 1);
+        assert_eq!(report.right_anchor_count, 1);
+        assert_eq!(report.files_with_anchors, 1);
+        assert_eq!(file_report.left_anchor_count, 1);
+        assert_eq!(file_report.right_anchor_count, 1);
+        Ok(())
+    }
+
     fn sample_enabled_publication_config() -> OperatorConfig {
         let mut config = sample_operator_config();
         config.forge_capabilities = ForgeCapabilities::full_review_forge();
@@ -3436,8 +3581,23 @@ mod tests {
         })?;
         assert_eq!(report.command, "review-orchestrate");
         assert_eq!(report.input_source, "input-file");
-        assert_eq!(report.stage_count, 4);
+        assert_eq!(report.stage_count, 5);
         assert!(state_dir.join("review-input.json").exists());
+        assert!(state_dir.join("inline-anchor-coverage.json").exists());
+        assert!(state_dir.join("review-report.json").exists());
+        assert_eq!(
+            report.inline_anchor_coverage_path,
+            state_dir
+                .join("inline-anchor-coverage.json")
+                .display()
+                .to_string()
+        );
+        let coverage: InlineAnchorCoverageReport =
+            read_json_file(&state_dir.join("inline-anchor-coverage.json"))?;
+        assert_eq!(coverage.command, "review-orchestrate");
+        assert_eq!(coverage.total_anchor_count, 1);
+        assert_eq!(coverage.right_anchor_count, 1);
+        assert_eq!(coverage.left_anchor_count, 0);
         assert!(state_dir.join("review-report.json").exists());
         assert!(state_dir.join("review-hermes-requests.json").exists());
         assert!(state_dir.join("review-publish-report.json").exists());

@@ -74,6 +74,30 @@ Review publication reports SHALL include bounded per-comment details that identi
 - THEN the matching comment detail SHALL report `channel = "issue-thread"`
 - AND the report SHALL include the provider result id and URL
 
+### Requirement: Review fetch inline anchor coverage evidence [r[code-review.review-fetch-inline-anchor-coverage]]
+
+Review fetch and review orchestration MUST persist bounded inline-anchor coverage evidence derived from fetched or supplied `CodeReviewInput` so operators can audit observed inline-anchor availability without scanning raw diffs.
+
+#### Scenario: Review fetch writes coverage artifact [r[code-review.review-fetch-inline-anchor-coverage.scenario.fetch-artifact]]
+
+- GIVEN review-fetch writes a fetched review input artifact
+- WHEN the input contains bounded inline anchors
+- THEN the command MUST write an inline-anchor coverage artifact with total, left-side, right-side, and per-file counts
+- AND the CLI report MUST include the coverage artifact path
+
+#### Scenario: Review orchestration records input coverage [r[code-review.review-fetch-inline-anchor-coverage.scenario.orchestration-artifact]]
+
+- GIVEN review-orchestrate persists `review-input.json`
+- WHEN the input has zero or more bounded inline anchors
+- THEN it MUST also persist a bounded inline-anchor coverage artifact and include it in orchestration stages
+
+#### Scenario: Coverage is neutral evidence [r[code-review.review-fetch-inline-anchor-coverage.scenario.neutral-evidence]]
+
+- GIVEN provider-specific or saved review input retrieval produced anchors
+- WHEN coverage evidence is written
+- THEN it MUST expose neutral counts and file paths only
+- AND it MUST NOT include provider credentials, raw tokens, or provider-specific position payloads
+
 ### Requirement: Hermes-Assisted Review [r[code-review.hermes-assisted]]
 
 Hermes-assisted review MUST be represented as bounded `AskHermes` effects with explicit purpose, constrained context, and validated response schema before any comment or patch suggestion is published.
