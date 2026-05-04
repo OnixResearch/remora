@@ -19,8 +19,9 @@ use changebot_std::{
     ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
     GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
     ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
-    ReviewCommentResult, ReviewSubmissionResult, StdReasoningCommandRunner, UreqHttpTransport,
-    build_command_execution_plan, build_isolated_git_worktree_execution_plan,
+    ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
+    StdReasoningCommandRunner, UreqHttpTransport, build_command_execution_plan,
+    build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests,
 };
@@ -196,8 +197,16 @@ struct ReviewPublicationReport {
     patch_artifact_count: u32,
     skipped_effect_count: u32,
     comment_urls: Vec<String>,
+    comment_details: Vec<ReviewPublishedCommentDetail>,
     review_urls: Vec<String>,
     patch_artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewPublishedCommentDetail {
+    id: String,
+    url: String,
+    channel: ReviewCommentPublicationChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1529,13 +1538,19 @@ fn publish_review_effects_with_client(
 ) -> Result<ReviewPublicationReport> {
     let mut skipped_effect_count = 0u32;
     let mut comment_urls = Vec::new();
+    let mut comment_details = Vec::new();
     let mut review_urls = Vec::new();
     let mut patch_artifacts = Vec::new();
     for effect in effects {
         match effect {
             Effect::PostReviewComment { comment } => {
                 let result = client.post_review_comment(repository, comment)?;
-                comment_urls.push(result.url);
+                comment_urls.push(result.url.clone());
+                comment_details.push(ReviewPublishedCommentDetail {
+                    id: result.id,
+                    url: result.url,
+                    channel: result.channel,
+                });
             }
             Effect::SubmitReview { summary } => {
                 let result = client.submit_review(repository, summary)?;
@@ -1563,6 +1578,7 @@ fn publish_review_effects_with_client(
         patch_artifact_count: bounded_u32(patch_artifacts.len())?,
         skipped_effect_count,
         comment_urls,
+        comment_details,
         review_urls,
         patch_artifacts,
     })
@@ -3265,6 +3281,40 @@ mod tests {
         assert!(output.contains("\"posted_comment_count\": 1"));
         assert!(output.contains("\"submitted_review_count\": 1"));
         assert!(output.contains("review-comment-1"));
+        assert!(output.contains("\"comment_details\""));
+        assert!(output.contains("\"channel\": \"inline\""));
+        Ok(())
+    }
+
+    #[test]
+    fn review_publication_report_records_issue_thread_fallback_channel() -> Result<()> {
+        let repository = default_repository();
+        let comment = ReviewCommentDraft {
+            change_request_id: "cr-7".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line_range: Some(LineRange { start: 3, end: 3 }),
+            body: "Fallback comment.".to_owned(),
+            severity: ReviewSeverity::Warning,
+            inline_anchor: None,
+        };
+        let effects = vec![Effect::PostReviewComment { comment }];
+        let report = publish_review_effects_dry_run(
+            &repository,
+            ForgeCapabilities::full_review_forge(),
+            &effects,
+        )?;
+
+        assert_eq!(report.posted_comment_count, 1);
+        assert_eq!(report.comment_details.len(), 1);
+        let detail =
+            report
+                .comment_details
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.comment_details",
+                    reason: "expected one comment detail".to_owned(),
+                })?;
+        assert_eq!(detail.channel, ReviewCommentPublicationChannel::IssueThread);
         Ok(())
     }
 

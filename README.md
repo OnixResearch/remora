@@ -146,7 +146,10 @@ that the review repository matches that config, and then publishes supported
 review comments/summaries through the selected provider adapter. GitHub and
 Forgejo/Gitea comments with observed neutral inline anchors publish through
 provider inline review endpoints; unanchored comments and configurations without
-inline support stay on the issue-thread or summary fallback path.
+inline support stay on the issue-thread or summary fallback path. Review
+publication reports preserve existing comment URL lists and add bounded
+`comment_details` entries with provider result id, URL, and neutral channel
+(`inline` or `issue-thread`) so operators can see whether fallback was used.
 
 Forgejo/Gitea and GitHub publication are opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

@@ -11,8 +11,8 @@ use changebot_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::shell::{
-    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentResult,
-    ReviewSubmissionResult,
+    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentPublicationChannel,
+    ReviewCommentResult, ReviewSubmissionResult,
 };
 
 pub const DEFAULT_MAX_RESPONSE_BYTES: u32 = 16 * 1024;
@@ -302,7 +302,9 @@ pub fn build_review_comment_request(
     )?;
     validate_text("review_comment.file_path", &comment.file_path)?;
     validate_text("review_comment.body", &comment.body)?;
-    if let Some(anchor) = &comment.inline_anchor {
+    if let Some(anchor) = &comment.inline_anchor
+        && config.capabilities.inline_review_comments
+    {
         validate_text("review_comment.inline_anchor.commit_id", &anchor.commit_id)?;
         validate_text("review_comment.inline_anchor.file_path", &anchor.file_path)?;
         if anchor.file_path != comment.file_path {
@@ -323,6 +325,17 @@ pub fn build_review_comment_request(
         body: format_review_comment_body(comment)?,
     };
     build_issue_comment_request(config, &comment.change_request_id, &body, token)
+}
+
+fn github_review_comment_channel(
+    config: &GithubAdapterConfig,
+    comment: &ReviewCommentDraft,
+) -> Result<ReviewCommentPublicationChannel> {
+    if comment.inline_anchor.is_some() && config.capabilities.inline_review_comments {
+        validate_comment_capability(config.capabilities)?;
+        return Ok(ReviewCommentPublicationChannel::Inline);
+    }
+    Ok(ReviewCommentPublicationChannel::IssueThread)
 }
 
 fn build_inline_review_comment_request(
@@ -723,6 +736,16 @@ pub fn parse_create_change_request_response(
 }
 
 pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCommentResult> {
+    parse_review_comment_response_with_channel(
+        response,
+        ReviewCommentPublicationChannel::IssueThread,
+    )
+}
+
+fn parse_review_comment_response_with_channel(
+    response: &HttpResponse,
+    channel: ReviewCommentPublicationChannel,
+) -> Result<ReviewCommentResult> {
     if response.status < 200 || response.status > 299 {
         return Err(Error::InvalidPolicy {
             field: "github.response.status",
@@ -738,6 +761,7 @@ pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCo
     Ok(ReviewCommentResult {
         id: github_id_to_string(&parsed.id)?,
         url: parsed.html_url,
+        channel,
     })
 }
 
@@ -1306,9 +1330,10 @@ where
         validate_text("review_comment.file_path", &comment.file_path)?;
         validate_text("review_comment.body", &comment.body)?;
         let token = self.config.token.resolve()?;
+        let channel = github_review_comment_channel(&self.config, comment)?;
         let request = build_review_comment_request(&self.config, comment, &token)?;
         let response = send_bounded(&self.config, &self.transport, &request)?;
-        parse_review_comment_response(&response)
+        parse_review_comment_response_with_channel(&response, channel)
     }
 
     fn submit_review(
@@ -1833,6 +1858,7 @@ mod tests {
             result.url,
             "https://forge.example/acme/project/issues/7#comment-11"
         );
+        assert_eq!(result.channel, ReviewCommentPublicationChannel::IssueThread);
         assert_eq!(client.transport.requests.borrow().len(), 1);
         Ok(())
     }

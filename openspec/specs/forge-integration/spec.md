@@ -3,6 +3,23 @@
 ## Purpose
 TBD - created by archiving change define-hermes-changebot-architecture. Update Purpose after archive.
 ## Requirements
+
+### Requirement: Provider adapters SHALL report neutral review comment publication channels [r[forge-integration.review-comment-channel-evidence]]
+
+Provider adapters SHALL return neutral review comment publication channel evidence from review comment publication without inferring channel from provider response URLs.
+
+#### Scenario: Provider reports selected inline channel [r[forge-integration.review-comment-channel-evidence.scenario.inline-channel]]
+
+- GIVEN an adapter selects a true inline review-comment endpoint from explicit validated anchor metadata and provider capability
+- WHEN the provider returns a successful bounded response
+- THEN the returned review comment result SHALL use the neutral `inline` channel
+
+#### Scenario: Provider reports selected fallback channel [r[forge-integration.review-comment-channel-evidence.scenario.fallback-channel]]
+
+- GIVEN an adapter selects an issue-thread fallback endpoint because no true inline endpoint is selected
+- WHEN the provider returns a successful bounded response
+- THEN the returned review comment result SHALL use the neutral `issue-thread` channel
+
 ### Requirement: Forge-Neutral Model [r[forge-integration.neutral-model]]
 
 Core types MUST model repositories, branches, commits, diffs, reviews, comments, labels, statuses, and change requests with forge-neutral names and capability flags. Forge-specific names SHALL be confined to adapter mapping layers.

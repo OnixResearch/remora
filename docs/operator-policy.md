@@ -106,7 +106,10 @@ with explicit commit id, path, one-based line, and side. Forgejo/Gitea comments
 with neutral inline anchors use the pull-review endpoint with explicit commit
 id, path, body, and exactly one old or new position. Unanchored comments and
 configurations without inline support use the issue-thread or summary fallback
-rather than guessing positions. It fails closed
+rather than guessing positions. `review-publish-report.json` records bounded
+`comment_details` for every posted comment with result id, URL, and neutral
+channel (`inline` or `issue-thread`) while keeping existing counts and URL
+arrays. It fails closed
 for missing config, disabled publication, repository mismatch, unsupported
 provider patch effects, missing credentials, malformed anchors, or provider
 errors.

@@ -31,10 +31,18 @@ pub struct PatchSeriesResult {
     pub artifact_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewCommentPublicationChannel {
+    Inline,
+    IssueThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReviewCommentResult {
     pub id: String,
     pub url: String,
+    pub channel: ReviewCommentPublicationChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -6,8 +6,8 @@ use changebot_core::{
 };
 
 use crate::shell::{
-    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentResult,
-    ReviewSubmissionResult,
+    ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentPublicationChannel,
+    ReviewCommentResult, ReviewSubmissionResult,
 };
 
 #[derive(Debug)]
@@ -166,9 +166,15 @@ impl ForgeClient for InMemoryForgeClient {
             file_path: comment.file_path.clone(),
             body: comment.body.clone(),
         });
+        let channel = if comment.inline_anchor.is_some() {
+            ReviewCommentPublicationChannel::Inline
+        } else {
+            ReviewCommentPublicationChannel::IssueThread
+        };
         Ok(ReviewCommentResult {
             id: id.clone(),
             url: neutral_url(&id),
+            channel,
         })
     }
 
