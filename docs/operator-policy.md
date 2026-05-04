@@ -164,7 +164,11 @@ points dashboards at the latest schedule report and rollup while retaining only
 bounded rollup history. `review-schedule summarize --state-dir <dir>` reads that
 index plus the latest rollup and emits bounded JSON by default, or one-line text
 with `--format text`; it does not scan `runs/` or read child provider artifacts.
-See `docs/examples/review-schedule-cron.md` for a copyable cron sequence, stable
+Schedule report, rollup, and summary artifacts include bounded
+`failure_code_counts` using stable codes: `config_error`, `lock_contention`,
+`provider_failure`, `child_review_failure`, and `other`; cron notifications
+should route on those codes rather than parsing `error` strings. See
+`docs/examples/review-schedule-cron.md` for a copyable cron sequence, stable
 artifact paths, and failure/alert behavior. Retention removes only excess child
 directories under `runs/` and records removed paths.
 

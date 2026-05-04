@@ -223,7 +223,7 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - GIVEN `review-schedule-index.json` points to the latest schedule report and rollup artifact
 - WHEN an operator runs `review-schedule summarize --state-dir <dir>`
 - THEN the CLI MUST read the index and latest rollup without scanning `runs/`
-- AND the output MUST include bounded status, finding, escalation, anchor, comment, reason-code, and latest artifact path fields
+- AND the output MUST include bounded status, finding, escalation, anchor, comment, reason-code, failure-code, and latest artifact path fields
 - AND the output MUST NOT include raw diffs, provider payloads, provider-specific positions, or secrets
 
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
@@ -231,8 +231,17 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
 - WHEN the scheduled review run completes
 - THEN the system MUST write `review-schedule-rollup.json`
-- AND the rollup MUST include bounded totals for run statuses, dashboard count, findings, effects, escalation reason codes, inline-anchor coverage, posted comments, and publication routing reason codes
+- AND the rollup MUST include bounded totals for run statuses, dashboard count, findings, effects, failure codes, escalation reason codes, inline-anchor coverage, posted comments, and publication routing reason codes
 - AND the rollup MUST NOT include raw diffs, provider payloads, provider-specific positions, or credentials
+
+#### Scenario: Schedule failure codes classify failures [r[code-review.scheduled-review-iteration.scenario.failure-codes]]
+
+- GIVEN scheduled review detects config, lock, provider, child review, or unknown failures
+- WHEN the schedule report, rollup, or summary is written
+- THEN the artifacts MUST include bounded machine-readable failure-code counts
+- AND the failure-code values MUST use stable codes `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
+- AND cron notifications MUST be able to distinguish those categories without parsing human error text
+- AND the artifacts MUST NOT include raw provider payloads, provider-specific positions, diffs, credentials, or token values
 
 #### Scenario: Retention prunes old run directories [r[code-review.scheduled-review-iteration.scenario.retention]]
 

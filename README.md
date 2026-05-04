@@ -140,8 +140,12 @@ requests into `runs/<safe-repo-and-cr-id>/`, writes
 `schedule.retention_run_count`. `review-schedule summarize --state-dir <dir>`
 reads the index plus latest rollup and emits compact JSON by default, or one-line
 text with `--format text`, so cron dashboards do not scan retained run
-directories. A copyable cron/operator sequence with stable artifact paths and
-failure behavior lives in `docs/examples/review-schedule-cron.md`.
+directories. Schedule reports, rollups, and summaries include bounded
+`failure_code_counts` rows for `config_error`, `lock_contention`,
+`provider_failure`, `child_review_failure`, and `other`, allowing cron alerts to
+route without parsing human error text. A copyable cron/operator sequence with
+stable artifact paths and failure behavior lives in
+`docs/examples/review-schedule-cron.md`.
 Per-repository discovery is disabled by default;
 when `discover_open_change_requests = true`, `--execute` fetches one bounded page
 of open CRs/PRs for the configured or overridden base branch using

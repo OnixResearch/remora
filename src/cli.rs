@@ -198,6 +198,7 @@ struct ReviewScheduleReport {
     planned_count: u32,
     failed_count: u32,
     skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
     rollup_report_path: String,
     index_report_path: String,
     removed_run_dirs: Vec<String>,
@@ -215,6 +216,7 @@ struct ReviewScheduleRollupReport {
     ok_count: u32,
     failed_count: u32,
     skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
     dashboard_count: u32,
     finding_count: u32,
     effect_count: u32,
@@ -256,6 +258,7 @@ struct ReviewScheduleSummaryReport {
     ok_count: u32,
     failed_count: u32,
     skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
     dashboard_count: u32,
     finding_count: u32,
     effect_count: u32,
@@ -269,6 +272,22 @@ struct ReviewScheduleSummaryReport {
     routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewScheduleFailureCode {
+    ConfigError,
+    LockContention,
+    ProviderFailure,
+    ChildReviewFailure,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleFailureCodeCount {
+    failure_code: ReviewScheduleFailureCode,
+    count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReviewScheduleRunReport {
     provider: ProviderKind,
@@ -277,6 +296,7 @@ struct ReviewScheduleRunReport {
     reasoning_cli: String,
     state_dir: String,
     status: String,
+    failure_code: Option<ReviewScheduleFailureCode>,
     review_report_path: Option<String>,
     review_dashboard_path: Option<String>,
     error: Option<String>,
@@ -1180,6 +1200,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
                 reasoning_cli: scheduled_reasoning_cli_name(&config, entry)?,
                 state_dir: run_dir.display().to_string(),
                 status: "planned".to_owned(),
+                failure_code: None,
                 review_report_path: None,
                 review_dashboard_path: None,
                 error: None,
@@ -1226,6 +1247,7 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         )?,
         failed_count: bounded_u32(failed_count)?,
         skipped_count,
+        failure_code_counts: review_schedule_failure_code_counts(&reports)?,
         rollup_report_path: rollup_report_path.display().to_string(),
         index_report_path: index_report_path.display().to_string(),
         removed_run_dirs,
@@ -1276,6 +1298,7 @@ fn review_schedule_summary_report(state_dir: &Path) -> Result<ReviewScheduleSumm
         ok_count: rollup.ok_count,
         failed_count: rollup.failed_count,
         skipped_count: rollup.skipped_count,
+        failure_code_counts: rollup.failure_code_counts,
         dashboard_count: rollup.dashboard_count,
         finding_count: rollup.finding_count,
         effect_count: rollup.effect_count,
@@ -1292,13 +1315,14 @@ fn review_schedule_summary_report(state_dir: &Path) -> Result<ReviewScheduleSumm
 
 fn review_schedule_summary_text(summary: &ReviewScheduleSummaryReport) -> String {
     format!(
-        "review-schedule {mode}: runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} dashboards={dashboards} findings={findings} escalations={escalations} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
+        "review-schedule {mode}: runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} failure_codes={failure_codes} dashboards={dashboards} findings={findings} escalations={escalations} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
         mode = summary.mode,
         runs = summary.run_count,
         ok = summary.ok_count,
         failed = summary.failed_count,
         planned = summary.planned_count,
         skipped = summary.skipped_count,
+        failure_codes = summary.failure_code_counts.len(),
         dashboards = summary.dashboard_count,
         findings = summary.finding_count,
         escalations = summary.escalation_note_count,
@@ -1539,6 +1563,7 @@ fn run_scheduled_review_entry(
             reasoning_cli,
             state_dir: run_dir.display().to_string(),
             status: "ok".to_owned(),
+            failure_code: None,
             review_report_path: Some(report.review_report_path),
             review_dashboard_path: Some(report.review_dashboard_path),
             error: None,
@@ -1550,6 +1575,7 @@ fn run_scheduled_review_entry(
             reasoning_cli,
             state_dir: run_dir.display().to_string(),
             status: "failed".to_owned(),
+            failure_code: Some(review_schedule_child_failure_code(&error)),
             review_report_path: None,
             review_dashboard_path: None,
             error: Some(error.to_string()),
@@ -1606,6 +1632,7 @@ fn review_schedule_rollup_report(
         ok_count: 0,
         failed_count: 0,
         skipped_count,
+        failure_code_counts: Vec::new(),
         dashboard_count: 0,
         finding_count: 0,
         effect_count: 0,
@@ -1626,6 +1653,7 @@ fn review_schedule_rollup_report(
             add_review_dashboard_to_rollup(&mut rollup, &dashboard)?;
         }
     }
+    rollup.failure_code_counts = review_schedule_failure_code_counts(runs)?;
     Ok(rollup)
 }
 
@@ -1684,6 +1712,109 @@ fn add_review_schedule_status(rollup: &mut ReviewScheduleRollupReport, status: &
         _ => {}
     }
     Ok(())
+}
+
+fn review_schedule_failure_code_for_run(
+    run: &ReviewScheduleRunReport,
+) -> Option<ReviewScheduleFailureCode> {
+    if let Some(failure_code) = run.failure_code {
+        return Some(failure_code);
+    }
+    if run.status == "failed" {
+        return Some(
+            run.error
+                .as_deref()
+                .map(review_schedule_failure_code_from_text)
+                .unwrap_or(ReviewScheduleFailureCode::Other),
+        );
+    }
+    None
+}
+
+fn review_schedule_failure_code_counts(
+    runs: &[ReviewScheduleRunReport],
+) -> Result<Vec<ReviewScheduleFailureCodeCount>> {
+    let mut totals = Vec::new();
+    for failure_code in [
+        ReviewScheduleFailureCode::ConfigError,
+        ReviewScheduleFailureCode::LockContention,
+        ReviewScheduleFailureCode::ProviderFailure,
+        ReviewScheduleFailureCode::ChildReviewFailure,
+        ReviewScheduleFailureCode::Other,
+    ] {
+        let mut count = 0;
+        for run in runs {
+            if review_schedule_failure_code_for_run(run) == Some(failure_code) {
+                count = checked_add_u32(count, 1)?;
+            }
+        }
+        if count > 0 {
+            totals.push(ReviewScheduleFailureCodeCount {
+                failure_code,
+                count,
+            });
+        }
+    }
+    Ok(totals)
+}
+
+fn review_schedule_child_failure_code(error: &changebot_core::Error) -> ReviewScheduleFailureCode {
+    match error {
+        changebot_core::Error::InvalidPolicy { field, reason } => {
+            review_schedule_invalid_policy_failure_code(field, reason, true)
+        }
+        changebot_core::Error::CapabilityMismatch { .. } => ReviewScheduleFailureCode::ConfigError,
+        changebot_core::Error::InvalidBound { .. }
+        | changebot_core::Error::BoundExceeded { .. } => {
+            ReviewScheduleFailureCode::ChildReviewFailure
+        }
+    }
+}
+
+fn review_schedule_failure_code_from_text(error: &str) -> ReviewScheduleFailureCode {
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("another scheduled review run is already active") {
+        return ReviewScheduleFailureCode::LockContention;
+    }
+    if lower.contains("github")
+        || lower.contains("forgejo")
+        || lower.contains("gitea")
+        || lower.contains("provider")
+        || lower.contains("token")
+        || lower.contains("http")
+    {
+        return ReviewScheduleFailureCode::ProviderFailure;
+    }
+    if lower.contains("config") || lower.contains("schedule.") || lower.contains("operator") {
+        return ReviewScheduleFailureCode::ConfigError;
+    }
+    ReviewScheduleFailureCode::Other
+}
+
+fn review_schedule_invalid_policy_failure_code(
+    field: &str,
+    reason: &str,
+    is_child_run: bool,
+) -> ReviewScheduleFailureCode {
+    if field == "review_schedule.lock" {
+        return ReviewScheduleFailureCode::LockContention;
+    }
+    if field.contains("github")
+        || field.contains("forgejo")
+        || field.contains("gitea")
+        || field.contains("provider")
+        || field.contains("token")
+        || reason.contains("HTTP")
+    {
+        return ReviewScheduleFailureCode::ProviderFailure;
+    }
+    if field.contains("config") || field.starts_with("schedule.") || field.contains("reasoning") {
+        return ReviewScheduleFailureCode::ConfigError;
+    }
+    if is_child_run {
+        return ReviewScheduleFailureCode::ChildReviewFailure;
+    }
+    ReviewScheduleFailureCode::Other
 }
 
 fn add_review_dashboard_to_rollup(
@@ -4447,6 +4578,7 @@ mod tests {
             reasoning_cli: "hermes".to_owned(),
             state_dir: state_dir.display().to_string(),
             status: "ok".to_owned(),
+            failure_code: None,
             review_report_path: Some(state_dir.join("review-report.json").display().to_string()),
             review_dashboard_path: Some(dashboard_path.display().to_string()),
             error: None,
@@ -4553,6 +4685,60 @@ mod tests {
     }
 
     #[test]
+    fn review_schedule_failure_codes_classify_known_families() -> Result<()> {
+        let mut runs = Vec::new();
+        for error in [
+            "invalid policy `review_schedule.lock`: another scheduled review run is already active",
+            "invalid policy `operator_config`: config field rejected",
+            "invalid policy `github.review_fetch`: HTTP provider status failed",
+            "unexpected child failure",
+        ] {
+            runs.push(ReviewScheduleRunReport {
+                provider: ProviderKind::Forgejo,
+                repository: sample_review_input().repository,
+                change_request_id: "7".to_owned(),
+                reasoning_cli: "hermes".to_owned(),
+                state_dir: "state".to_owned(),
+                status: "failed".to_owned(),
+                failure_code: None,
+                review_report_path: None,
+                review_dashboard_path: None,
+                error: Some(error.to_owned()),
+            });
+        }
+        let counts = review_schedule_failure_code_counts(&runs)?;
+        for expected in [
+            ReviewScheduleFailureCode::LockContention,
+            ReviewScheduleFailureCode::ConfigError,
+            ReviewScheduleFailureCode::ProviderFailure,
+            ReviewScheduleFailureCode::Other,
+        ] {
+            let count = counts
+                .iter()
+                .find(|count| count.failure_code == expected)
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.failure_code_counts",
+                    reason: "expected failure-code count".to_owned(),
+                })?;
+            assert_eq!(count.count, 1);
+        }
+        assert_eq!(
+            review_schedule_child_failure_code(&changebot_core::Error::InvalidPolicy {
+                field: "review_orchestrate.input",
+                reason: "missing input".to_owned(),
+            }),
+            ReviewScheduleFailureCode::ChildReviewFailure
+        );
+        assert_eq!(
+            review_schedule_failure_code_from_text(
+                "invalid policy `review_schedule.lock`: another scheduled review run is already active",
+            ),
+            ReviewScheduleFailureCode::LockContention
+        );
+        Ok(())
+    }
+
+    #[test]
     fn review_schedule_summarize_reads_latest_index_rollup() -> Result<()> {
         let state_dir = std::env::temp_dir().join("changebot-review-schedule-summarize");
         let _ = fs::remove_dir_all(&state_dir);
@@ -4573,6 +4759,10 @@ mod tests {
             ok_count: 1,
             failed_count: 1,
             skipped_count: 0,
+            failure_code_counts: vec![ReviewScheduleFailureCodeCount {
+                failure_code: ReviewScheduleFailureCode::ChildReviewFailure,
+                count: 1,
+            }],
             dashboard_count: 1,
             finding_count: 3,
             effect_count: 4,
@@ -4620,6 +4810,15 @@ mod tests {
         assert_eq!(summary.ok_count, 1);
         assert_eq!(summary.failed_count, 1);
         assert_eq!(summary.finding_count, 3);
+        let failure_count = summary
+            .failure_code_counts
+            .iter()
+            .find(|count| count.failure_code == ReviewScheduleFailureCode::ChildReviewFailure)
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.failure_code_counts",
+                reason: "expected child review failure count".to_owned(),
+            })?;
+        assert_eq!(failure_count.count, 1);
         assert_eq!(summary.total_anchor_count, 5);
         assert_eq!(summary.retained_rollup_count, 1);
         assert!(output.contains("\"routing_reason_code\": \"inline_posted\""));
