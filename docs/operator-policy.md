@@ -164,7 +164,10 @@ points dashboards at the latest schedule report and rollup while retaining only
 bounded rollup history. `review-schedule summarize --state-dir <dir>` reads that
 index plus the latest rollup and emits bounded JSON by default, or one-line text
 with `--format text`; it does not scan `runs/` or read child provider artifacts.
-Schedule report, rollup, and summary artifacts include bounded
+`--fail-on failed` and comma-separated stable failure-code selectors such as
+`--fail-on provider_failure,child_review_failure` make the command exit nonzero
+when matching outcomes are present, allowing cron wrappers to gate without JSON
+parsing. Schedule report, rollup, and summary artifacts include bounded
 `failure_code_counts` using stable codes: `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`; cron notifications
 should route on those codes rather than parsing `error` strings. See

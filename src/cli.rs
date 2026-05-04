@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 const MAX_CLI_ARGS: usize = 32;
 const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
 const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
+const MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -280,6 +281,12 @@ enum ReviewScheduleFailureCode {
     ProviderFailure,
     ChildReviewFailure,
     Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewScheduleFailOnSelector {
+    Failed,
+    FailureCode(ReviewScheduleFailureCode),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1270,7 +1277,9 @@ fn run_review_schedule_summarize(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let state_dir = require_path(&options, "--state-dir")?;
     let format = options.string_value("--format").unwrap_or("json");
+    let fail_on_selectors = parse_review_schedule_fail_on_selectors(&options)?;
     let summary = review_schedule_summary_report(&state_dir)?;
+    enforce_review_schedule_fail_on_selectors(&summary, &fail_on_selectors)?;
     match format {
         "json" => to_json(&summary),
         "text" => Ok(review_schedule_summary_text(&summary)),
@@ -1330,6 +1339,110 @@ fn review_schedule_summary_text(summary: &ReviewScheduleSummaryReport) -> String
         anchors = summary.total_anchor_count,
         rollup = summary.latest_rollup_report_path,
     )
+}
+
+fn parse_review_schedule_fail_on_selectors(
+    options: &ParsedOptions<'_>,
+) -> Result<Vec<ReviewScheduleFailOnSelector>> {
+    let Some(raw_selectors) = options.string_value("--fail-on") else {
+        return Ok(Vec::new());
+    };
+    if raw_selectors.is_empty() {
+        return invalid_policy(
+            "review_schedule.summarize.fail_on",
+            "fail-on selector must not be empty",
+        );
+    }
+    let mut selectors = Vec::new();
+    for raw_selector in raw_selectors.split(',') {
+        let selector = parse_review_schedule_fail_on_selector(raw_selector)?;
+        selectors.push(selector);
+        if selectors.len() > MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS {
+            return Err(changebot_core::Error::BoundExceeded {
+                field: "review_schedule.summarize.fail_on_count",
+                actual: bounded_u32(selectors.len())?,
+                max: bounded_u32(MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS)?,
+            });
+        }
+    }
+    Ok(selectors)
+}
+
+fn parse_review_schedule_fail_on_selector(
+    raw_selector: &str,
+) -> Result<ReviewScheduleFailOnSelector> {
+    match raw_selector {
+        "failed" => Ok(ReviewScheduleFailOnSelector::Failed),
+        "config_error" => Ok(ReviewScheduleFailOnSelector::FailureCode(
+            ReviewScheduleFailureCode::ConfigError,
+        )),
+        "lock_contention" => Ok(ReviewScheduleFailOnSelector::FailureCode(
+            ReviewScheduleFailureCode::LockContention,
+        )),
+        "provider_failure" => Ok(ReviewScheduleFailOnSelector::FailureCode(
+            ReviewScheduleFailureCode::ProviderFailure,
+        )),
+        "child_review_failure" => Ok(ReviewScheduleFailOnSelector::FailureCode(
+            ReviewScheduleFailureCode::ChildReviewFailure,
+        )),
+        "other" => Ok(ReviewScheduleFailOnSelector::FailureCode(
+            ReviewScheduleFailureCode::Other,
+        )),
+        _ => invalid_policy(
+            "review_schedule.summarize.fail_on",
+            format!("unsupported fail-on selector `{raw_selector}`"),
+        ),
+    }
+}
+
+fn enforce_review_schedule_fail_on_selectors(
+    summary: &ReviewScheduleSummaryReport,
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> Result<()> {
+    for selector in selectors {
+        if review_schedule_fail_on_selector_matches(summary, *selector) {
+            return invalid_policy(
+                "review_schedule.summarize.fail_on",
+                format!(
+                    "review schedule summary matched fail-on selector `{}`",
+                    review_schedule_fail_on_selector_name(*selector)
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn review_schedule_fail_on_selector_matches(
+    summary: &ReviewScheduleSummaryReport,
+    selector: ReviewScheduleFailOnSelector,
+) -> bool {
+    match selector {
+        ReviewScheduleFailOnSelector::Failed => summary.failed_count > 0,
+        ReviewScheduleFailOnSelector::FailureCode(failure_code) => summary
+            .failure_code_counts
+            .iter()
+            .any(|count| count.failure_code == failure_code && count.count > 0),
+    }
+}
+
+fn review_schedule_fail_on_selector_name(selector: ReviewScheduleFailOnSelector) -> &'static str {
+    match selector {
+        ReviewScheduleFailOnSelector::Failed => "failed",
+        ReviewScheduleFailOnSelector::FailureCode(failure_code) => {
+            review_schedule_failure_code_name(failure_code)
+        }
+    }
+}
+
+fn review_schedule_failure_code_name(failure_code: ReviewScheduleFailureCode) -> &'static str {
+    match failure_code {
+        ReviewScheduleFailureCode::ConfigError => "config_error",
+        ReviewScheduleFailureCode::LockContention => "lock_contention",
+        ReviewScheduleFailureCode::ProviderFailure => "provider_failure",
+        ReviewScheduleFailureCode::ChildReviewFailure => "child_review_failure",
+        ReviewScheduleFailureCode::Other => "other",
+    }
 }
 
 struct ReviewScheduleLock {
@@ -4832,6 +4945,60 @@ mod tests {
         ]))?;
         assert!(text_output.contains("review-schedule execute"));
         assert!(text_output.contains("failed=1"));
+        let failed_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--fail-on",
+            "failed",
+        ]));
+        assert!(matches!(
+            failed_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.summarize.fail_on",
+                ..
+            })
+        ));
+        let child_failure_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--fail-on",
+            "provider_failure,child_review_failure",
+        ]));
+        assert!(matches!(
+            child_failure_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.summarize.fail_on",
+                ..
+            })
+        ));
+        let provider_only_output = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--fail-on",
+            "provider_failure",
+        ]))?;
+        assert!(provider_only_output.contains("\"failed_count\": 1"));
+        let invalid_fail_on_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--fail-on",
+            "unknown",
+        ]));
+        assert!(matches!(
+            invalid_fail_on_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.summarize.fail_on",
+                ..
+            })
+        ));
         let missing_dir = state_dir.join("missing");
         let missing_result = run_cli(&string_args(&[
             "review-schedule",

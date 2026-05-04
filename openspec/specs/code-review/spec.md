@@ -226,6 +226,14 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - AND the output MUST include bounded status, finding, escalation, anchor, comment, reason-code, failure-code, and latest artifact path fields
 - AND the output MUST NOT include raw diffs, provider payloads, provider-specific positions, or secrets
 
+#### Scenario: Schedule summary fail-on thresholds [r[code-review.scheduled-review-iteration.scenario.summary-fail-on]]
+
+- GIVEN the latest schedule rollup contains failed runs or matching `failure_code_counts` rows
+- WHEN an operator runs `review-schedule summarize --fail-on failed` or `--fail-on <failure_code>`
+- THEN the CLI MUST exit nonzero when any selected outcome is present
+- AND the selector set MUST be bounded to `failed`, `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
+- AND unsupported selectors MUST fail closed before returning a success summary
+
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
 
 - GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
