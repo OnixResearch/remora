@@ -157,8 +157,8 @@ issue-thread fallback path rather than guessing range positions. Unanchored
 comments and configurations without inline support stay on the issue-thread or
 summary fallback path with a bounded escalation effect explaining that the
 requested inline comment could not be anchored. Review reports expose bounded
-`escalation_note_count` and `escalation_notes` summaries with reason,
-finding count, category, and neutral file/line metadata, so operators do not
+`escalation_note_count` and `escalation_notes` summaries with reason, stable
+`reason_code`, finding count, category, and neutral file/line metadata, so operators do not
 need to inspect raw effects for fallback causes. Review
 publication reports preserve existing comment URL lists and add bounded
 `comment_details` entries with provider result id, URL, and neutral channel

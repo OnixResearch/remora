@@ -260,8 +260,18 @@ struct ReviewRunReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReviewEscalationNote {
     reason: String,
+    reason_code: ReviewEscalationReasonCode,
     finding_count: u32,
     findings: Vec<ReviewEscalationFindingSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewEscalationReasonCode {
+    UnanchoredInlineComment,
+    LowConfidenceFinding,
+    CiRepairLimitReached,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -718,6 +728,19 @@ fn inline_anchor_coverage_report(
     })
 }
 
+fn review_escalation_reason_code(reason: &str) -> ReviewEscalationReasonCode {
+    match reason {
+        "requested inline review comment could not be anchored" => {
+            ReviewEscalationReasonCode::UnanchoredInlineComment
+        }
+        "review finding below confidence threshold" => {
+            ReviewEscalationReasonCode::LowConfidenceFinding
+        }
+        "CI repair attempt limit reached" => ReviewEscalationReasonCode::CiRepairLimitReached,
+        _ => ReviewEscalationReasonCode::Unknown,
+    }
+}
+
 fn review_escalation_notes(effects: &[Effect]) -> Result<Vec<ReviewEscalationNote>> {
     let mut notes = Vec::with_capacity(effects.len());
     for effect in effects {
@@ -733,6 +756,7 @@ fn review_escalation_notes(effects: &[Effect]) -> Result<Vec<ReviewEscalationNot
             }
             notes.push(ReviewEscalationNote {
                 reason: reason.clone(),
+                reason_code: review_escalation_reason_code(reason),
                 finding_count: bounded_u32(findings.len())?,
                 findings: summaries,
             });
@@ -3484,6 +3508,7 @@ mod tests {
         assert!(output.contains("\"escalation_note_count\": 1"));
         assert!(output.contains("\"escalation_notes\""));
         assert!(output.contains("requested inline review comment could not be anchored"));
+        assert!(output.contains("\"reason_code\": \"unanchored_inline_comment\""));
         assert!(output.contains("\"finding_count\": 1"));
         assert!(output.contains("\"file_path\": \"src/lib.rs\""));
         Ok(())
