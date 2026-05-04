@@ -45,6 +45,13 @@ Review output MUST distinguish deterministic findings, Hermes-assisted findings,
 - WHEN Changebot plans review effects with inline comments enabled
 - THEN the emitted review comment MUST include the neutral inline anchor metadata
 
+#### Scenario: Forgejo/Gitea diff anchors are explicit [r[code-review.findings-comments.scenario.forgejo-inline-anchors]]
+
+- GIVEN a Forgejo/Gitea review input fetch has a bounded diff and explicit head commit SHA
+- WHEN the shell parses added diff lines
+- THEN it MUST attach bounded right-side inline anchors with head commit id, file path, one-based line, and side metadata
+- AND it MUST fail closed when anchor counts exceed configured review comment bounds
+
 ### Requirement: Hermes-Assisted Review [r[code-review.hermes-assisted]]
 
 Hermes-assisted review MUST be represented as bounded `AskHermes` effects with explicit purpose, constrained context, and validated response schema before any comment or patch suggestion is published.

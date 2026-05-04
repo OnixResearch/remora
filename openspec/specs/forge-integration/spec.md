@@ -61,7 +61,7 @@ Adapters MUST declare supported capabilities such as draft change requests, labe
 
 ### Requirement: Forgejo ChangeRequest Adapter [r[forge-integration.forgejo-change-request-adapter]]
 
-The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded commit status retrieval, and open change request discovery to provider API requests and maps provider responses back to neutral result values without exposing provider-specific names to `changebot-core`.
+The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded commit status retrieval, open change request discovery, and explicit inline review anchors into bounded provider API calls while keeping `changebot-core` forge-neutral.
 
 #### Scenario: Draft ChangeRequest maps to provider request [r[forge-integration.forgejo-change-request-adapter.scenario.maps-draft]]
 
@@ -85,12 +85,20 @@ The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `Cha
 - AND it MUST parse a bounded provider response into neutral `ReviewCommentResult` or `ReviewSubmissionResult` evidence
 - AND it MUST fail closed before provider calls for unsupported capabilities, repository mismatches, missing credentials, malformed drafts, malformed responses, or oversized responses
 
-#### Scenario: Inline review metadata remains explicit [r[forge-integration.forgejo-change-request-adapter.scenario.inline-review-metadata-explicit]]
+#### Scenario: Anchored inline review comment [r[forge-integration.forgejo-change-request-adapter.scenario.inline-review-comment]]
 
-- GIVEN a neutral review draft with or without inline anchor metadata
-- WHEN the Forgejo or Gitea adapter publishes review feedback
-- THEN it MUST NOT pretend to create provider inline review threads until a verified inline endpoint contract is implemented
-- AND it MUST either publish bounded comment-thread feedback with file and line context or fail closed when the configured capability does not permit comments
+- GIVEN the Forgejo/Gitea adapter declares inline review comment support
+- AND a review comment draft has neutral inline anchor metadata containing commit id, file path, one-based line, and side
+- WHEN the shell publishes the review comment
+- THEN it MUST target the pull review endpoint with explicit path, commit id, body, and exactly one old or new position field
+- AND it MUST preserve token redaction and bounded response validation
+
+#### Scenario: Inline review fallback stays safe [r[forge-integration.forgejo-change-request-adapter.scenario.inline-review-fallback]]
+
+- GIVEN the Forgejo/Gitea adapter lacks inline review comment support or the comment lacks anchor metadata
+- WHEN the shell publishes the review comment
+- THEN it MUST use the bounded issue-thread fallback or fail closed if comments are disabled
+- AND it MUST NOT fabricate provider line positions
 
 #### Scenario: Fetch pull request status failures [r[forge-integration.forgejo-change-request-adapter.scenario.fetch-status-failures]]
 

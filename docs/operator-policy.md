@@ -102,9 +102,11 @@ directory, and only runs Hermes or review publication when `--hermes-*` or
 that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated review comments and summaries.
 GitHub comments with neutral inline anchors use the pull-review comment endpoint
-with explicit commit id, path, one-based line, and side. Unanchored comments and
-currently unsupported provider inline mappings, including Forgejo/Gitea, use the
-issue-thread or summary fallback rather than guessing positions. It fails closed
+with explicit commit id, path, one-based line, and side. Forgejo/Gitea comments
+with neutral inline anchors use the pull-review endpoint with explicit commit
+id, path, body, and exactly one old or new position. Unanchored comments and
+configurations without inline support use the issue-thread or summary fallback
+rather than guessing positions. It fails closed
 for missing config, disabled publication, repository mismatch, unsupported
 provider patch effects, missing credentials, malformed anchors, or provider
 errors.

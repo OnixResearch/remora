@@ -5,8 +5,8 @@ use std::time::Duration;
 use changebot_core::{
     BranchName, ChangeRequestDraft, ChangeRequestRef, CheckFailureObservation, CodeReviewInput,
     DiffFileObservation, DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode,
-    RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft,
-    RunBounds, UpdateCandidate,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineAnchor, ReviewInlineSide,
+    ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds, UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +79,22 @@ struct ForgejoCommentBody {
     body: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ForgejoPullReviewBody {
+    event: String,
+    body: String,
+    commit_id: String,
+    comments: Vec<ForgejoPullReviewCommentBody>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ForgejoPullReviewCommentBody {
+    path: String,
+    body: String,
+    old_position: u32,
+    new_position: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ForgejoCreateChangeRequestResponse {
     id: serde_json::Value,
@@ -89,6 +105,12 @@ struct ForgejoCreateChangeRequestResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ForgejoCommentResponse {
+    id: serde_json::Value,
+    html_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct ForgejoPullReviewResponse {
     id: serde_json::Value,
     html_url: String,
 }
@@ -277,10 +299,92 @@ pub fn build_review_comment_request(
     )?;
     validate_text("review_comment.file_path", &comment.file_path)?;
     validate_text("review_comment.body", &comment.body)?;
+    if let Some(anchor) = &comment.inline_anchor
+        && config.capabilities.inline_review_comments
+    {
+        validate_inline_anchor(comment, anchor)?;
+        return build_inline_review_comment_request(config, comment, anchor, token);
+    }
     let body = ForgejoCommentBody {
         body: format_review_comment_body(comment)?,
     };
     build_issue_comment_request(config, &comment.change_request_id, &body, token)
+}
+
+fn build_inline_review_comment_request(
+    config: &ForgejoAdapterConfig,
+    comment: &ReviewCommentDraft,
+    anchor: &ReviewInlineAnchor,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    let review_body = ForgejoPullReviewBody {
+        event: "COMMENT".to_owned(),
+        body: String::new(),
+        commit_id: anchor.commit_id.clone(),
+        comments: vec![ForgejoPullReviewCommentBody {
+            path: anchor.file_path.clone(),
+            body: comment.body.clone(),
+            old_position: forgejo_old_position(anchor.side, anchor.line),
+            new_position: forgejo_new_position(anchor.side, anchor.line),
+        }],
+    };
+    let body = serde_json::to_string(&review_body).map_err(|error| Error::InvalidPolicy {
+        field: "forgejo.request.body",
+        reason: error.to_string(),
+    })?;
+    Ok(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!(
+            "{}/api/v1/repos/{}/{}/pulls/{}/reviews",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            comment.change_request_id
+        ),
+        headers: vec![
+            HttpHeader {
+                name: AUTHORIZATION_HEADER.to_owned(),
+                value: token.authorization_value(),
+            },
+            HttpHeader {
+                name: "content-type".to_owned(),
+                value: "application/json".to_owned(),
+            },
+        ],
+        body,
+    })
+}
+
+const fn forgejo_old_position(side: ReviewInlineSide, line: u32) -> u32 {
+    match side {
+        ReviewInlineSide::Left => line,
+        ReviewInlineSide::Right => 0,
+    }
+}
+
+const fn forgejo_new_position(side: ReviewInlineSide, line: u32) -> u32 {
+    match side {
+        ReviewInlineSide::Left => 0,
+        ReviewInlineSide::Right => line,
+    }
+}
+
+fn validate_inline_anchor(comment: &ReviewCommentDraft, anchor: &ReviewInlineAnchor) -> Result<()> {
+    validate_text("review_comment.inline_anchor.commit_id", &anchor.commit_id)?;
+    validate_text("review_comment.inline_anchor.file_path", &anchor.file_path)?;
+    if anchor.file_path != comment.file_path {
+        return invalid_policy(
+            "review_comment.inline_anchor.file_path",
+            "inline anchor path must match review comment path",
+        );
+    }
+    if anchor.line == 0 {
+        return invalid_policy(
+            "review_comment.inline_anchor.line",
+            "inline anchor lines are one-based",
+        );
+    }
+    Ok(())
 }
 
 pub fn build_review_summary_request(
@@ -614,7 +718,14 @@ pub fn parse_review_comment_response(response: &HttpResponse) -> Result<ReviewCo
             reason: format!("provider returned non-success status {}", response.status),
         });
     }
-    let parsed: ForgejoCommentResponse =
+    if let Ok(parsed) = serde_json::from_str::<ForgejoCommentResponse>(&response.body) {
+        validate_text("forgejo.response.html_url", &parsed.html_url)?;
+        return Ok(ReviewCommentResult {
+            id: forgejo_id_to_string(&parsed.id)?,
+            url: parsed.html_url,
+        });
+    }
+    let parsed: ForgejoPullReviewResponse =
         serde_json::from_str(&response.body).map_err(|error| Error::InvalidPolicy {
             field: "forgejo.response.body",
             reason: error.to_string(),
@@ -807,6 +918,23 @@ pub fn parse_open_change_request_ids_response(
 }
 
 pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
+    parse_diff_observation_inner(diff, bounds, None)
+}
+
+pub fn parse_diff_observation_with_inline_anchors(
+    diff: &str,
+    bounds: RunBounds,
+    commit_id: &str,
+) -> Result<DiffObservation> {
+    validate_text("forgejo.review.head_sha", commit_id)?;
+    parse_diff_observation_inner(diff, bounds, Some(commit_id))
+}
+
+fn parse_diff_observation_inner(
+    diff: &str,
+    bounds: RunBounds,
+    commit_id: Option<&str>,
+) -> Result<DiffObservation> {
     bounds.validate()?;
     if diff.len() > bounds.max_generated_diff_bytes as usize {
         return Err(Error::BoundExceeded {
@@ -821,6 +949,7 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
     let mut total_hunks = 0u32;
     let mut total_added_lines = 0u32;
     let mut total_deleted_lines = 0u32;
+    let mut next_right_line: Option<u32> = None;
 
     for line in diff.lines() {
         if let Some(path) = line.strip_prefix("diff --git a/") {
@@ -842,6 +971,7 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
                 bytes: 0,
                 inline_anchors: Vec::new(),
             });
+            next_right_line = None;
             continue;
         }
 
@@ -852,12 +982,19 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
             if line.starts_with("@@") {
                 file.hunks = file.hunks.saturating_add(1);
                 total_hunks = total_hunks.saturating_add(1);
+                next_right_line = parse_hunk_right_start(line)?;
             } else if line.starts_with('+') && !line.starts_with("+++") {
                 file.added_lines = file.added_lines.saturating_add(1);
                 total_added_lines = total_added_lines.saturating_add(1);
+                if let (Some(commit_id), Some(line_number)) = (commit_id, next_right_line) {
+                    push_inline_anchor(file, commit_id, line_number, bounds)?;
+                    next_right_line = Some(line_number.saturating_add(1));
+                }
             } else if line.starts_with('-') && !line.starts_with("---") {
                 file.deleted_lines = file.deleted_lines.saturating_add(1);
                 total_deleted_lines = total_deleted_lines.saturating_add(1);
+            } else if next_right_line.is_some() {
+                next_right_line = next_right_line.map(|line_number| line_number.saturating_add(1));
             }
         }
     }
@@ -888,6 +1025,56 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
         total_deleted_lines,
         total_bytes: u32::try_from(diff.len()).unwrap_or(u32::MAX),
     })
+}
+
+fn parse_hunk_right_start(line: &str) -> Result<Option<u32>> {
+    let Some((_left, right_and_rest)) = line.split_once(" +") else {
+        return invalid_policy("review.diff.hunk", "missing right-hand hunk range");
+    };
+    let right = right_and_rest
+        .split_whitespace()
+        .next()
+        .ok_or(Error::InvalidPolicy {
+            field: "review.diff.hunk",
+            reason: "missing right-hand hunk range".to_owned(),
+        })?;
+    let start = right.split(',').next().ok_or(Error::InvalidPolicy {
+        field: "review.diff.hunk",
+        reason: "missing right-hand hunk start".to_owned(),
+    })?;
+    let value = start.parse::<u32>().map_err(|error| Error::InvalidPolicy {
+        field: "review.diff.hunk",
+        reason: error.to_string(),
+    })?;
+    if value == 0 {
+        return invalid_policy(
+            "review.diff.hunk",
+            "right-hand hunk start must be one-based",
+        );
+    }
+    Ok(Some(value))
+}
+
+fn push_inline_anchor(
+    file: &mut DiffFileObservation,
+    commit_id: &str,
+    line_number: u32,
+    bounds: RunBounds,
+) -> Result<()> {
+    if file.inline_anchors.len() >= bounds.max_review_comments as usize {
+        return Err(Error::BoundExceeded {
+            field: "forgejo.review.inline_anchors",
+            actual: capped_len_for_error(file.inline_anchors.len().saturating_add(1)),
+            max: bounds.max_review_comments,
+        });
+    }
+    file.inline_anchors.push(ReviewInlineAnchor {
+        commit_id: commit_id.to_owned(),
+        file_path: file.path.clone(),
+        line: line_number,
+        side: ReviewInlineSide::Right,
+    });
+    Ok(())
 }
 
 fn parse_diff_git_path(value: &str) -> Result<String> {
@@ -1047,7 +1234,8 @@ where
                 ),
             });
         }
-        let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        let diff =
+            parse_diff_observation_with_inline_anchors(&diff_response.body, bounds, &head_sha)?;
         let statuses_request =
             build_get_commit_statuses_request(&self.config, &head_sha, &token, bounds)?;
         let statuses_response = send_bounded(&self.config, &self.transport, &statuses_request)?;
@@ -1160,7 +1348,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use changebot_core::{BranchName, LineRange, ReviewSeverity};
+    use changebot_core::{BranchName, LineRange, ReviewInlineAnchor, ReviewSeverity};
 
     fn config() -> ForgejoAdapterConfig {
         ForgejoAdapterConfig {
@@ -1564,6 +1752,92 @@ mod tests {
     }
 
     #[test]
+    fn anchored_review_comment_uses_pull_review_endpoint() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 3,
+            side: ReviewInlineSide::Right,
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://forge.example/api/v1/repos/acme/project/pulls/7/reviews"
+        );
+        let body: ForgejoPullReviewBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        assert_eq!(body.event, "COMMENT");
+        assert_eq!(body.commit_id, "abc123");
+        assert_eq!(body.comments.len(), 1);
+        let inline = body
+            .comments
+            .first()
+            .ok_or_else(|| "expected inline review comment body".to_owned())?;
+        assert_eq!(inline.path, "src/lib.rs");
+        assert_eq!(inline.old_position, 0);
+        assert_eq!(inline.new_position, 3);
+        assert_eq!(inline.body, "Preserve the explicit output bound.");
+        Ok(())
+    }
+
+    #[test]
+    fn anchored_left_review_comment_sets_old_position() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 2,
+            side: ReviewInlineSide::Left,
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+        let body: ForgejoPullReviewBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        let inline = body
+            .comments
+            .first()
+            .ok_or_else(|| "expected inline review comment body".to_owned())?;
+        assert_eq!(inline.old_position, 2);
+        assert_eq!(inline.new_position, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn anchored_review_comment_falls_back_when_capability_disabled()
+    -> core::result::Result<(), String> {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 3,
+            side: ReviewInlineSide::Right,
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            request.url,
+            "https://forge.example/api/v1/repos/acme/project/issues/7/comments"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn forge_client_posts_review_comment_and_maps_neutral_result()
     -> core::result::Result<(), String> {
         let mut config = config();
@@ -1685,6 +1959,57 @@ mod tests {
     }
 
     #[test]
+    fn forgejo_diff_parser_records_bounded_inline_anchors() -> core::result::Result<(), String> {
+        let parsed = parse_diff_observation_with_inline_anchors(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 111..222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +10,3 @@\n context\n+added one\n+added two\n",
+            RunBounds::conservative_default(),
+            "abc123",
+        )
+        .map_err(|error| error.to_string())?;
+        let anchors = parsed
+            .files
+            .first()
+            .ok_or_else(|| "expected parsed file".to_owned())?
+            .inline_anchors
+            .clone();
+        assert_eq!(anchors.len(), 2);
+        let first = anchors
+            .first()
+            .ok_or_else(|| "expected first inline anchor".to_owned())?;
+        let second = anchors
+            .get(1)
+            .ok_or_else(|| "expected second inline anchor".to_owned())?;
+        assert_eq!(first.commit_id, "abc123");
+        assert_eq!(first.file_path, "src/lib.rs");
+        assert_eq!(first.line, 11);
+        assert_eq!(first.side, ReviewInlineSide::Right);
+        assert_eq!(second.line, 12);
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_inline_anchor_cap_fails_closed() -> core::result::Result<(), String> {
+        let mut bounds = RunBounds::conservative_default();
+        bounds.max_review_comments = 1;
+        let error = parse_diff_observation_with_inline_anchors(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,2 @@\n+added one\n+added two\n",
+            bounds,
+            "abc123",
+        )
+        .err()
+        .ok_or_else(|| "expected inline anchor bound failure".to_owned())?;
+        assert_eq!(
+            error,
+            Error::BoundExceeded {
+                field: "forgejo.review.inline_anchors",
+                actual: 2,
+                max: 1,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn review_retrieval_fetches_metadata_and_diff_into_input() -> core::result::Result<(), String> {
         let metadata = HttpResponse {
             status: 200,
@@ -1738,6 +2063,18 @@ mod tests {
             .first()
             .ok_or_else(|| "expected one diff file".to_owned())?;
         assert_eq!(file.path, "src/lib.rs");
+        assert_eq!(file.inline_anchors.len(), 2);
+        let first_anchor = file
+            .inline_anchors
+            .first()
+            .ok_or_else(|| "expected first inline anchor".to_owned())?;
+        let second_anchor = file
+            .inline_anchors
+            .get(1)
+            .ok_or_else(|| "expected second inline anchor".to_owned())?;
+        assert_eq!(first_anchor.commit_id, "abc123");
+        assert_eq!(first_anchor.line, 1);
+        assert_eq!(second_anchor.line, 2);
         assert_eq!(input.observed_at_unix_ms, 42);
         let requests = client.transport.requests.borrow();
         assert_eq!(requests.len(), 3);
