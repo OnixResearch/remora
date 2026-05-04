@@ -86,7 +86,7 @@ Adapters MUST declare supported capabilities such as draft change requests, labe
 
 ### Requirement: Forgejo ChangeRequest Adapter [r[forge-integration.forgejo-change-request-adapter]]
 
-The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded commit status retrieval, open change request discovery, and explicit inline review anchors into bounded provider API calls while keeping `changebot-core` forge-neutral.
+The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded commit status retrieval, open change request discovery, and explicit inline review anchors into bounded provider API calls while keeping `changebot-core` forge-neutral. Diff parsing MUST record bounded right-side inline anchors for additions and unchanged context lines, and MUST NOT record deletion-only anchors until old-side semantics are explicitly modeled.
 
 #### Scenario: Draft ChangeRequest maps to provider request [r[forge-integration.forgejo-change-request-adapter.scenario.maps-draft]]
 
@@ -160,7 +160,7 @@ The shell MUST fail closed before real forge publication unless an explicit prov
 
 ### Requirement: GitHub ChangeRequest Adapter [r[forge-integration.github-change-request-adapter]]
 
-The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, bounded open pull request discovery, and neutral inline review anchors to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`. GitHub inline review publication MUST use explicit commit id, path, one-based line, side, and bounded body from the neutral anchor; ranged anchors MUST include explicit `start_line` and `start_side` when present; unanchored comments MUST stay on the issue-thread fallback.
+The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, bounded open pull request discovery, and neutral inline review anchors to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`. GitHub diff parsing MUST record bounded right-side inline anchors for additions and unchanged context lines, and MUST NOT record deletion-only anchors until old-side semantics are explicitly modeled. GitHub inline review publication MUST use explicit commit id, path, one-based line, side, and bounded body from the neutral anchor; ranged anchors MUST include explicit `start_line` and `start_side` when present; unanchored comments MUST stay on the issue-thread fallback.
 
 #### Scenario: Fetch pull request check failures [r[forge-integration.github-change-request-adapter.scenario.fetch-check-failures]]
 - GIVEN an explicitly configured GitHub provider and a pull request head commit SHA from provider metadata

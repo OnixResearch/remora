@@ -1054,8 +1054,11 @@ fn parse_diff_observation_inner(
             } else if line.starts_with('-') && !line.starts_with("---") {
                 file.deleted_lines = file.deleted_lines.saturating_add(1);
                 total_deleted_lines = total_deleted_lines.saturating_add(1);
-            } else if next_right_line.is_some() {
-                next_right_line = next_right_line.map(|line_number| line_number.saturating_add(1));
+            } else if line.starts_with(' ')
+                && let (Some(commit_id), Some(line_number)) = (commit_id, next_right_line)
+            {
+                push_inline_anchor(file, commit_id, line_number, bounds)?;
+                next_right_line = Some(line_number.saturating_add(1));
             }
         }
     }
@@ -1894,17 +1897,22 @@ mod tests {
             .first()
             .ok_or_else(|| "expected parsed file".to_owned())?
             .inline_anchors;
-        assert_eq!(anchors.len(), 2);
+        assert_eq!(anchors.len(), 3);
         let first = anchors
             .first()
             .ok_or_else(|| "expected first inline anchor".to_owned())?;
         let second = anchors
             .get(1)
             .ok_or_else(|| "expected second inline anchor".to_owned())?;
+        let third = anchors
+            .get(2)
+            .ok_or_else(|| "expected third inline anchor".to_owned())?;
         assert_eq!(first.file_path, "src/lib.rs");
         assert_eq!(first.commit_id, "abc123");
-        assert_eq!(first.line, 2);
-        assert_eq!(second.line, 3);
+        assert_eq!(first.line, 1);
+        assert_eq!(first.side, ReviewInlineSide::Right);
+        assert_eq!(second.line, 2);
+        assert_eq!(third.line, 3);
         Ok(())
     }
 
