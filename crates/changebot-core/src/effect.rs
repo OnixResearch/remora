@@ -18,6 +18,10 @@ pub struct ReviewInlineAnchor {
     pub file_path: String,
     pub line: u32,
     pub side: ReviewInlineSide,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_side: Option<ReviewInlineSide>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -301,6 +301,7 @@ pub fn build_review_comment_request(
     validate_text("review_comment.body", &comment.body)?;
     if let Some(anchor) = &comment.inline_anchor
         && config.capabilities.inline_review_comments
+        && is_single_line_inline_anchor(anchor)
     {
         validate_inline_anchor(comment, anchor)?;
         return build_inline_review_comment_request(config, comment, anchor, token);
@@ -317,6 +318,7 @@ fn forgejo_review_comment_channel(
 ) -> Result<ReviewCommentPublicationChannel> {
     if let Some(anchor) = &comment.inline_anchor
         && config.capabilities.inline_review_comments
+        && is_single_line_inline_anchor(anchor)
     {
         validate_inline_anchor(comment, anchor)?;
         return Ok(ReviewCommentPublicationChannel::Inline);
@@ -380,6 +382,10 @@ const fn forgejo_new_position(side: ReviewInlineSide, line: u32) -> u32 {
         ReviewInlineSide::Left => 0,
         ReviewInlineSide::Right => line,
     }
+}
+
+const fn is_single_line_inline_anchor(anchor: &ReviewInlineAnchor) -> bool {
+    anchor.start_line.is_none() && anchor.start_side.is_none()
 }
 
 fn validate_inline_anchor(comment: &ReviewCommentDraft, anchor: &ReviewInlineAnchor) -> Result<()> {
@@ -1098,6 +1104,8 @@ fn push_inline_anchor(
         file_path: file.path.clone(),
         line: line_number,
         side: ReviewInlineSide::Right,
+        start_line: None,
+        start_side: None,
     });
     Ok(())
 }
@@ -1788,6 +1796,8 @@ mod tests {
             file_path: "src/lib.rs".to_owned(),
             line: 3,
             side: ReviewInlineSide::Right,
+            start_line: None,
+            start_side: None,
         });
 
         let request = build_review_comment_request(&config, &comment, &token)
@@ -1825,6 +1835,8 @@ mod tests {
             file_path: "src/lib.rs".to_owned(),
             line: 2,
             side: ReviewInlineSide::Left,
+            start_line: None,
+            start_side: None,
         });
 
         let request = build_review_comment_request(&config, &comment, &token)
@@ -1851,6 +1863,8 @@ mod tests {
             file_path: "src/lib.rs".to_owned(),
             line: 3,
             side: ReviewInlineSide::Right,
+            start_line: None,
+            start_side: None,
         });
 
         let request = build_review_comment_request(&config, &comment, &token)
@@ -1860,6 +1874,34 @@ mod tests {
             request.url,
             "https://forge.example/api/v1/repos/acme/project/issues/7/comments"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ranged_anchor_falls_back_to_issue_thread_for_forgejo() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 3,
+            side: ReviewInlineSide::Right,
+            start_line: Some(2),
+            start_side: Some(ReviewInlineSide::Right),
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+        let channel =
+            forgejo_review_comment_channel(&config, &comment).map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            request.url,
+            "https://forge.example/api/v1/repos/acme/project/issues/7/comments"
+        );
+        assert_eq!(channel, ReviewCommentPublicationChannel::IssueThread);
         Ok(())
     }
 

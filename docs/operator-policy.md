@@ -102,9 +102,12 @@ directory, and only runs Hermes or review publication when `--hermes-*` or
 that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated review comments and summaries.
 GitHub comments with neutral inline anchors use the pull-review comment endpoint
-with explicit commit id, path, one-based line, and side. Forgejo/Gitea comments
-with neutral inline anchors use the pull-review endpoint with explicit commit
-id, path, body, and exactly one old or new position. Unanchored comments and
+with explicit commit id, path, one-based line, and side. When a neutral anchor
+also carries range-start metadata, GitHub maps `start_line` and `start_side`
+into the inline request. Forgejo/Gitea comments with neutral single-line inline
+anchors use the pull-review endpoint with explicit commit id, path, body, and
+exactly one old or new position; ranged anchors fall back to the issue thread
+until a verified ranged provider contract exists. Unanchored comments and
 configurations without inline support use the issue-thread or summary fallback
 rather than guessing positions. `review-publish-report.json` records bounded
 `comment_details` for every posted comment with result id, URL, and neutral

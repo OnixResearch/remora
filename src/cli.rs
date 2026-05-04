@@ -2837,6 +2837,8 @@ mod tests {
                         file_path: "src/lib.rs".to_owned(),
                         line: 3,
                         side: ReviewInlineSide::Right,
+                        start_line: None,
+                        start_side: None,
                     }],
                 }],
                 total_hunks: 2,

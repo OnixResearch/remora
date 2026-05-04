@@ -6,7 +6,7 @@ TBD - created by archiving change define-hermes-changebot-architecture. Update P
 
 ### Requirement: Provider adapters SHALL report neutral review comment publication channels [r[forge-integration.review-comment-channel-evidence]]
 
-Provider adapters SHALL return neutral review comment publication channel evidence from review comment publication without inferring channel from provider response URLs.
+Provider adapters SHALL return neutral review comment publication channel evidence from review comment publication without inferring channel from provider response URLs. Ranged inline anchors MUST be mapped only by providers with an explicit ranged inline endpoint contract; unsupported providers MUST use issue-thread fallback instead of fabricating ranges.
 
 #### Scenario: Provider reports selected inline channel [r[forge-integration.review-comment-channel-evidence.scenario.inline-channel]]
 
@@ -19,6 +19,14 @@ Provider adapters SHALL return neutral review comment publication channel eviden
 - GIVEN an adapter selects an issue-thread fallback endpoint because no true inline endpoint is selected
 - WHEN the provider returns a successful bounded response
 - THEN the returned review comment result SHALL use the neutral `issue-thread` channel
+
+#### Scenario: Provider maps ranged inline metadata only with explicit support [r[forge-integration.review-comment-channel-evidence.scenario.ranged-inline-support]]
+
+- GIVEN a review comment has explicit range-start inline anchor metadata
+- WHEN the selected provider supports ranged inline review comments
+- THEN the adapter MUST include the range-start metadata in the provider inline request and report the `inline` channel
+- WHEN the selected provider lacks verified ranged inline support
+- THEN the adapter MUST publish through issue-thread fallback and report the `issue-thread` channel
 
 ### Requirement: Forge-Neutral Model [r[forge-integration.neutral-model]]
 
@@ -152,7 +160,7 @@ The shell MUST fail closed before real forge publication unless an explicit prov
 
 ### Requirement: GitHub ChangeRequest Adapter [r[forge-integration.github-change-request-adapter]]
 
-The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, bounded open pull request discovery, and neutral inline review anchors to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`. GitHub inline review publication MUST use explicit commit id, path, one-based line, side, and bounded body from the neutral anchor; unanchored comments MUST stay on the issue-thread fallback.
+The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, bounded open pull request discovery, and neutral inline review anchors to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`. GitHub inline review publication MUST use explicit commit id, path, one-based line, side, and bounded body from the neutral anchor; ranged anchors MUST include explicit `start_line` and `start_side` when present; unanchored comments MUST stay on the issue-thread fallback.
 
 #### Scenario: Fetch pull request check failures [r[forge-integration.github-change-request-adapter.scenario.fetch-check-failures]]
 - GIVEN an explicitly configured GitHub provider and a pull request head commit SHA from provider metadata
@@ -167,6 +175,7 @@ The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, 
 - WHEN the GitHub adapter builds the provider request
 - THEN it MUST target the pull request review comments endpoint
 - AND the request body MUST include the explicit commit id, path, line, side, and bounded body
+- AND ranged anchors MUST include explicit start-line and start-side fields in the request body
 
 ### Requirement: Provider Open Change Request Discovery [r[forge-integration.provider-open-change-request-discovery]]
 

@@ -5,8 +5,8 @@ use std::time::Duration;
 use changebot_core::{
     BranchName, ChangeRequestDraft, ChangeRequestRef, CheckFailureObservation, CodeReviewInput,
     DiffFileObservation, DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode,
-    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
-    ReviewSummaryDraft, RunBounds, UpdateCandidate,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineAnchor, ReviewInlineSide,
+    ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds, UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +86,10 @@ struct GithubInlineReviewCommentBody {
     path: String,
     line: u32,
     side: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_side: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -319,6 +323,7 @@ pub fn build_review_comment_request(
                 "inline anchor lines are one-based",
             );
         }
+        validate_inline_range_anchor(anchor)?;
         return build_inline_review_comment_request(config, comment, token);
     }
     let body = GithubCommentBody {
@@ -353,6 +358,8 @@ fn build_inline_review_comment_request(
         path: anchor.file_path.clone(),
         line: anchor.line,
         side: github_inline_side(anchor.side).to_owned(),
+        start_line: anchor.start_line,
+        start_side: anchor.start_side.map(github_inline_side).map(str::to_owned),
     };
     let body = serde_json::to_string(&body).map_err(|error| Error::InvalidPolicy {
         field: "github.request.body",
@@ -386,6 +393,33 @@ const fn github_inline_side(side: ReviewInlineSide) -> &'static str {
         ReviewInlineSide::Left => "LEFT",
         ReviewInlineSide::Right => "RIGHT",
     }
+}
+
+fn validate_inline_range_anchor(anchor: &ReviewInlineAnchor) -> Result<()> {
+    match (anchor.start_line, anchor.start_side) {
+        (Some(start_line), Some(_)) => {
+            if start_line == 0 {
+                return invalid_policy(
+                    "review_comment.inline_anchor.start_line",
+                    "inline range start lines are one-based",
+                );
+            }
+            if start_line > anchor.line {
+                return invalid_policy(
+                    "review_comment.inline_anchor.start_line",
+                    "inline range start line must not exceed terminal line",
+                );
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return invalid_policy(
+                "review_comment.inline_anchor.start_side",
+                "inline range start line and side must be provided together",
+            );
+        }
+    }
+    Ok(())
 }
 
 pub fn build_review_summary_request(
@@ -1101,6 +1135,8 @@ fn push_inline_anchor(
             file_path: file.path.clone(),
             line: line_number,
             side: ReviewInlineSide::Right,
+            start_line: None,
+            start_side: None,
         });
     Ok(())
 }
@@ -1790,6 +1826,8 @@ mod tests {
             file_path: "src/lib.rs".to_owned(),
             line: 4,
             side: ReviewInlineSide::Right,
+            start_line: None,
+            start_side: None,
         });
 
         let request = build_review_comment_request(&config, &comment, &token)
@@ -1807,6 +1845,37 @@ mod tests {
         assert_eq!(body.path, "src/lib.rs");
         assert_eq!(body.line, 4);
         assert_eq!(body.side, "RIGHT");
+        assert_eq!(body.start_line, None);
+        assert_eq!(body.start_side, None);
+        Ok(())
+    }
+
+    #[test]
+    fn ranged_review_comment_anchor_maps_to_github_start_fields() -> core::result::Result<(), String>
+    {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.line_range = Some(LineRange { start: 2, end: 4 });
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 4,
+            side: ReviewInlineSide::Right,
+            start_line: Some(2),
+            start_side: Some(ReviewInlineSide::Right),
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+        let body: GithubInlineReviewCommentBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+
+        assert_eq!(body.line, 4);
+        assert_eq!(body.side, "RIGHT");
+        assert_eq!(body.start_line, Some(2));
+        assert_eq!(body.start_side.as_deref(), Some("RIGHT"));
         Ok(())
     }
 

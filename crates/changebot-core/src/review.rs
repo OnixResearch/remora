@@ -577,9 +577,39 @@ fn matching_inline_anchor(
             continue;
         }
         for anchor in &file.inline_anchors {
-            if anchor.line == line_range.end && anchor.file_path == *file_path {
+            if anchor.line != line_range.end || anchor.file_path != *file_path {
+                continue;
+            }
+            if line_range.start == line_range.end {
                 return Some(anchor.clone());
             }
+            let start_anchor = matching_range_start_anchor(file, anchor, line_range.start)?;
+            let mut ranged_anchor = anchor.clone();
+            ranged_anchor.start_line = Some(start_anchor.line);
+            ranged_anchor.start_side = Some(start_anchor.side);
+            return Some(ranged_anchor);
+        }
+    }
+    None
+}
+
+fn matching_range_start_anchor<'a>(
+    file: &'a DiffFileObservation,
+    end_anchor: &ReviewInlineAnchor,
+    start_line: u32,
+) -> Option<&'a ReviewInlineAnchor> {
+    for anchor in &file.inline_anchors {
+        if anchor.commit_id != end_anchor.commit_id {
+            continue;
+        }
+        if anchor.file_path != end_anchor.file_path {
+            continue;
+        }
+        if anchor.side != end_anchor.side {
+            continue;
+        }
+        if anchor.line == start_line {
+            return Some(anchor);
         }
     }
     None
@@ -599,6 +629,29 @@ fn validate_inline_anchor(anchor: &ReviewInlineAnchor, file_path: &str) -> Resul
             field: "review_inline_anchor.line",
             reason: String::from("inline anchor lines are one-based"),
         });
+    }
+    match (anchor.start_line, anchor.start_side) {
+        (Some(start_line), Some(_)) => {
+            if start_line == 0 {
+                return Err(Error::InvalidPolicy {
+                    field: "review_inline_anchor.start_line",
+                    reason: String::from("inline range start lines are one-based"),
+                });
+            }
+            if start_line > anchor.line {
+                return Err(Error::InvalidPolicy {
+                    field: "review_inline_anchor.start_line",
+                    reason: String::from("inline range start line must not exceed terminal line"),
+                });
+            }
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::InvalidPolicy {
+                field: "review_inline_anchor.start_side",
+                reason: String::from("inline range start line and side must be provided together"),
+            });
+        }
     }
     Ok(())
 }

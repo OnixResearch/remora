@@ -145,8 +145,12 @@ config, checks
 that the review repository matches that config, and then publishes supported
 review comments/summaries through the selected provider adapter. GitHub and
 Forgejo/Gitea comments with observed neutral inline anchors publish through
-provider inline review endpoints; unanchored comments and configurations without
-inline support stay on the issue-thread or summary fallback path. Review
+provider inline review endpoints; GitHub also maps explicit multi-line anchor
+ranges through `start_line` / `start_side` when present. Forgejo/Gitea's
+verified inline contract is single-line, so ranged anchors stay on the
+issue-thread fallback path rather than guessing range positions. Unanchored
+comments and configurations without inline support stay on the issue-thread or
+summary fallback path. Review
 publication reports preserve existing comment URL lists and add bounded
 `comment_details` entries with provider result id, URL, and neutral channel
 (`inline` or `issue-thread`) so operators can see whether fallback was used.

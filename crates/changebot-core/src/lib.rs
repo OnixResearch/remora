@@ -236,7 +236,13 @@ mod tests {
         });
         assert!(comment.is_some());
         if let Some(comment) = comment {
-            assert!(comment.inline_anchor.is_some());
+            let anchor = comment.inline_anchor.as_ref();
+            assert!(anchor.is_some());
+            if let Some(anchor) = anchor {
+                assert_eq!(anchor.start_line, Some(10));
+                assert_eq!(anchor.start_side, Some(ReviewInlineSide::Right));
+                assert_eq!(anchor.line, 12);
+            }
         }
     }
 
@@ -607,6 +613,8 @@ mod tests {
                     file_path: String::from("src/lib.rs"),
                     line: 12,
                     side: ReviewInlineSide::Right,
+                    start_line: None,
+                    start_side: None,
                 }],
             }],
             total_hunks: 1,
@@ -625,12 +633,24 @@ mod tests {
                     added_lines: 4,
                     deleted_lines: 1,
                     bytes: 128,
-                    inline_anchors: vec![ReviewInlineAnchor {
-                        commit_id: String::from("abc123"),
-                        file_path: String::from("src/lib.rs"),
-                        line: 12,
-                        side: ReviewInlineSide::Right,
-                    }],
+                    inline_anchors: vec![
+                        ReviewInlineAnchor {
+                            commit_id: String::from("abc123"),
+                            file_path: String::from("src/lib.rs"),
+                            line: 10,
+                            side: ReviewInlineSide::Right,
+                            start_line: None,
+                            start_side: None,
+                        },
+                        ReviewInlineAnchor {
+                            commit_id: String::from("abc123"),
+                            file_path: String::from("src/lib.rs"),
+                            line: 12,
+                            side: ReviewInlineSide::Right,
+                            start_line: None,
+                            start_side: None,
+                        },
+                    ],
                 },
                 DiffFileObservation {
                     path: String::from("src/main.rs"),
