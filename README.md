@@ -155,7 +155,8 @@ present. Forgejo/Gitea's
 verified inline contract is single-line, so ranged anchors stay on the
 issue-thread fallback path rather than guessing range positions. Unanchored
 comments and configurations without inline support stay on the issue-thread or
-summary fallback path. Review
+summary fallback path with a bounded escalation effect explaining that the
+requested inline comment could not be anchored. Review
 publication reports preserve existing comment URL lists and add bounded
 `comment_details` entries with provider result id, URL, and neutral channel
 (`inline` or `issue-thread`) so operators can see whether fallback was used.

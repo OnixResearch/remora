@@ -265,6 +265,10 @@ pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
                 });
             }
             if inline_anchor.is_none() {
+                effects.push(Effect::EscalateReview {
+                    reason: String::from("requested inline review comment could not be anchored"),
+                    findings: alloc::vec![finding.clone()],
+                });
                 findings.push(finding);
                 continue;
             }

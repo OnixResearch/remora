@@ -14,7 +14,7 @@ The system MUST support a forge-agnostic code review workflow that analyzes chan
 
 ### Requirement: Review Findings and Comments [r[code-review.findings-comments]]
 
-Review output MUST distinguish deterministic findings, Hermes-assisted findings, human escalation notes, and forge publication effects. Comments MUST reference neutral file paths and line ranges without requiring GitHub-specific review APIs. Inline review comments MUST only be emitted when an observed neutral diff anchor proves the target path, line, side, and commit for an addition, unchanged context line, or supported deletion-side line. Multi-line inline anchors MUST carry explicit start-line and start-side metadata only when the observed diff proves the same-file range. When inline metadata is absent or unsupported and summary fallback is enabled, Changebot MUST avoid fabricating inline positions and MUST produce a bounded summary fallback instead.
+Review output MUST distinguish deterministic findings, Hermes-assisted findings, human escalation notes, and forge publication effects. Comments MUST reference neutral file paths and line ranges without requiring GitHub-specific review APIs. Inline review comments MUST only be emitted when an observed neutral diff anchor proves the target path, line, side, and commit for an addition, unchanged context line, or supported deletion-side line. Multi-line inline anchors MUST carry explicit start-line and start-side metadata only when the observed diff proves the same-file range. When inline metadata is absent or unsupported and summary fallback is enabled, Changebot MUST avoid fabricating inline positions, MUST produce a bounded summary fallback, and MUST emit bounded escalation evidence explaining that the requested inline comment could not be anchored.
 
 #### Scenario: Finding becomes neutral comment draft [r[code-review.findings-comments.scenario.comment-draft]]
 
@@ -37,6 +37,7 @@ Review output MUST distinguish deterministic findings, Hermes-assisted findings,
 - WHEN Changebot plans review effects with inline comments enabled and summary fallback enabled
 - THEN the plan MUST not emit a provider inline comment effect for that finding
 - AND the plan MUST emit a bounded summary review fallback
+- AND the plan MUST emit bounded escalation evidence explaining that the requested inline comment could not be anchored
 
 #### Scenario: Matching inline anchor is attached [r[code-review.findings-comments.scenario.inline-anchor-attached]]
 

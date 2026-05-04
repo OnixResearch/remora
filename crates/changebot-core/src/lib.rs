@@ -281,6 +281,12 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::SubmitReview { .. }))
         );
+        assert!(plan.effects.iter().any(|effect| matches!(
+            effect,
+            Effect::EscalateReview { reason, findings }
+                if reason == "requested inline review comment could not be anchored"
+                    && findings.len() == 1
+        )));
     }
 
     #[test]
