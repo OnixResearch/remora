@@ -103,6 +103,18 @@ Review fetch and review orchestration MUST persist bounded inline-anchor coverag
 - THEN it MUST expose neutral counts and file paths only
 - AND it MUST NOT include provider credentials, raw tokens, or provider-specific position payloads
 
+### Requirement: Review orchestration dashboard artifact [r[code-review.review-dashboard-artifact]]
+
+Review orchestration MUST write a bounded consolidated dashboard artifact that summarizes review, inline-anchor coverage, and optional publication routing evidence without storing provider secrets, raw provider payloads, or provider-specific position data.
+
+#### Scenario: Dashboard joins fixed review artifacts [r[code-review.review-dashboard-artifact.scenario.fixed-artifacts]]
+
+- GIVEN review orchestration has produced review, inline-anchor coverage, and publication reports
+- WHEN the orchestration finishes
+- THEN it MUST write `review-dashboard.json`
+- AND the dashboard MUST include source artifact paths and bounded counts for findings, effects, escalation reason codes, inline-anchor totals, and publication routing reason codes
+- AND the orchestration report MUST include the dashboard artifact path
+
 ### Requirement: Review report escalation note summary [r[code-review.report-escalation-notes]]
 
 Review report artifacts MUST expose bounded escalation-note summaries derived from review planning effects so operators can audit fallback and escalation reasons without inspecting raw effects. Each note MUST include a bounded machine-readable reason code alongside human-readable reason text, and the report MUST include bounded aggregate counts by reason code for dashboard consumers.

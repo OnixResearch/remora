@@ -99,8 +99,11 @@ including summary-fallback behavior, without resolving credentials or calling a
 provider. `review-orchestrate` composes the same stages for cron/service use:
 it requires `--config`, `--state-dir`, and exactly one of `--input <json>` or
 `--change-request <id>`, writes fixed bounded artifacts under the state
-directory including `inline-anchor-coverage.json`, and only runs Hermes or review publication when `--hermes-*` or
-`--publish-*` flags are explicitly present. `--publish-execute` requires explicit enabled provider config, validates
+directory including `inline-anchor-coverage.json` and `review-dashboard.json`,
+and only runs Hermes or review publication when `--hermes-*` or `--publish-*`
+flags are explicitly present. The dashboard artifact joins bounded review,
+escalation, anchor-coverage, and optional publication routing counts for audit
+without raw provider payloads or secrets. `--publish-execute` requires explicit enabled provider config, validates
 that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated review comments and summaries.
 GitHub comments with neutral inline anchors use the pull-review comment endpoint

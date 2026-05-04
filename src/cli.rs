@@ -130,11 +130,32 @@ struct ReviewOrchestrationReport {
     review_input_path: String,
     inline_anchor_coverage_path: String,
     review_report_path: String,
+    review_dashboard_path: String,
     hermes_requests_path: String,
     hermes_report_path: Option<String>,
     publish_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewDashboardReport {
+    command: String,
+    repository: RepositoryRef,
+    change_request_id: String,
+    review_report_path: String,
+    inline_anchor_coverage_path: String,
+    publish_report_path: Option<String>,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -913,14 +934,12 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     }
 
     let forge_capabilities = input.forge_capabilities;
-    let mut stages = Vec::with_capacity(6);
+    let mut stages = Vec::with_capacity(7);
     let review_input_path = state_dir.join("review-input.json");
     let inline_anchor_coverage_path = state_dir.join("inline-anchor-coverage.json");
+    let inline_anchor_coverage = inline_anchor_coverage_report("review-orchestrate", &input)?;
     write_json_file(&review_input_path, &input)?;
-    write_json_file(
-        &inline_anchor_coverage_path,
-        &inline_anchor_coverage_report("review-orchestrate", &input)?,
-    )?;
+    write_json_file(&inline_anchor_coverage_path, &inline_anchor_coverage)?;
     stages.push(orchestration_stage("review-input", &review_input_path));
     stages.push(orchestration_stage(
         "inline-anchor-coverage",
@@ -989,6 +1008,23 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     write_json_file(&review_report_path, &report)?;
     stages.push(orchestration_stage("review", &review_report_path));
 
+    let publish_report_path = publication_report
+        .as_ref()
+        .map(|(path, _report)| path.as_str());
+    let review_dashboard_path = state_dir.join("review-dashboard.json");
+    let review_dashboard = review_dashboard_report(
+        &review_report_path,
+        &inline_anchor_coverage_path,
+        publish_report_path,
+        &report,
+        &inline_anchor_coverage,
+    );
+    write_json_file(&review_dashboard_path, &review_dashboard)?;
+    stages.push(orchestration_stage(
+        "review-dashboard",
+        &review_dashboard_path,
+    ));
+
     let orchestration_report = ReviewOrchestrationReport {
         command: "review-orchestrate".to_owned(),
         input_source: input_source.to_owned(),
@@ -996,6 +1032,7 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
         review_input_path: review_input_path.display().to_string(),
         inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
         review_report_path: review_report_path.display().to_string(),
+        review_dashboard_path: review_dashboard_path.display().to_string(),
         hermes_requests_path: hermes_requests_path.display().to_string(),
         hermes_report_path: hermes_report.map(|(path, _report)| path),
         publish_report_path: publication_report.map(|(path, _report)| path),
@@ -1360,6 +1397,38 @@ fn run_scheduled_review_entry(
     }
 }
 
+fn review_dashboard_report(
+    review_report_path: &Path,
+    inline_anchor_coverage_path: &Path,
+    publish_report_path: Option<&str>,
+    review_report: &ReviewRunReport,
+    coverage_report: &InlineAnchorCoverageReport,
+) -> ReviewDashboardReport {
+    let publication_report = review_report.publication_report.as_ref();
+    ReviewDashboardReport {
+        command: "review-dashboard".to_owned(),
+        repository: review_report.repository.clone(),
+        change_request_id: review_report.change_request_id.clone(),
+        review_report_path: review_report_path.display().to_string(),
+        inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
+        publish_report_path: publish_report_path.map(str::to_owned),
+        finding_count: review_report.finding_count,
+        effect_count: review_report.effect_count,
+        escalation_note_count: review_report.escalation_note_count,
+        escalation_reason_code_counts: review_report.escalation_reason_code_counts.clone(),
+        total_anchor_count: coverage_report.total_anchor_count,
+        left_anchor_count: coverage_report.left_anchor_count,
+        right_anchor_count: coverage_report.right_anchor_count,
+        files_with_anchors: coverage_report.files_with_anchors,
+        posted_comment_count: publication_report
+            .map(|report| report.posted_comment_count)
+            .unwrap_or(0),
+        routing_reason_code_counts: publication_report
+            .map(|report| report.routing_reason_code_counts.clone())
+            .unwrap_or_default(),
+    }
+}
+
 fn scheduled_reasoning_cli_name(
     base_config: &OperatorConfig,
     entry: &ScheduledReviewEntry<'_>,
@@ -1393,14 +1462,12 @@ fn run_review_orchestration_from_input(
         reason: error.to_string(),
     })?;
     let forge_capabilities = input.forge_capabilities;
-    let mut stages = Vec::with_capacity(6);
+    let mut stages = Vec::with_capacity(7);
     let review_input_path = state_dir.join("review-input.json");
     let inline_anchor_coverage_path = state_dir.join("inline-anchor-coverage.json");
+    let inline_anchor_coverage = inline_anchor_coverage_report("review-orchestrate", &input)?;
     write_json_file(&review_input_path, &input)?;
-    write_json_file(
-        &inline_anchor_coverage_path,
-        &inline_anchor_coverage_report("review-orchestrate", &input)?,
-    )?;
+    write_json_file(&inline_anchor_coverage_path, &inline_anchor_coverage)?;
     stages.push(orchestration_stage("review-input", &review_input_path));
     stages.push(orchestration_stage(
         "inline-anchor-coverage",
@@ -1468,6 +1535,23 @@ fn run_review_orchestration_from_input(
     write_json_file(&review_report_path, &report)?;
     stages.push(orchestration_stage("review", &review_report_path));
 
+    let publish_report_path = publication_report
+        .as_ref()
+        .map(|(path, _report)| path.as_str());
+    let review_dashboard_path = state_dir.join("review-dashboard.json");
+    let review_dashboard = review_dashboard_report(
+        &review_report_path,
+        &inline_anchor_coverage_path,
+        publish_report_path,
+        &report,
+        &inline_anchor_coverage,
+    );
+    write_json_file(&review_dashboard_path, &review_dashboard)?;
+    stages.push(orchestration_stage(
+        "review-dashboard",
+        &review_dashboard_path,
+    ));
+
     let orchestration_report = ReviewOrchestrationReport {
         command: "review-orchestrate".to_owned(),
         input_source: input_source.to_owned(),
@@ -1475,6 +1559,7 @@ fn run_review_orchestration_from_input(
         review_input_path: review_input_path.display().to_string(),
         inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
         review_report_path: review_report_path.display().to_string(),
+        review_dashboard_path: review_dashboard_path.display().to_string(),
         hermes_requests_path: hermes_requests_path.display().to_string(),
         hermes_report_path: hermes_report.map(|(path, _report)| path),
         publish_report_path: publication_report.map(|(path, _report)| path),
@@ -3891,7 +3976,7 @@ mod tests {
         })?;
         assert_eq!(report.command, "review-orchestrate");
         assert_eq!(report.input_source, "input-file");
-        assert_eq!(report.stage_count, 5);
+        assert_eq!(report.stage_count, 6);
         assert!(state_dir.join("review-input.json").exists());
         assert!(state_dir.join("inline-anchor-coverage.json").exists());
         assert!(state_dir.join("review-report.json").exists());
@@ -3911,10 +3996,19 @@ mod tests {
         assert!(state_dir.join("review-report.json").exists());
         assert!(state_dir.join("review-hermes-requests.json").exists());
         assert!(state_dir.join("review-publish-report.json").exists());
+        assert!(state_dir.join("review-dashboard.json").exists());
         assert!(state_dir.join("review-orchestration-report.json").exists());
         let review_report: ReviewRunReport = read_json_file(&state_dir.join("review-report.json"))?;
         assert_eq!(review_report.mode, "orchestrate");
         assert!(review_report.publication_report.is_some());
+        let dashboard: ReviewDashboardReport =
+            read_json_file(&state_dir.join("review-dashboard.json"))?;
+        assert_eq!(dashboard.command, "review-dashboard");
+        assert_eq!(dashboard.finding_count, review_report.finding_count);
+        assert_eq!(dashboard.total_anchor_count, coverage.total_anchor_count);
+        assert_eq!(dashboard.posted_comment_count, 1);
+        assert!(dashboard.publish_report_path.is_some());
+        assert!(!dashboard.routing_reason_code_counts.is_empty());
         let _ = fs::remove_file(&input_path);
         let _ = fs::remove_file(&config_path);
         let _ = fs::remove_dir_all(&state_dir);

@@ -122,9 +122,12 @@ produce neutral `CodeReviewInput`. When `--output` is present, `review-fetch`
 also writes a sibling `inline-anchor-coverage.json` artifact with bounded total,
 left-side, right-side, and per-file anchor counts. `review-orchestrate` is the scheduler-friendly wrapper:
 it writes fixed `review-input.json`, `inline-anchor-coverage.json`,
-`review-hermes-requests.json`, `review-report.json`, optional `review-hermes-report.json`, optional
-`review-publish-report.json`, and `review-orchestration-report.json` artifacts
-under an explicit `--state-dir`. It accepts exactly one input source,
+`review-hermes-requests.json`, `review-report.json`, `review-dashboard.json`,
+optional `review-hermes-report.json`, optional `review-publish-report.json`,
+and `review-orchestration-report.json` artifacts under an explicit
+`--state-dir`. The dashboard artifact joins bounded review counts, escalation
+reason-code counts, inline-anchor coverage totals, and optional publication
+routing-code counts for operator dashboards. It accepts exactly one input source,
 `--change-request <id>` for provider-backed fetch or `--input <json>` for a saved
 review input, and keeps Hermes/publication stages behind explicit flags.
 `review-schedule` is the multi-repository cron wrapper around review orchestration:
