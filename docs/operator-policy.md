@@ -161,7 +161,10 @@ fails closed before work starts. The rollup aggregates bounded dashboard counts
 from successful child `review-dashboard.json` artifacts and only records paths,
 counts, statuses, and stable reason-code totals. `review-schedule-index.json`
 points dashboards at the latest schedule report and rollup while retaining only
-bounded rollup history. Retention removes only excess child directories
+bounded rollup history. `review-schedule summarize --state-dir <dir>` reads that
+index plus the latest rollup and emits bounded JSON by default, or one-line text
+with `--format text`; it does not scan `runs/` or read child provider artifacts.
+Retention removes only excess child directories
 under `runs/` and records removed paths.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.

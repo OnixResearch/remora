@@ -218,6 +218,14 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - AND the index MUST include only bounded retained rollup entries
 - AND the index MUST NOT include raw diffs, provider payloads, provider positions, or secrets
 
+#### Scenario: Schedule summary reads latest index [r[code-review.scheduled-review-iteration.scenario.summary-latest-index]]
+
+- GIVEN `review-schedule-index.json` points to the latest schedule report and rollup artifact
+- WHEN an operator runs `review-schedule summarize --state-dir <dir>`
+- THEN the CLI MUST read the index and latest rollup without scanning `runs/`
+- AND the output MUST include bounded status, finding, escalation, anchor, comment, reason-code, and latest artifact path fields
+- AND the output MUST NOT include raw diffs, provider payloads, provider-specific positions, or secrets
+
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
 
 - GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts

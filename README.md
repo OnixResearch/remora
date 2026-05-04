@@ -137,7 +137,10 @@ local lockfile under `--state-dir`, processes at most
 requests into `runs/<safe-repo-and-cr-id>/`, writes
 `review-schedule-report.json`, `review-schedule-rollup.json`, and
 `review-schedule-index.json`, and prunes old child run directories according to
-`schedule.retention_run_count`. Per-repository discovery is disabled by default;
+`schedule.retention_run_count`. `review-schedule summarize --state-dir <dir>`
+reads the index plus latest rollup and emits compact JSON by default, or one-line
+text with `--format text`, so cron dashboards do not scan retained run
+directories. Per-repository discovery is disabled by default;
 when `discover_open_change_requests = true`, `--execute` fetches one bounded page
 of open CRs/PRs for the configured or overridden base branch using
 `discovery_limit`, then deduplicates them with any explicit `change_requests`. In

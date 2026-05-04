@@ -244,6 +244,32 @@ struct ReviewScheduleIndexEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleSummaryReport {
+    command: String,
+    state_dir: String,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    retained_rollup_count: u32,
+    mode: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    dashboard_count: u32,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReviewScheduleRunReport {
     provider: ProviderKind,
     repository: RepositoryRef,
@@ -1087,6 +1113,14 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
 }
 
 fn run_review_schedule(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "summarize") {
+        let summarize_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing review-schedule summarize arguments".to_owned(),
+        })?;
+        return run_review_schedule_summarize(summarize_args);
+    }
+
     let options = parse_options(args)?;
     let is_dry_run = options.has_flag("--dry-run");
     let should_execute = options.has_flag("--execute");
@@ -1208,6 +1242,70 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     )?;
     write_json_file(&index_report_path, &index_report)?;
     to_json(&report)
+}
+
+fn run_review_schedule_summarize(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let format = options.string_value("--format").unwrap_or("json");
+    let summary = review_schedule_summary_report(&state_dir)?;
+    match format {
+        "json" => to_json(&summary),
+        "text" => Ok(review_schedule_summary_text(&summary)),
+        _ => invalid_policy(
+            "review_schedule.summarize.format",
+            "format must be json or text",
+        ),
+    }
+}
+
+fn review_schedule_summary_report(state_dir: &Path) -> Result<ReviewScheduleSummaryReport> {
+    let index_path = state_dir.join("review-schedule-index.json");
+    let index: ReviewScheduleIndexReport = read_json_file(&index_path)?;
+    let rollup_path = PathBuf::from(&index.latest_rollup_report_path);
+    let rollup: ReviewScheduleRollupReport = read_json_file(&rollup_path)?;
+    Ok(ReviewScheduleSummaryReport {
+        command: "review-schedule summarize".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        latest_schedule_report_path: index.latest_schedule_report_path,
+        latest_rollup_report_path: index.latest_rollup_report_path,
+        retained_rollup_count: bounded_u32(index.retained_rollups.len())?,
+        mode: rollup.mode,
+        run_count: rollup.run_count,
+        planned_count: rollup.planned_count,
+        ok_count: rollup.ok_count,
+        failed_count: rollup.failed_count,
+        skipped_count: rollup.skipped_count,
+        dashboard_count: rollup.dashboard_count,
+        finding_count: rollup.finding_count,
+        effect_count: rollup.effect_count,
+        escalation_note_count: rollup.escalation_note_count,
+        escalation_reason_code_counts: rollup.escalation_reason_code_counts,
+        total_anchor_count: rollup.total_anchor_count,
+        left_anchor_count: rollup.left_anchor_count,
+        right_anchor_count: rollup.right_anchor_count,
+        files_with_anchors: rollup.files_with_anchors,
+        posted_comment_count: rollup.posted_comment_count,
+        routing_reason_code_counts: rollup.routing_reason_code_counts,
+    })
+}
+
+fn review_schedule_summary_text(summary: &ReviewScheduleSummaryReport) -> String {
+    format!(
+        "review-schedule {mode}: runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} dashboards={dashboards} findings={findings} escalations={escalations} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
+        mode = summary.mode,
+        runs = summary.run_count,
+        ok = summary.ok_count,
+        failed = summary.failed_count,
+        planned = summary.planned_count,
+        skipped = summary.skipped_count,
+        dashboards = summary.dashboard_count,
+        findings = summary.finding_count,
+        escalations = summary.escalation_note_count,
+        comments = summary.posted_comment_count,
+        anchors = summary.total_anchor_count,
+        rollup = summary.latest_rollup_report_path,
+    )
 }
 
 struct ReviewScheduleLock {
@@ -4450,6 +4548,99 @@ mod tests {
             latest.rollup_report_path,
             latest_rollup_path.display().to_string()
         );
+        let _ = fs::remove_dir_all(&state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_summarize_reads_latest_index_rollup() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-review-schedule-summarize");
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.state_dir",
+            reason: error.to_string(),
+        })?;
+        let schedule_path = state_dir.join("review-schedule-report.json");
+        let rollup_path = state_dir.join("review-schedule-rollup.json");
+        let index_path = state_dir.join("review-schedule-index.json");
+        let rollup = ReviewScheduleRollupReport {
+            command: "review-schedule-rollup".to_owned(),
+            mode: "execute".to_owned(),
+            state_dir: state_dir.display().to_string(),
+            schedule_report_path: schedule_path.display().to_string(),
+            run_count: 2,
+            planned_count: 0,
+            ok_count: 1,
+            failed_count: 1,
+            skipped_count: 0,
+            dashboard_count: 1,
+            finding_count: 3,
+            effect_count: 4,
+            escalation_note_count: 1,
+            escalation_reason_code_counts: vec![ReviewEscalationReasonCodeCount {
+                reason_code: ReviewEscalationReasonCode::UnanchoredInlineComment,
+                count: 1,
+            }],
+            total_anchor_count: 5,
+            left_anchor_count: 2,
+            right_anchor_count: 3,
+            files_with_anchors: 2,
+            posted_comment_count: 1,
+            routing_reason_code_counts: vec![ReviewCommentRoutingReasonCodeCount {
+                routing_reason_code: ReviewCommentRoutingReasonCode::InlinePosted,
+                count: 1,
+            }],
+        };
+        let index = ReviewScheduleIndexReport {
+            command: "review-schedule-index".to_owned(),
+            state_dir: state_dir.display().to_string(),
+            latest_schedule_report_path: schedule_path.display().to_string(),
+            latest_rollup_report_path: rollup_path.display().to_string(),
+            retained_rollups: vec![ReviewScheduleIndexEntry {
+                schedule_report_path: schedule_path.display().to_string(),
+                rollup_report_path: rollup_path.display().to_string(),
+            }],
+        };
+        write_json_file(&rollup_path, &rollup)?;
+        write_json_file(&index_path, &index)?;
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let summary: ReviewScheduleSummaryReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.summary_json",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(summary.command, "review-schedule summarize");
+        assert_eq!(summary.ok_count, 1);
+        assert_eq!(summary.failed_count, 1);
+        assert_eq!(summary.finding_count, 3);
+        assert_eq!(summary.total_anchor_count, 5);
+        assert_eq!(summary.retained_rollup_count, 1);
+        assert!(output.contains("\"routing_reason_code\": \"inline_posted\""));
+        let text_output = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--format",
+            "text",
+        ]))?;
+        assert!(text_output.contains("review-schedule execute"));
+        assert!(text_output.contains("failed=1"));
+        let missing_dir = state_dir.join("missing");
+        let missing_result = run_cli(&string_args(&[
+            "review-schedule",
+            "summarize",
+            "--state-dir",
+            &missing_dir.display().to_string(),
+        ]));
+        assert!(missing_result.is_err());
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
     }
