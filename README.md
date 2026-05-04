@@ -143,9 +143,10 @@ and execution caps while other repositories inherit top-level `reasoning`.
 `--publish-execute` requires explicit enabled provider
 config, checks
 that the review repository matches that config, and then publishes supported
-review comments/summaries through the selected provider adapter. Inline provider
-review threads remain deferred until neutral drafts carry the provider-specific
-commit/position metadata those APIs require.
+review comments/summaries through the selected provider adapter. GitHub comments
+with observed neutral inline anchors publish through the pull-review comment
+endpoint; unanchored comments and unsupported inline providers stay on the
+issue-thread or summary fallback path.
 
 Forgejo/Gitea and GitHub publication are opt-in. Operators must explicitly enable a
 provider in Nickel, keep token values in environment variables only, run

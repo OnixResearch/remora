@@ -840,6 +840,7 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
                 added_lines: 0,
                 deleted_lines: 0,
                 bytes: 0,
+                inline_anchors: Vec::new(),
             });
             continue;
         }
@@ -1200,6 +1201,7 @@ mod tests {
             change_request_id: "7".to_owned(),
             file_path: "src/lib.rs".to_owned(),
             line_range: Some(LineRange { start: 3, end: 4 }),
+            inline_anchor: None,
             body: "Preserve the explicit output bound.".to_owned(),
             severity: ReviewSeverity::Warning,
         }

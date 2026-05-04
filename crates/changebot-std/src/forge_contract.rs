@@ -342,6 +342,7 @@ mod tests {
                     change_request_id: "cr-1".to_owned(),
                     file_path: "src/lib.rs".to_owned(),
                     line_range: Some(LineRange { start: 7, end: 9 }),
+                    inline_anchor: None,
                     body: "Bound this loop before publication.".to_owned(),
                     severity: ReviewSeverity::Warning,
                 },
@@ -388,6 +389,7 @@ mod tests {
             change_request_id: "cr-1".to_owned(),
             file_path: "src/lib.rs".to_owned(),
             line_range: None,
+            inline_anchor: None,
             body: "Comment body".to_owned(),
             severity: ReviewSeverity::Info,
         };

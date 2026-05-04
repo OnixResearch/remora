@@ -5,8 +5,8 @@ use std::time::Duration;
 use changebot_core::{
     BranchName, ChangeRequestDraft, ChangeRequestRef, CheckFailureObservation, CodeReviewInput,
     DiffFileObservation, DiffObservation, Error, ForgeCapabilities, ForgeKind, PublicationMode,
-    RepositoryRef, Result, ReviewCommentDraft, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft,
-    RunBounds, UpdateCandidate,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
+    ReviewSummaryDraft, RunBounds, UpdateCandidate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -77,6 +77,15 @@ struct GithubCreateChangeRequestBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct GithubCommentBody {
     body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GithubInlineReviewCommentBody {
+    body: String,
+    commit_id: String,
+    path: String,
+    line: u32,
+    side: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -293,10 +302,77 @@ pub fn build_review_comment_request(
     )?;
     validate_text("review_comment.file_path", &comment.file_path)?;
     validate_text("review_comment.body", &comment.body)?;
+    if let Some(anchor) = &comment.inline_anchor {
+        validate_text("review_comment.inline_anchor.commit_id", &anchor.commit_id)?;
+        validate_text("review_comment.inline_anchor.file_path", &anchor.file_path)?;
+        if anchor.file_path != comment.file_path {
+            return invalid_policy(
+                "review_comment.inline_anchor.file_path",
+                "inline anchor path must match review comment path",
+            );
+        }
+        if anchor.line == 0 {
+            return invalid_policy(
+                "review_comment.inline_anchor.line",
+                "inline anchor lines are one-based",
+            );
+        }
+        return build_inline_review_comment_request(config, comment, token);
+    }
     let body = GithubCommentBody {
         body: format_review_comment_body(comment)?,
     };
     build_issue_comment_request(config, &comment.change_request_id, &body, token)
+}
+
+fn build_inline_review_comment_request(
+    config: &GithubAdapterConfig,
+    comment: &ReviewCommentDraft,
+    token: &SecretToken,
+) -> Result<HttpRequest> {
+    let anchor = comment.inline_anchor.as_ref().ok_or(Error::InvalidPolicy {
+        field: "review_comment.inline_anchor",
+        reason: "inline review comments require anchor metadata".to_owned(),
+    })?;
+    let body = GithubInlineReviewCommentBody {
+        body: comment.body.clone(),
+        commit_id: anchor.commit_id.clone(),
+        path: anchor.file_path.clone(),
+        line: anchor.line,
+        side: github_inline_side(anchor.side).to_owned(),
+    };
+    let body = serde_json::to_string(&body).map_err(|error| Error::InvalidPolicy {
+        field: "github.request.body",
+        reason: error.to_string(),
+    })?;
+    Ok(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!(
+            "{}/repos/{}/{}/pulls/{}/comments",
+            config.normalized_api_base_url(),
+            config.owner,
+            config.repository,
+            comment.change_request_id
+        ),
+        headers: vec![
+            HttpHeader {
+                name: AUTHORIZATION_HEADER.to_owned(),
+                value: token.authorization_value(),
+            },
+            HttpHeader {
+                name: "content-type".to_owned(),
+                value: "application/json".to_owned(),
+            },
+        ],
+        body,
+    })
+}
+
+const fn github_inline_side(side: ReviewInlineSide) -> &'static str {
+    match side {
+        ReviewInlineSide::Left => "LEFT",
+        ReviewInlineSide::Right => "RIGHT",
+    }
 }
 
 pub fn build_review_summary_request(
@@ -845,6 +921,23 @@ fn check_run_excerpt(output: Option<&GithubCheckRunOutput>, bounds: RunBounds) -
 }
 
 pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObservation> {
+    parse_diff_observation_inner(diff, bounds, None)
+}
+
+pub fn parse_diff_observation_with_inline_anchors(
+    diff: &str,
+    bounds: RunBounds,
+    commit_id: &str,
+) -> Result<DiffObservation> {
+    validate_text("github.review.head_sha", commit_id)?;
+    parse_diff_observation_inner(diff, bounds, Some(commit_id))
+}
+
+fn parse_diff_observation_inner(
+    diff: &str,
+    bounds: RunBounds,
+    commit_id: Option<&str>,
+) -> Result<DiffObservation> {
     bounds.validate()?;
     if diff.len() > bounds.max_generated_diff_bytes as usize {
         return Err(Error::BoundExceeded {
@@ -859,6 +952,7 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
     let mut total_hunks = 0u32;
     let mut total_added_lines = 0u32;
     let mut total_deleted_lines = 0u32;
+    let mut next_right_line: Option<u32> = None;
 
     for line in diff.lines() {
         if let Some(path) = line.strip_prefix("diff --git a/") {
@@ -878,7 +972,9 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
                 added_lines: 0,
                 deleted_lines: 0,
                 bytes: 0,
+                inline_anchors: Vec::new(),
             });
+            next_right_line = None;
             continue;
         }
 
@@ -889,12 +985,19 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
             if line.starts_with("@@") {
                 file.hunks = file.hunks.saturating_add(1);
                 total_hunks = total_hunks.saturating_add(1);
+                next_right_line = parse_hunk_right_start(line)?;
             } else if line.starts_with('+') && !line.starts_with("+++") {
                 file.added_lines = file.added_lines.saturating_add(1);
                 total_added_lines = total_added_lines.saturating_add(1);
+                if let (Some(commit_id), Some(line_number)) = (commit_id, next_right_line) {
+                    push_inline_anchor(file, commit_id, line_number, bounds)?;
+                    next_right_line = Some(line_number.saturating_add(1));
+                }
             } else if line.starts_with('-') && !line.starts_with("---") {
                 file.deleted_lines = file.deleted_lines.saturating_add(1);
                 total_deleted_lines = total_deleted_lines.saturating_add(1);
+            } else if next_right_line.is_some() {
+                next_right_line = next_right_line.map(|line_number| line_number.saturating_add(1));
             }
         }
     }
@@ -925,6 +1028,57 @@ pub fn parse_diff_observation(diff: &str, bounds: RunBounds) -> Result<DiffObser
         total_deleted_lines,
         total_bytes: u32::try_from(diff.len()).unwrap_or(u32::MAX),
     })
+}
+
+fn parse_hunk_right_start(line: &str) -> Result<Option<u32>> {
+    let Some((_left, right_and_rest)) = line.split_once(" +") else {
+        return invalid_policy("review.diff.hunk", "missing right-hand hunk range");
+    };
+    let right = right_and_rest
+        .split_whitespace()
+        .next()
+        .ok_or(Error::InvalidPolicy {
+            field: "review.diff.hunk",
+            reason: "missing right-hand hunk range".to_owned(),
+        })?;
+    let start = right.split(',').next().ok_or(Error::InvalidPolicy {
+        field: "review.diff.hunk",
+        reason: "missing right-hand hunk start".to_owned(),
+    })?;
+    let value = start.parse::<u32>().map_err(|error| Error::InvalidPolicy {
+        field: "review.diff.hunk",
+        reason: error.to_string(),
+    })?;
+    if value == 0 {
+        return invalid_policy(
+            "review.diff.hunk",
+            "right-hand hunk start must be one-based",
+        );
+    }
+    Ok(Some(value))
+}
+
+fn push_inline_anchor(
+    file: &mut DiffFileObservation,
+    commit_id: &str,
+    line_number: u32,
+    bounds: RunBounds,
+) -> Result<()> {
+    if file.inline_anchors.len() >= bounds.max_review_comments as usize {
+        return Err(Error::BoundExceeded {
+            field: "github.review.inline_anchors",
+            actual: capped_len_for_error(file.inline_anchors.len().saturating_add(1)),
+            max: bounds.max_review_comments,
+        });
+    }
+    file.inline_anchors
+        .push(changebot_core::ReviewInlineAnchor {
+            commit_id: commit_id.to_owned(),
+            file_path: file.path.clone(),
+            line: line_number,
+            side: ReviewInlineSide::Right,
+        });
+    Ok(())
 }
 
 fn parse_diff_git_path(value: &str) -> Result<String> {
@@ -1084,7 +1238,8 @@ where
                 ),
             });
         }
-        let diff = parse_diff_observation(&diff_response.body, bounds)?;
+        let diff =
+            parse_diff_observation_with_inline_anchors(&diff_response.body, bounds, &head_sha)?;
         let checks_request = build_get_check_runs_request(&self.config, &head_sha, &token, bounds)?;
         let checks_response = send_bounded(&self.config, &self.transport, &checks_request)?;
         let ci_failures = parse_check_failures_response(&checks_response, bounds)?;
@@ -1196,7 +1351,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use changebot_core::{BranchName, LineRange, ReviewSeverity};
+    use changebot_core::{BranchName, LineRange, ReviewInlineAnchor, ReviewSeverity};
 
     fn config() -> GithubAdapterConfig {
         GithubAdapterConfig {
@@ -1237,6 +1392,7 @@ mod tests {
             change_request_id: "7".to_owned(),
             file_path: "src/lib.rs".to_owned(),
             line_range: Some(LineRange { start: 3, end: 4 }),
+            inline_anchor: None,
             body: "Preserve the explicit output bound.".to_owned(),
             severity: ReviewSeverity::Warning,
         }
@@ -1595,6 +1751,66 @@ mod tests {
             serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
         assert!(body.body.contains("src/lib.rs:3-4"));
         assert!(body.body.contains("Preserve the explicit output bound."));
+        Ok(())
+    }
+
+    #[test]
+    fn review_comment_with_anchor_uses_inline_endpoint() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 4,
+            side: ReviewInlineSide::Right,
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/pulls/7/comments"
+        );
+        let body: GithubInlineReviewCommentBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+        assert_eq!(body.body, "Preserve the explicit output bound.");
+        assert_eq!(body.commit_id, "abc123");
+        assert_eq!(body.path, "src/lib.rs");
+        assert_eq!(body.line, 4);
+        assert_eq!(body.side, "RIGHT");
+        Ok(())
+    }
+
+    #[test]
+    fn github_diff_parser_records_bounded_inline_anchors() -> core::result::Result<(), String> {
+        let diff = "diff --git a/src/lib.rs b/src/lib.rs\n@@ -1,2 +1,3 @@\n context\n+added\n-old\n+again\n";
+        let parsed = parse_diff_observation_with_inline_anchors(
+            diff,
+            RunBounds::conservative_default(),
+            "abc123",
+        )
+        .map_err(|error| error.to_string())?;
+
+        let anchors = &parsed
+            .files
+            .first()
+            .ok_or_else(|| "expected parsed file".to_owned())?
+            .inline_anchors;
+        assert_eq!(anchors.len(), 2);
+        let first = anchors
+            .first()
+            .ok_or_else(|| "expected first inline anchor".to_owned())?;
+        let second = anchors
+            .get(1)
+            .ok_or_else(|| "expected second inline anchor".to_owned())?;
+        assert_eq!(first.file_path, "src/lib.rs");
+        assert_eq!(first.commit_id, "abc123");
+        assert_eq!(first.line, 2);
+        assert_eq!(second.line, 3);
         Ok(())
     }
 

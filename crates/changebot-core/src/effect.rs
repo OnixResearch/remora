@@ -7,6 +7,20 @@ use crate::domain::{CheckCommand, PublicationMode, UpdateCandidate};
 use crate::review::{LineRange, ReviewFinding, ReviewSeverity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewInlineSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewInlineAnchor {
+    pub commit_id: String,
+    pub file_path: String,
+    pub line: u32,
+    pub side: ReviewInlineSide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesPurpose {
     AssessUpdateRisk,
     SynthesizeReleaseNotes,
@@ -40,6 +54,8 @@ pub struct ReviewCommentDraft {
     pub change_request_id: String,
     pub file_path: String,
     pub line_range: Option<LineRange>,
+    #[serde(default)]
+    pub inline_anchor: Option<ReviewInlineAnchor>,
     pub body: String,
     pub severity: ReviewSeverity,
 }

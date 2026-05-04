@@ -230,6 +230,51 @@ mod tests {
                 .iter()
                 .any(|effect| matches!(effect, Effect::PostReviewComment { .. }))
         );
+        let comment = plan.effects.iter().find_map(|effect| match effect {
+            Effect::PostReviewComment { comment } => Some(comment),
+            _ => None,
+        });
+        assert!(comment.is_some());
+        if let Some(comment) = comment {
+            assert!(comment.inline_anchor.is_some());
+        }
+    }
+
+    #[test]
+    fn missing_inline_anchor_uses_summary_fallback_without_comment() {
+        let mut diff = simple_diff();
+        for file in &mut diff.files {
+            file.inline_anchors.clear();
+        }
+        let input = CodeReviewInput {
+            repository: repository(),
+            change_request: change_request(),
+            diff,
+            deterministic_findings: vec![review_finding(90)],
+            ci_failures: Vec::new(),
+            policy: review_policy(),
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        };
+
+        let plan = plan_code_review_run(input);
+        assert!(plan.is_ok());
+        let Ok(plan) = plan else {
+            return;
+        };
+
+        assert!(
+            !plan
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::PostReviewComment { .. }))
+        );
+        assert!(
+            plan.effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SubmitReview { .. }))
+        );
     }
 
     #[test]
@@ -557,6 +602,12 @@ mod tests {
                 added_lines: 4,
                 deleted_lines: 1,
                 bytes: 128,
+                inline_anchors: vec![ReviewInlineAnchor {
+                    commit_id: String::from("abc123"),
+                    file_path: String::from("src/lib.rs"),
+                    line: 12,
+                    side: ReviewInlineSide::Right,
+                }],
             }],
             total_hunks: 1,
             total_added_lines: 4,
@@ -574,6 +625,12 @@ mod tests {
                     added_lines: 4,
                     deleted_lines: 1,
                     bytes: 128,
+                    inline_anchors: vec![ReviewInlineAnchor {
+                        commit_id: String::from("abc123"),
+                        file_path: String::from("src/lib.rs"),
+                        line: 12,
+                        side: ReviewInlineSide::Right,
+                    }],
                 },
                 DiffFileObservation {
                     path: String::from("src/main.rs"),
@@ -581,6 +638,7 @@ mod tests {
                     added_lines: 3,
                     deleted_lines: 0,
                     bytes: 96,
+                    inline_anchors: Vec::new(),
                 },
             ],
             total_hunks: 2,

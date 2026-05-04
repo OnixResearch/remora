@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{ForgeCapabilities, RepositoryRef};
 use crate::effect::{
-    Effect, HermesPurpose, HermesRequest, ReviewCommentDraft, ReviewPatchDraft, ReviewSummaryDraft,
+    Effect, HermesPurpose, HermesRequest, ReviewCommentDraft, ReviewInlineAnchor, ReviewPatchDraft,
+    ReviewSummaryDraft,
 };
 use crate::error::{Error, Result};
 use crate::planning::RunBounds;
@@ -42,6 +43,8 @@ pub struct DiffFileObservation {
     pub added_lines: u32,
     pub deleted_lines: u32,
     pub bytes: u32,
+    #[serde(default)]
+    pub inline_anchors: Vec<ReviewInlineAnchor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,6 +255,19 @@ pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
         }
 
         if input.policy.publish_inline_comments && finding.file_path.is_some() {
+            let inline_anchor = matching_inline_anchor(&input.diff, &finding);
+            if inline_anchor.is_none() && !input.policy.allow_summary_fallback {
+                return Err(Error::InvalidPolicy {
+                    field: "review_comment.inline_anchor",
+                    reason: String::from(
+                        "inline comments require observed diff anchor metadata or summary fallback",
+                    ),
+                });
+            }
+            if inline_anchor.is_none() {
+                findings.push(finding);
+                continue;
+            }
             published_comments = published_comments.saturating_add(1);
             if published_comments > input.bounds.max_review_comments {
                 return Err(Error::BoundExceeded {
@@ -261,7 +277,7 @@ pub fn plan_code_review_run(input: CodeReviewInput) -> Result<CodeReviewPlan> {
                 });
             }
             effects.push(Effect::PostReviewComment {
-                comment: comment_from_finding(&input.change_request, &finding),
+                comment: comment_from_finding(&input.change_request, &finding, inline_anchor),
             });
         }
         findings.push(finding);
@@ -459,12 +475,21 @@ fn validate_diff_bounds(diff: &DiffObservation, bounds: RunBounds) -> Result<()>
     )?;
 
     for file in &diff.files {
+        validate_text("review_file.path", &file.path)?;
         validate_limit("review_file_hunks", file.hunks, bounds.max_review_hunks)?;
         validate_limit(
             "review_file_bytes",
             file.bytes,
             bounds.max_generated_diff_bytes,
         )?;
+        validate_count(
+            "review_file_inline_anchors",
+            file.inline_anchors.len(),
+            bounds.max_review_comments,
+        )?;
+        for anchor in &file.inline_anchors {
+            validate_inline_anchor(anchor, &file.path)?;
+        }
     }
 
     Ok(())
@@ -529,14 +554,63 @@ fn review_context(change_request: &ChangeRequestRef, diff: &DiffObservation) -> 
 fn comment_from_finding(
     change_request: &ChangeRequestRef,
     finding: &ReviewFinding,
+    inline_anchor: Option<ReviewInlineAnchor>,
 ) -> ReviewCommentDraft {
     ReviewCommentDraft {
         change_request_id: change_request.id.clone(),
         file_path: finding.file_path.clone().unwrap_or_default(),
         line_range: finding.line_range,
+        inline_anchor,
         body: finding.message.clone(),
         severity: finding.severity,
     }
+}
+
+fn matching_inline_anchor(
+    diff: &DiffObservation,
+    finding: &ReviewFinding,
+) -> Option<ReviewInlineAnchor> {
+    let file_path = finding.file_path.as_ref()?;
+    let line_range = finding.line_range?;
+    for file in &diff.files {
+        if &file.path != file_path {
+            continue;
+        }
+        for anchor in &file.inline_anchors {
+            if anchor.line == line_range.end && anchor.file_path == *file_path {
+                return Some(anchor.clone());
+            }
+        }
+    }
+    None
+}
+
+fn validate_inline_anchor(anchor: &ReviewInlineAnchor, file_path: &str) -> Result<()> {
+    validate_text("review_inline_anchor.commit_id", &anchor.commit_id)?;
+    validate_text("review_inline_anchor.file_path", &anchor.file_path)?;
+    if anchor.file_path != file_path {
+        return Err(Error::InvalidPolicy {
+            field: "review_inline_anchor.file_path",
+            reason: String::from("inline anchor path must match the containing diff file"),
+        });
+    }
+    if anchor.line == 0 {
+        return Err(Error::InvalidPolicy {
+            field: "review_inline_anchor.line",
+            reason: String::from("inline anchor lines are one-based"),
+        });
+    }
+    Ok(())
+}
+
+fn validate_text(field: &'static str, value: &str) -> Result<()> {
+    if value.trim() != value || value.is_empty() {
+        return Err(Error::InvalidPolicy {
+            field,
+            reason: String::from("must be non-empty without surrounding whitespace"),
+        });
+    }
+    Ok(())
 }
 
 fn review_summary(findings: &[ReviewFinding]) -> String {

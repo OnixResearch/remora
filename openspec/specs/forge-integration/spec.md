@@ -87,9 +87,9 @@ The shell MUST support a Forgejo/Gitea-compatible adapter that maps neutral `Cha
 
 #### Scenario: Inline review metadata remains explicit [r[forge-integration.forgejo-change-request-adapter.scenario.inline-review-metadata-explicit]]
 
-- GIVEN a neutral review draft without provider-specific commit or diff-position metadata
+- GIVEN a neutral review draft with or without inline anchor metadata
 - WHEN the Forgejo or Gitea adapter publishes review feedback
-- THEN it MUST NOT pretend to create provider inline review threads requiring unavailable metadata
+- THEN it MUST NOT pretend to create provider inline review threads until a verified inline endpoint contract is implemented
 - AND it MUST either publish bounded comment-thread feedback with file and line context or fail closed when the configured capability does not permit comments
 
 #### Scenario: Fetch pull request status failures [r[forge-integration.forgejo-change-request-adapter.scenario.fetch-status-failures]]
@@ -127,7 +127,7 @@ The shell MUST fail closed before real forge publication unless an explicit prov
 
 ### Requirement: GitHub ChangeRequest Adapter [r[forge-integration.github-change-request-adapter]]
 
-The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, and bounded open pull request discovery to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`.
+The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, review input retrieval, review comment, review summary values, bounded check-run retrieval, bounded open pull request discovery, and neutral inline review anchors to bounded GitHub API requests and maps GitHub responses back to neutral result values without exposing GitHub-specific names to `changebot-core`. GitHub inline review publication MUST use explicit commit id, path, one-based line, side, and bounded body from the neutral anchor; unanchored comments MUST stay on the issue-thread fallback.
 
 #### Scenario: Fetch pull request check failures [r[forge-integration.github-change-request-adapter.scenario.fetch-check-failures]]
 - GIVEN an explicitly configured GitHub provider and a pull request head commit SHA from provider metadata
@@ -135,6 +135,13 @@ The shell MUST support a GitHub adapter that maps neutral `ChangeRequestDraft`, 
 - THEN the adapter MUST retrieve check runs for the head commit using a bounded provider request
 - AND it MUST include only non-success check runs as bounded neutral check failure observations
 - AND it MUST fail closed when the check-run response or mapped failure count exceeds configured bounds
+
+#### Scenario: GitHub inline anchor maps to pull review comment [r[forge-integration.github-change-request-adapter.scenario.inline-anchor-comment]]
+
+- GIVEN a review comment with a neutral inline anchor containing commit id, file path, line, and side
+- WHEN the GitHub adapter builds the provider request
+- THEN it MUST target the pull request review comments endpoint
+- AND the request body MUST include the explicit commit id, path, line, side, and bounded body
 
 ### Requirement: Provider Open Change Request Discovery [r[forge-integration.provider-open-change-request-discovery]]
 

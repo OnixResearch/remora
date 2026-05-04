@@ -2711,8 +2711,8 @@ mod tests {
     use super::*;
     use changebot_core::{
         ChangeRequestRef, DependencyName, DiffFileObservation, DiffObservation, Ecosystem,
-        LineRange, ReviewFinding, ReviewFindingSource, ReviewPolicy, ReviewSeverity, RiskLevel,
-        UpdateKind, VersionText,
+        LineRange, ReviewFinding, ReviewFindingSource, ReviewInlineAnchor, ReviewInlineSide,
+        ReviewPolicy, ReviewSeverity, RiskLevel, UpdateKind, VersionText,
     };
     use changebot_std::{
         CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
@@ -2816,6 +2816,12 @@ mod tests {
                     added_lines: 8,
                     deleted_lines: 1,
                     bytes: 512,
+                    inline_anchors: vec![ReviewInlineAnchor {
+                        commit_id: "abc123".to_owned(),
+                        file_path: "src/lib.rs".to_owned(),
+                        line: 3,
+                        side: ReviewInlineSide::Right,
+                    }],
                 }],
                 total_hunks: 2,
                 total_added_lines: 8,

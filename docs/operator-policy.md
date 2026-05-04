@@ -100,11 +100,14 @@ it requires `--config`, `--state-dir`, and exactly one of `--input <json>` or
 directory, and only runs Hermes or review publication when `--hermes-*` or
 `--publish-*` flags are explicitly present. `--publish-execute` requires explicit enabled provider config, validates
 that the review repository matches the configured provider repository, then
-resolves the token and posts bounded authenticated issue-thread comments for
-neutral review comments and summaries. It fails closed for missing config,
-disabled publication, repository mismatch, unsupported provider patch effects,
-missing credentials, or provider errors. It does not claim inline provider review
-threads until Changebot has provider-specific commit/position metadata.
+resolves the token and posts bounded authenticated review comments and summaries.
+GitHub comments with neutral inline anchors use the pull-review comment endpoint
+with explicit commit id, path, one-based line, and side. Unanchored comments and
+currently unsupported provider inline mappings, including Forgejo/Gitea, use the
+issue-thread or summary fallback rather than guessing positions. It fails closed
+for missing config, disabled publication, repository mismatch, unsupported
+provider patch effects, missing credentials, malformed anchors, or provider
+errors.
 
 For scheduled review cron runs across multiple explicit repositories, configure
 `schedule.enabled = true`, bounded `max_runs_per_invocation`,
