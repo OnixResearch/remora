@@ -166,7 +166,10 @@ index plus the latest rollup and emits bounded JSON by default, or one-line text
 with `--format text`; it does not scan `runs/` or read child provider artifacts.
 `review-schedule status --state-dir <dir>` reads the same root index and latest
 rollup-derived summary data, reports `health=ok|degraded|alert`, and supports
-JSON/text output without scanning `runs/`. `--fail-on failed` and comma-separated stable failure-code selectors such as
+JSON/text output without scanning `runs/`. When setup fails before normal report
+artifacts exist but `--state-dir` is known, `review-schedule` best-effort writes
+`review-schedule-pre-run-failure.json`; status can surface that bounded alert
+artifact instead of requiring cron to parse stderr. `--fail-on failed` and comma-separated stable failure-code selectors such as
 `--fail-on provider_failure,child_review_failure` make the summary command return
 nonzero when selected outcomes are present, while still emitting no raw provider
 payloads. When no explicit `--fail-on` is supplied, `review-schedule summarize --config <operator-config.json>` uses schedule-level `summary_fail_on` selectors plus per-repository `summary_fail_on` selectors from `schedule.repositories[]`; explicit CLI selectors override configured defaults. Schedule report, rollup, and summary artifacts include bounded

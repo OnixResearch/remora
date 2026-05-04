@@ -32,6 +32,7 @@ const MAX_CLI_ARGS: usize = 32;
 const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
 const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
 const MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS: usize = 8;
+const REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE: &str = "review-schedule-pre-run-failure.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -293,6 +294,16 @@ struct ReviewScheduleStatusReport {
     finding_count: u32,
     posted_comment_count: u32,
     total_anchor_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewSchedulePreRunFailureReport {
+    command: String,
+    status: String,
+    health: String,
+    state_dir: String,
+    failure_code: ReviewScheduleFailureCode,
+    error: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1181,6 +1192,16 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         return run_review_schedule_status(status_args);
     }
 
+    match run_review_schedule_invocation(args) {
+        Ok(output) => Ok(output),
+        Err(error) => {
+            write_review_schedule_pre_run_failure_if_possible(args, &error);
+            Err(error)
+        }
+    }
+}
+
+fn run_review_schedule_invocation(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let is_dry_run = options.has_flag("--dry-run");
     let should_execute = options.has_flag("--execute");
@@ -1207,6 +1228,8 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
         field: "--state-dir",
         reason: error.to_string(),
     })?;
+    let pre_run_failure_path = state_dir.join(REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE);
+    let _ = fs::remove_file(&pre_run_failure_path);
     let lock_path = state_dir.join("review-schedule.lock");
     let _lock = ReviewScheduleLock::acquire(&lock_path)?;
     let runs_dir = state_dir.join("runs");
@@ -1306,13 +1329,63 @@ fn run_review_schedule(args: &[String]) -> Result<String> {
     to_json(&report)
 }
 
+fn write_review_schedule_pre_run_failure_if_possible(
+    args: &[String],
+    error: &changebot_core::Error,
+) {
+    let Ok(options) = parse_options(args) else {
+        return;
+    };
+    let Ok(Some(state_dir)) = options.path_value("--state-dir") else {
+        return;
+    };
+    if fs::create_dir_all(&state_dir).is_err() {
+        return;
+    }
+    let report = review_schedule_pre_run_failure_report(&state_dir, error);
+    let path = state_dir.join(REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE);
+    let _ = write_json_file(&path, &report);
+}
+
+fn review_schedule_pre_run_failure_report(
+    state_dir: &Path,
+    error: &changebot_core::Error,
+) -> ReviewSchedulePreRunFailureReport {
+    ReviewSchedulePreRunFailureReport {
+        command: "review-schedule".to_owned(),
+        status: "failed".to_owned(),
+        health: "alert".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        failure_code: review_schedule_pre_run_failure_code(error),
+        error: error.to_string(),
+    }
+}
+
+fn review_schedule_pre_run_failure_code(
+    error: &changebot_core::Error,
+) -> ReviewScheduleFailureCode {
+    match error {
+        changebot_core::Error::InvalidPolicy { field, reason } => {
+            review_schedule_invalid_policy_failure_code(field, reason, false)
+        }
+        changebot_core::Error::CapabilityMismatch { .. } => ReviewScheduleFailureCode::ConfigError,
+        changebot_core::Error::InvalidBound { .. }
+        | changebot_core::Error::BoundExceeded { .. } => ReviewScheduleFailureCode::ConfigError,
+    }
+}
+
 fn run_review_schedule_status(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let state_dir = require_path(&options, "--state-dir")?;
     let format = options.string_value("--format").unwrap_or("json");
     let fail_on_selectors = review_schedule_fail_on_selectors_for_summary(&options)?;
-    let summary = review_schedule_summary_report(&state_dir)?;
-    let status = review_schedule_status_report(&summary, &fail_on_selectors)?;
+    let status = match review_schedule_summary_report(&state_dir) {
+        Ok(summary) => review_schedule_status_report(&summary, &fail_on_selectors)?,
+        Err(summary_error) => {
+            review_schedule_pre_run_failure_status_report(&state_dir, &fail_on_selectors)
+                .map_err(|_pre_run_error| summary_error)?
+        }
+    };
     match format {
         "json" => to_json(&status),
         "text" => Ok(review_schedule_status_text(&status)),
@@ -1359,6 +1432,42 @@ fn review_schedule_status_health(summary: &ReviewScheduleSummaryReport, alerting
         return "degraded".to_owned();
     }
     "ok".to_owned()
+}
+
+fn review_schedule_pre_run_failure_status_report(
+    state_dir: &Path,
+    fail_on_selectors: &[ReviewScheduleFailOnSelector],
+) -> Result<ReviewScheduleStatusReport> {
+    let path = state_dir.join(REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE);
+    let failure: ReviewSchedulePreRunFailureReport = read_json_file(&path)?;
+    let counts = vec![ReviewScheduleFailureCodeCount {
+        failure_code: failure.failure_code,
+        count: 1,
+    }];
+    let is_selected = fail_on_selectors.iter().any(|selector| match selector {
+        ReviewScheduleFailOnSelector::Failed => true,
+        ReviewScheduleFailOnSelector::FailureCode(code) => *code == failure.failure_code,
+    });
+    Ok(ReviewScheduleStatusReport {
+        command: "review-schedule status".to_owned(),
+        state_dir: failure.state_dir,
+        health: "alert".to_owned(),
+        alerting: is_selected || fail_on_selectors.is_empty(),
+        fail_on_selector_count: bounded_u32(fail_on_selectors.len())?,
+        latest_schedule_report_path: path.display().to_string(),
+        latest_rollup_report_path: String::new(),
+        mode: "pre-run-failure".to_owned(),
+        run_count: 0,
+        planned_count: 0,
+        ok_count: 0,
+        failed_count: 1,
+        skipped_count: 0,
+        failure_code_counts: counts,
+        dashboard_count: 0,
+        finding_count: 0,
+        posted_comment_count: 0,
+        total_anchor_count: 0,
+    })
 }
 
 fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
@@ -4512,9 +4621,6 @@ mod tests {
             &state_dir.display().to_string(),
             "--dry-run",
         ]));
-        let _ = fs::remove_file(&config_path);
-        let _ = fs::remove_dir_all(&state_dir);
-
         assert!(matches!(
             result,
             Err(changebot_core::Error::InvalidPolicy {
@@ -4522,6 +4628,36 @@ mod tests {
                 ..
             })
         ));
+        let pre_run_failure_path = state_dir.join(REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE);
+        let pre_run_failure: ReviewSchedulePreRunFailureReport =
+            read_json_file(&pre_run_failure_path)?;
+        assert_eq!(pre_run_failure.status, "failed");
+        assert_eq!(pre_run_failure.health, "alert");
+        assert_eq!(
+            pre_run_failure.failure_code,
+            ReviewScheduleFailureCode::LockContention
+        );
+        let status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--format",
+            "json",
+        ]))?;
+        let status: ReviewScheduleStatusReport =
+            serde_json::from_str(&status_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test_status_json",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(status.health, "alert");
+        assert_eq!(status.mode, "pre-run-failure");
+        assert_eq!(status.failed_count, 1);
+        assert_eq!(status.failure_code_counts.len(), 1);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
         Ok(())
     }
 

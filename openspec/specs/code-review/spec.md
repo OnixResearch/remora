@@ -244,6 +244,14 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - AND it MUST report stable health fields derived from failed runs and configured or explicit fail-on threshold selectors
 - AND it MUST NOT scan retained child run directories, raw provider payloads, raw diffs, provider positions, tokens, or secrets
 
+#### Scenario: Pre-run failure artifact feeds schedule status [r[code-review.scheduled-review-iteration.scenario.pre-run-failure-status]]
+
+- GIVEN `review-schedule --state-dir <dir>` fails before normal schedule report, rollup, and index artifacts are completed
+- WHEN the state directory is known
+- THEN the CLI MUST best-effort write bounded `review-schedule-pre-run-failure.json` with stable `failure_code`, `status`, `health`, and bounded error text
+- AND `review-schedule status --state-dir <dir>` MUST surface that artifact as `health=alert` when the normal index/rollup summary is unavailable
+- AND the artifact and status output MUST NOT include raw provider payloads, raw diffs, provider positions, tokens, or secrets
+
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
 
 - GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
