@@ -146,7 +146,8 @@ that the review repository matches that config, and then publishes supported
 review comments/summaries through the selected provider adapter. GitHub and
 Forgejo/Gitea comments with observed neutral inline anchors publish through
 provider inline review endpoints; provider diff parsing records anchors for
-additions and unchanged context lines, not deletion-only lines. GitHub also maps
+additions, unchanged context lines, and supported deletion-side lines with
+explicit `LEFT`/old-position semantics. GitHub also maps
 explicit multi-line anchor ranges through `start_line` / `start_side` when
 present. Forgejo/Gitea's
 verified inline contract is single-line, so ranged anchors stay on the

@@ -103,9 +103,8 @@ that the review repository matches the configured provider repository, then
 resolves the token and posts bounded authenticated review comments and summaries.
 GitHub comments with neutral inline anchors use the pull-review comment endpoint
 with explicit commit id, path, one-based line, and side. Provider diff parsing
-records neutral anchors for additions and unchanged context lines, while
-deletion-only lines remain summary/fallback-only until old-side semantics are
-modeled explicitly. When a neutral anchor
+records neutral anchors for additions, unchanged context lines, and supported
+left-side deletion lines. When a neutral anchor
 also carries range-start metadata, GitHub maps `start_line` and `start_side`
 into the inline request. Forgejo/Gitea comments with neutral single-line inline
 anchors use the pull-review endpoint with explicit commit id, path, body, and

@@ -1010,6 +1010,7 @@ fn parse_diff_observation_inner(
     let mut total_hunks = 0u32;
     let mut total_added_lines = 0u32;
     let mut total_deleted_lines = 0u32;
+    let mut next_left_line: Option<u32> = None;
     let mut next_right_line: Option<u32> = None;
 
     for line in diff.lines() {
@@ -1032,6 +1033,7 @@ fn parse_diff_observation_inner(
                 bytes: 0,
                 inline_anchors: Vec::new(),
             });
+            next_left_line = None;
             next_right_line = None;
             continue;
         }
@@ -1043,22 +1045,47 @@ fn parse_diff_observation_inner(
             if line.starts_with("@@") {
                 file.hunks = file.hunks.saturating_add(1);
                 total_hunks = total_hunks.saturating_add(1);
+                next_left_line = parse_hunk_left_start(line)?;
                 next_right_line = parse_hunk_right_start(line)?;
             } else if line.starts_with('+') && !line.starts_with("+++") {
                 file.added_lines = file.added_lines.saturating_add(1);
                 total_added_lines = total_added_lines.saturating_add(1);
                 if let (Some(commit_id), Some(line_number)) = (commit_id, next_right_line) {
-                    push_inline_anchor(file, commit_id, line_number, bounds)?;
+                    push_inline_anchor(
+                        file,
+                        commit_id,
+                        line_number,
+                        ReviewInlineSide::Right,
+                        bounds,
+                    )?;
                     next_right_line = Some(line_number.saturating_add(1));
                 }
             } else if line.starts_with('-') && !line.starts_with("---") {
                 file.deleted_lines = file.deleted_lines.saturating_add(1);
                 total_deleted_lines = total_deleted_lines.saturating_add(1);
+                if let (Some(commit_id), Some(line_number)) = (commit_id, next_left_line) {
+                    push_inline_anchor(
+                        file,
+                        commit_id,
+                        line_number,
+                        ReviewInlineSide::Left,
+                        bounds,
+                    )?;
+                    next_left_line = Some(line_number.saturating_add(1));
+                }
             } else if line.starts_with(' ')
-                && let (Some(commit_id), Some(line_number)) = (commit_id, next_right_line)
+                && let (Some(commit_id), Some(left_line_number), Some(right_line_number)) =
+                    (commit_id, next_left_line, next_right_line)
             {
-                push_inline_anchor(file, commit_id, line_number, bounds)?;
-                next_right_line = Some(line_number.saturating_add(1));
+                push_inline_anchor(
+                    file,
+                    commit_id,
+                    right_line_number,
+                    ReviewInlineSide::Right,
+                    bounds,
+                )?;
+                next_left_line = Some(left_line_number.saturating_add(1));
+                next_right_line = Some(right_line_number.saturating_add(1));
             }
         }
     }
@@ -1091,21 +1118,34 @@ fn parse_diff_observation_inner(
     })
 }
 
+fn parse_hunk_left_start(line: &str) -> Result<Option<u32>> {
+    parse_hunk_side_start(line, '-', "left-hand")
+}
+
 fn parse_hunk_right_start(line: &str) -> Result<Option<u32>> {
-    let Some((_left, right_and_rest)) = line.split_once(" +") else {
-        return invalid_policy("review.diff.hunk", "missing right-hand hunk range");
-    };
-    let right = right_and_rest
+    parse_hunk_side_start(line, '+', "right-hand")
+}
+
+fn parse_hunk_side_start(
+    line: &str,
+    side_prefix: char,
+    side_name: &'static str,
+) -> Result<Option<u32>> {
+    let range = line
         .split_whitespace()
-        .next()
-        .ok_or(Error::InvalidPolicy {
+        .find(|part| part.starts_with(side_prefix))
+        .ok_or_else(|| Error::InvalidPolicy {
             field: "review.diff.hunk",
-            reason: "missing right-hand hunk range".to_owned(),
+            reason: format!("missing {side_name} hunk range"),
         })?;
-    let start = right.split(',').next().ok_or(Error::InvalidPolicy {
-        field: "review.diff.hunk",
-        reason: "missing right-hand hunk start".to_owned(),
-    })?;
+    let start = range
+        .trim_start_matches(side_prefix)
+        .split(',')
+        .next()
+        .ok_or_else(|| Error::InvalidPolicy {
+            field: "review.diff.hunk",
+            reason: format!("missing {side_name} hunk start"),
+        })?;
     let value = start.parse::<u32>().map_err(|error| Error::InvalidPolicy {
         field: "review.diff.hunk",
         reason: error.to_string(),
@@ -1113,7 +1153,7 @@ fn parse_hunk_right_start(line: &str) -> Result<Option<u32>> {
     if value == 0 {
         return invalid_policy(
             "review.diff.hunk",
-            "right-hand hunk start must be one-based",
+            &format!("{side_name} hunk start must be one-based"),
         );
     }
     Ok(Some(value))
@@ -1123,6 +1163,7 @@ fn push_inline_anchor(
     file: &mut DiffFileObservation,
     commit_id: &str,
     line_number: u32,
+    side: ReviewInlineSide,
     bounds: RunBounds,
 ) -> Result<()> {
     if file.inline_anchors.len() >= bounds.max_review_comments as usize {
@@ -1137,7 +1178,7 @@ fn push_inline_anchor(
             commit_id: commit_id.to_owned(),
             file_path: file.path.clone(),
             line: line_number,
-            side: ReviewInlineSide::Right,
+            side,
             start_line: None,
             start_side: None,
         });
@@ -1854,6 +1895,33 @@ mod tests {
     }
 
     #[test]
+    fn left_review_comment_anchor_maps_to_github_left_side() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.capabilities.inline_review_comments = true;
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let mut comment = review_comment();
+        comment.inline_anchor = Some(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 2,
+            side: ReviewInlineSide::Left,
+            start_line: None,
+            start_side: None,
+        });
+
+        let request = build_review_comment_request(&config, &comment, &token)
+            .map_err(|error| error.to_string())?;
+        let body: GithubInlineReviewCommentBody =
+            serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
+
+        assert_eq!(body.line, 2);
+        assert_eq!(body.side, "LEFT");
+        assert_eq!(body.start_line, None);
+        assert_eq!(body.start_side, None);
+        Ok(())
+    }
+
+    #[test]
     fn ranged_review_comment_anchor_maps_to_github_start_fields() -> core::result::Result<(), String>
     {
         let mut config = config();
@@ -1897,7 +1965,7 @@ mod tests {
             .first()
             .ok_or_else(|| "expected parsed file".to_owned())?
             .inline_anchors;
-        assert_eq!(anchors.len(), 3);
+        assert_eq!(anchors.len(), 4);
         let first = anchors
             .first()
             .ok_or_else(|| "expected first inline anchor".to_owned())?;
@@ -1907,12 +1975,19 @@ mod tests {
         let third = anchors
             .get(2)
             .ok_or_else(|| "expected third inline anchor".to_owned())?;
+        let fourth = anchors
+            .get(3)
+            .ok_or_else(|| "expected fourth inline anchor".to_owned())?;
         assert_eq!(first.file_path, "src/lib.rs");
         assert_eq!(first.commit_id, "abc123");
         assert_eq!(first.line, 1);
         assert_eq!(first.side, ReviewInlineSide::Right);
         assert_eq!(second.line, 2);
-        assert_eq!(third.line, 3);
+        assert_eq!(second.side, ReviewInlineSide::Right);
+        assert_eq!(third.line, 2);
+        assert_eq!(third.side, ReviewInlineSide::Left);
+        assert_eq!(fourth.line, 3);
+        assert_eq!(fourth.side, ReviewInlineSide::Right);
         Ok(())
     }
 
