@@ -1388,6 +1388,7 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
                 .map_err(|_pre_run_error| summary_error)?
         }
     };
+    enforce_review_schedule_status_fail_on(&status, &fail_on_selectors)?;
     match format {
         "json" => to_json(&status),
         "text" => Ok(review_schedule_status_text(&status)),
@@ -1396,6 +1397,19 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
             "format must be json or text",
         ),
     }
+}
+
+fn enforce_review_schedule_status_fail_on(
+    status: &ReviewScheduleStatusReport,
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> Result<()> {
+    if status.alerting && !selectors.is_empty() {
+        return invalid_policy(
+            "review_schedule.status.fail_on",
+            "review schedule status matched fail-on selector",
+        );
+    }
+    Ok(())
 }
 
 fn review_schedule_status_report(
@@ -4667,7 +4681,7 @@ mod tests {
         assert_eq!(status.failed_count, 1);
         assert_eq!(status.pre_run_failure_count, 1);
         assert_eq!(status.failure_code_counts.len(), 1);
-        let pre_run_status_output = run_cli(&string_args(&[
+        let pre_run_status_result = run_cli(&string_args(&[
             "review-schedule",
             "status",
             "--state-dir",
@@ -4676,10 +4690,14 @@ mod tests {
             "text",
             "--fail-on",
             "pre_run_failure",
-        ]))?;
-        assert!(pre_run_status_output.contains("health=alert"));
-        assert!(pre_run_status_output.contains("alerting=true"));
-        assert!(pre_run_status_output.contains("pre_run_failures=1"));
+        ]));
+        assert!(matches!(
+            pre_run_status_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.status.fail_on",
+                ..
+            })
+        ));
         let _ = fs::remove_file(&config_path);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
@@ -5358,24 +5376,21 @@ mod tests {
         assert_eq!(status.failed_count, 1);
         assert_eq!(status.pre_run_failure_count, 0);
         assert_eq!(status.fail_on_selector_count, 0);
-        let alert_status_output = run_cli(&string_args(&[
+        let alert_status_result = run_cli(&string_args(&[
             "review-schedule",
             "status",
             "--state-dir",
             &state_dir.display().to_string(),
             "--fail-on",
             "child_review_failure",
-        ]))?;
-        let alert_status: ReviewScheduleStatusReport = serde_json::from_str(&alert_status_output)
-            .map_err(|error| {
-            changebot_core::Error::InvalidPolicy {
-                field: "test.alert_status_json",
-                reason: error.to_string(),
-            }
-        })?;
-        assert_eq!(alert_status.health, "alert");
-        assert!(alert_status.alerting);
-        assert_eq!(alert_status.fail_on_selector_count, 1);
+        ]));
+        assert!(matches!(
+            alert_status_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.status.fail_on",
+                ..
+            })
+        ));
         let text_status_output = run_cli(&string_args(&[
             "review-schedule",
             "status",
@@ -5383,12 +5398,10 @@ mod tests {
             &state_dir.display().to_string(),
             "--format",
             "text",
-            "--fail-on",
-            "child_review_failure",
         ]))?;
         assert!(text_status_output.contains("review-schedule status"));
-        assert!(text_status_output.contains("health=alert"));
-        assert!(text_status_output.contains("alerting=true"));
+        assert!(text_status_output.contains("health=degraded"));
+        assert!(text_status_output.contains("alerting=false"));
         assert!(text_status_output.contains("pre_run_failures=0"));
         let mut default_fail_on_config = sample_schedule_config();
         default_fail_on_config.schedule.summary_fail_on = vec!["child_review_failure".to_owned()];
@@ -5411,23 +5424,21 @@ mod tests {
                 ..
             })
         ));
-        let configured_status_output = run_cli(&string_args(&[
+        let configured_status_result = run_cli(&string_args(&[
             "review-schedule",
             "status",
             "--state-dir",
             &state_dir.display().to_string(),
             "--config",
             &config_path.display().to_string(),
-        ]))?;
-        let configured_status: ReviewScheduleStatusReport =
-            serde_json::from_str(&configured_status_output).map_err(|error| {
-                changebot_core::Error::InvalidPolicy {
-                    field: "test.configured_status_json",
-                    reason: error.to_string(),
-                }
-            })?;
-        assert_eq!(configured_status.health, "alert");
-        assert!(configured_status.alerting);
+        ]));
+        assert!(matches!(
+            configured_status_result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.status.fail_on",
+                ..
+            })
+        ));
         let configured_override_output = run_cli(&string_args(&[
             "review-schedule",
             "summarize",

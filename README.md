@@ -145,9 +145,9 @@ and latest rollup-derived summary data, then emits compact health JSON/text
 without scanning child run directories; if the normal index is unavailable, it
 can surface bounded `review-schedule-pre-run-failure.json` setup failure evidence
 from the state directory with `pre_run_failure_count=1`. `--fail-on failed`,
-`--fail-on pre_run_failure`, or `--fail-on <failure_code>` makes summarize exit nonzero when selected outcomes are present,
+`--fail-on pre_run_failure`, or `--fail-on <failure_code>` makes summarize or status exit nonzero when selected outcomes are present,
 so cron can gate on classified outcomes without custom JSON parsing. Status uses
-the same selectors to report `health=alert` without forcing a nonzero exit. `review-schedule summarize --config <operator-config.json>` uses configured `schedule.summary_fail_on` and per-repository `schedule.repositories[].summary_fail_on` defaults when explicit CLI `--fail-on` selectors are absent; explicit CLI selectors override config defaults. Schedule reports, rollups, and summaries include bounded
+the same selectors to report `health=alert` and to fail closed when selectors match. `review-schedule summarize --config <operator-config.json>` uses configured `schedule.summary_fail_on` and per-repository `schedule.repositories[].summary_fail_on` defaults when explicit CLI `--fail-on` selectors are absent; explicit CLI selectors override config defaults. Schedule reports, rollups, and summaries include bounded
 `failure_code_counts` rows for `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`, allowing cron alerts to
 route without parsing human error text. A copyable cron/operator sequence with

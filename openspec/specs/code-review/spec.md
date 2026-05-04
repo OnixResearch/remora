@@ -250,7 +250,7 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - WHEN the state directory is known
 - THEN the CLI MUST best-effort write bounded `review-schedule-pre-run-failure.json` with stable `failure_code`, `status`, `health`, and bounded error text
 - AND `review-schedule status --state-dir <dir>` MUST surface that artifact as `health=alert` when the normal index/rollup summary is unavailable
-- AND status output MUST include bounded `pre_run_failure_count` and MUST allow `--fail-on pre_run_failure` to mark setup-failure status as alerting
+- AND status output MUST include bounded `pre_run_failure_count` and MUST allow `--fail-on pre_run_failure` to mark setup-failure status as alerting and return nonzero for cron gating
 - AND the artifact and status output MUST NOT include raw provider payloads, raw diffs, provider positions, tokens, or secrets
 
 #### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
