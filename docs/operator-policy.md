@@ -164,8 +164,9 @@ points dashboards at the latest schedule report and rollup while retaining only
 bounded rollup history. `review-schedule summarize --state-dir <dir>` reads that
 index plus the latest rollup and emits bounded JSON by default, or one-line text
 with `--format text`; it does not scan `runs/` or read child provider artifacts.
-Retention removes only excess child directories
-under `runs/` and records removed paths.
+See `docs/examples/review-schedule-cron.md` for a copyable cron sequence, stable
+artifact paths, and failure/alert behavior. Retention removes only excess child
+directories under `runs/` and records removed paths.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
 
