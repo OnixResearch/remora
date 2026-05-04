@@ -90,6 +90,7 @@ in
 let ScheduleSummaryFailOnSelector =
   std.contract.any_of [
     (std.contract.from_predicate (fun value => value == "failed")),
+    (std.contract.from_predicate (fun value => value == "pre_run_failure")),
     (std.contract.from_predicate (fun value => value == "config_error")),
     (std.contract.from_predicate (fun value => value == "lock_contention")),
     (std.contract.from_predicate (fun value => value == "provider_failure")),

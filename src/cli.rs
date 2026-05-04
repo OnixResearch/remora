@@ -289,6 +289,7 @@ struct ReviewScheduleStatusReport {
     ok_count: u32,
     failed_count: u32,
     skipped_count: u32,
+    pre_run_failure_count: u32,
     failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
     dashboard_count: u32,
     finding_count: u32,
@@ -319,6 +320,7 @@ enum ReviewScheduleFailureCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReviewScheduleFailOnSelector {
     Failed,
+    PreRunFailure,
     FailureCode(ReviewScheduleFailureCode),
 }
 
@@ -1416,6 +1418,7 @@ fn review_schedule_status_report(
         ok_count: summary.ok_count,
         failed_count: summary.failed_count,
         skipped_count: summary.skipped_count,
+        pre_run_failure_count: 0,
         failure_code_counts: summary.failure_code_counts.clone(),
         dashboard_count: summary.dashboard_count,
         finding_count: summary.finding_count,
@@ -1446,6 +1449,7 @@ fn review_schedule_pre_run_failure_status_report(
     }];
     let is_selected = fail_on_selectors.iter().any(|selector| match selector {
         ReviewScheduleFailOnSelector::Failed => true,
+        ReviewScheduleFailOnSelector::PreRunFailure => true,
         ReviewScheduleFailOnSelector::FailureCode(code) => *code == failure.failure_code,
     });
     Ok(ReviewScheduleStatusReport {
@@ -1462,6 +1466,7 @@ fn review_schedule_pre_run_failure_status_report(
         ok_count: 0,
         failed_count: 1,
         skipped_count: 0,
+        pre_run_failure_count: 1,
         failure_code_counts: counts,
         dashboard_count: 0,
         finding_count: 0,
@@ -1472,7 +1477,7 @@ fn review_schedule_pre_run_failure_status_report(
 
 fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
     format!(
-        "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
+        "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} pre_run_failures={pre_run_failures} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
         health = status.health,
         alerting = status.alerting,
         runs = status.run_count,
@@ -1480,6 +1485,7 @@ fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
         failed = status.failed_count,
         planned = status.planned_count,
         skipped = status.skipped_count,
+        pre_run_failures = status.pre_run_failure_count,
         failure_codes = status.failure_code_counts.len(),
         dashboards = status.dashboard_count,
         findings = status.finding_count,
@@ -1643,6 +1649,7 @@ fn parse_review_schedule_fail_on_selector(
 ) -> Result<ReviewScheduleFailOnSelector> {
     match raw_selector {
         "failed" => Ok(ReviewScheduleFailOnSelector::Failed),
+        "pre_run_failure" => Ok(ReviewScheduleFailOnSelector::PreRunFailure),
         "config_error" => Ok(ReviewScheduleFailOnSelector::FailureCode(
             ReviewScheduleFailureCode::ConfigError,
         )),
@@ -1698,6 +1705,7 @@ fn review_schedule_fail_on_selector_matches(
 ) -> bool {
     match selector {
         ReviewScheduleFailOnSelector::Failed => summary.failed_count > 0,
+        ReviewScheduleFailOnSelector::PreRunFailure => false,
         ReviewScheduleFailOnSelector::FailureCode(failure_code) => summary
             .failure_code_counts
             .iter()
@@ -1708,6 +1716,7 @@ fn review_schedule_fail_on_selector_matches(
 fn review_schedule_fail_on_selector_name(selector: ReviewScheduleFailOnSelector) -> &'static str {
     match selector {
         ReviewScheduleFailOnSelector::Failed => "failed",
+        ReviewScheduleFailOnSelector::PreRunFailure => "pre_run_failure",
         ReviewScheduleFailOnSelector::FailureCode(failure_code) => {
             review_schedule_failure_code_name(failure_code)
         }
@@ -4653,9 +4662,24 @@ mod tests {
                 }
             })?;
         assert_eq!(status.health, "alert");
+        assert!(status.alerting);
         assert_eq!(status.mode, "pre-run-failure");
         assert_eq!(status.failed_count, 1);
+        assert_eq!(status.pre_run_failure_count, 1);
         assert_eq!(status.failure_code_counts.len(), 1);
+        let pre_run_status_output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--format",
+            "text",
+            "--fail-on",
+            "pre_run_failure",
+        ]))?;
+        assert!(pre_run_status_output.contains("health=alert"));
+        assert!(pre_run_status_output.contains("alerting=true"));
+        assert!(pre_run_status_output.contains("pre_run_failures=1"));
         let _ = fs::remove_file(&config_path);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
@@ -5332,6 +5356,7 @@ mod tests {
         assert_eq!(status.health, "degraded");
         assert!(!status.alerting);
         assert_eq!(status.failed_count, 1);
+        assert_eq!(status.pre_run_failure_count, 0);
         assert_eq!(status.fail_on_selector_count, 0);
         let alert_status_output = run_cli(&string_args(&[
             "review-schedule",
@@ -5364,6 +5389,7 @@ mod tests {
         assert!(text_status_output.contains("review-schedule status"));
         assert!(text_status_output.contains("health=alert"));
         assert!(text_status_output.contains("alerting=true"));
+        assert!(text_status_output.contains("pre_run_failures=0"));
         let mut default_fail_on_config = sample_schedule_config();
         default_fail_on_config.schedule.summary_fail_on = vec!["child_review_failure".to_owned()];
         let config_path = write_temp_json(
