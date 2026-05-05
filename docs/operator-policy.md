@@ -301,7 +301,7 @@ pipeline configs before execution:
 changebot config lint --kind extraction-radar --input /var/lib/changebot/extraction-radar/project-set/extraction-radar-config.json
 changebot config lint --kind tigerstyle-radar --input /var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-radar-config.json
 changebot config lint --kind external-analysis --input /var/lib/changebot/external/vericoder-trajectory/external-analysis-config.json
-changebot config lint --kind radar-correlate --input /var/lib/changebot/radar-correlation/project-set/radar-correlation-config.json
+changebot config lint --kind radar-correlate --input /var/lib/changebot/radar-correlation/project-set/radar-correlation-config.json --output /var/lib/changebot/radar-correlation/project-set/config-lint-report.json
 ```
 
 Linting is read-only: it uses the same typed Rust deserialization, bounds, and
@@ -311,11 +311,15 @@ named by the selected config to catch missing files and handoff-kind mismatches.
 artifacts, `changebot.tigerstyle-findings.v1` Tiger Style artifacts, and either
 validated `changebot.external-analysis.v1` artifacts or valid
 `external-analysis-report.json` summaries whose listed normalized artifacts also
-validate. It returns bounded JSON on success and fails closed on stale Tiger
-Style keys such as `fail_on_error_count` / `fail_on_warning_count` without
-running scanners, tools, reasoning backends, or correlation. Operators can then
-tune the generated policy/bounds fields before running `changebot radar-correlate
---config ...`, or write the same shape by hand:
+validate. On success it returns bounded JSON and optionally writes it to
+`--output`; on failure with `--output`, it writes a `status=error` report before
+returning nonzero. Failure reports include stable diagnostic `code`, `field`,
+`artifact_role`, optional `path`, `severity`, and `message` fields, enabling
+cron/status routing for `artifact_kind_mismatch`, `artifact_path_unavailable`,
+`stale_policy_field`, and other validation families without parsing human error
+strings. Operators can then tune the generated policy/bounds fields before
+running `changebot radar-correlate --config ...`, or write the same shape by
+hand:
 
 ```json
 {

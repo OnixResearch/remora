@@ -354,7 +354,7 @@ Changebot MUST provide a scheduler-friendly `tigerstyle-radar sample` command th
 
 ### Requirement: Radar config lint [r[hermes-orchestration.radar-config-lint]]
 
-Changebot MUST expose a read-only config lint command for radar pipeline configuration JSON so operators can validate existing configs and their explicit artifact handoffs before running effectful pipeline stages.
+Changebot MUST expose a read-only config lint command for radar pipeline configuration JSON so operators can validate existing configs, their explicit artifact handoffs, and bounded machine-readable diagnostics before running effectful pipeline stages.
 
 #### Scenario: Valid radar pipeline configs pass lint [r[hermes-orchestration.radar-config-lint.scenario.valid-configs]]
 
@@ -363,7 +363,7 @@ Changebot MUST expose a read-only config lint command for radar pipeline configu
 - WHEN the operator runs `changebot config lint --kind <kind> --input <config.json>` for each supported kind
 - THEN Changebot MUST deserialize and validate the config using the corresponding runtime bounds and policy validation
 - AND it MUST read only the explicit artifact paths named by the selected config to validate path existence, size bounds, and artifact kind/schema compatibility
-- AND it MUST return a bounded JSON report containing the command, kind, input path, status, and diagnostic count
+- AND it MUST return a bounded JSON report containing the command, kind, input path, status, diagnostic count, and structured diagnostic array
 - AND it MUST NOT run scanners, Tiger Style, external analysis tools, reasoning backends, radar correlation, provider calls, or repository mutations
 
 #### Scenario: Stale Tiger Style policy fails closed [r[hermes-orchestration.radar-config-lint.scenario.stale-tigerstyle-policy]]
@@ -376,10 +376,11 @@ Changebot MUST expose a read-only config lint command for radar pipeline configu
 #### Scenario: Artifact kind mismatch fails closed [r[hermes-orchestration.radar-config-lint.scenario.artifact-kind-mismatch]]
 
 - GIVEN a syntactically valid radar pipeline config whose explicit artifact path points at the wrong handoff kind, an unsupported schema, a missing file, or an import report that references invalid normalized artifacts
-- WHEN the operator runs `changebot config lint --kind <kind> --input <config.json>`
+- WHEN the operator runs `changebot config lint --kind <kind> --input <config.json> --output <report.json>`
 - THEN Changebot MUST fail closed through a bounded typed validation error before running any pipeline stage
-- AND the diagnostic MUST identify the mismatched config field or artifact role
-- AND the command MUST NOT infer replacement paths from ambient state or mutate any source, state, or provider artifact
+- AND it MUST persist a bounded JSON report with `status=error`, `diagnostic_count`, and at least one diagnostic containing stable `code`, `field`, `artifact_role`, optional `path`, and human `message` fields
+- AND the diagnostic MUST identify the mismatched config field or artifact role without requiring operators to parse human prose
+- AND the command MUST NOT infer replacement paths from ambient state or mutate any source, state, or provider artifact other than the explicit report output path
 
 #### Scenario: Unsupported kind fails closed [r[hermes-orchestration.radar-config-lint.scenario.unsupported-kind]]
 

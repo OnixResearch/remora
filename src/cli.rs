@@ -461,7 +461,17 @@ struct ConfigLintReport {
     kind: String,
     status: String,
     diagnostic_count: u32,
-    diagnostics: Vec<String>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ConfigLintDiagnostic {
+    code: String,
+    severity: String,
+    field: String,
+    artifact_role: Option<String>,
+    path: Option<String>,
+    message: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6246,18 +6256,116 @@ fn run_config(args: &[String]) -> Result<String> {
 fn run_config_lint(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let input_path = require_path(&options, "--input")?;
+    let output_path = options.path_value("--output")?;
     let kind = parse_config_lint_kind(require_string(&options, "--kind")?)?;
-    lint_config_file(kind, &input_path)?;
-    let report = ConfigLintReport {
+    match lint_config_file(kind, &input_path) {
+        Ok(()) => {
+            let report = config_lint_report(kind, &input_path, "ok", Vec::new())?;
+            if let Some(path) = &output_path {
+                write_json_file(path, &report)?;
+            }
+            to_json(&report)
+        }
+        Err(error) => {
+            let diagnostics = vec![config_lint_diagnostic_from_error(&error)];
+            let report = config_lint_report(kind, &input_path, "error", diagnostics)?;
+            if let Some(path) = &output_path {
+                write_json_file(path, &report)?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn config_lint_report(
+    kind: ConfigLintKind,
+    input_path: &Path,
+    status: &str,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+) -> Result<ConfigLintReport> {
+    Ok(ConfigLintReport {
         command: "config lint".to_owned(),
         mode: "read-only".to_owned(),
         input_path: input_path.display().to_string(),
         kind: kind.as_str().to_owned(),
-        status: "ok".to_owned(),
-        diagnostic_count: 0,
-        diagnostics: Vec::new(),
+        status: status.to_owned(),
+        diagnostic_count: bounded_u32(diagnostics.len())?,
+        diagnostics,
+    })
+}
+
+fn config_lint_diagnostic_from_error(error: &changebot_core::Error) -> ConfigLintDiagnostic {
+    let (field, message) = match error {
+        changebot_core::Error::InvalidPolicy { field, reason } => (*field, reason.clone()),
+        changebot_core::Error::InvalidBound { field } => {
+            (*field, "bound value must be greater than zero".to_owned())
+        }
+        changebot_core::Error::BoundExceeded { field, actual, max } => (
+            *field,
+            format!("bound exceeded: actual {actual} is greater than max {max}"),
+        ),
+        changebot_core::Error::CapabilityMismatch { capability } => {
+            (*capability, "selected capability is unsupported".to_owned())
+        }
     };
-    to_json(&report)
+    ConfigLintDiagnostic {
+        code: config_lint_diagnostic_code(field, &message).to_owned(),
+        severity: "error".to_owned(),
+        field: field.to_owned(),
+        artifact_role: config_lint_artifact_role(field).map(str::to_owned),
+        path: extract_backtick_path(&message),
+        message,
+    }
+}
+
+fn config_lint_diagnostic_code(field: &str, message: &str) -> &'static str {
+    if message.contains("artifact kind mismatch") {
+        "artifact_kind_mismatch"
+    } else if message.contains("path unavailable") {
+        "artifact_path_unavailable"
+    } else if message.contains("expected file") {
+        "artifact_path_not_file"
+    } else if message.contains("stale Tiger Style policy field") {
+        "stale_policy_field"
+    } else if message.contains("unsupported") {
+        "unsupported_value"
+    } else if message.contains("bound exceeded") || field.contains("max_") {
+        "bounds_violation"
+    } else {
+        "validation_error"
+    }
+}
+
+fn config_lint_artifact_role(field: &str) -> Option<&'static str> {
+    if field.contains("extraction_candidates_path") {
+        Some("extraction_candidates")
+    } else if field.contains("tigerstyle.path") {
+        Some("tigerstyle_findings")
+    } else if field.contains("external_analysis.report_artifact_path") {
+        Some("external_analysis_report_artifact")
+    } else if field.contains("external_analysis.report") {
+        Some("external_analysis_report")
+    } else if field.contains("external_analysis") {
+        Some("external_analysis")
+    } else if field.contains("scanner_output_path") {
+        Some("scanner_output")
+    } else if field.contains("fixture_path") {
+        Some("tigerstyle_fixture")
+    } else if field.contains("repository_root") {
+        Some("repository_root")
+    } else {
+        None
+    }
+}
+
+fn extract_backtick_path(message: &str) -> Option<String> {
+    let (_, rest) = message.split_once('`')?;
+    let (path, _) = rest.split_once('`')?;
+    if path.is_empty() {
+        None
+    } else {
+        Some(path.to_owned())
+    }
 }
 
 fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
@@ -7148,7 +7256,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -8433,6 +8541,7 @@ mod tests {
             .to_string();
         write_json_file(&radar_config_path, &config)?;
 
+        let report_path = root.join("config-lint-mismatch-report.json");
         let lint_result = run_cli(&string_args(&[
             "config",
             "lint",
@@ -8440,6 +8549,8 @@ mod tests {
             "radar-correlate",
             "--input",
             &radar_config_path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
         ]));
         let Err(error) = lint_result else {
             return invalid_policy(
@@ -8450,6 +8561,32 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("artifact kind mismatch"));
         assert!(message.contains("changebot.extraction-candidates.v1"));
+        let report: ConfigLintReport = read_json_file(&report_path)?;
+        assert_eq!(report.status, "error");
+        assert_eq!(report.diagnostic_count, 1);
+        let diagnostic =
+            report
+                .diagnostics
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.config_lint_diagnostic",
+                    reason: "expected structured diagnostic".to_owned(),
+                })?;
+        assert_eq!(diagnostic.code, "artifact_kind_mismatch");
+        assert_eq!(
+            diagnostic.field,
+            "radar_correlation.extraction_candidates_path"
+        );
+        assert_eq!(
+            diagnostic.artifact_role.as_deref(),
+            Some("extraction_candidates")
+        );
+        let expected_path = root
+            .join("state/tigerstyle/tigerstyle-findings.json")
+            .display()
+            .to_string();
+        assert_eq!(diagnostic.path.as_deref(), Some(expected_path.as_str()));
+        assert!(diagnostic.message.contains("artifact kind mismatch"));
         Ok(())
     }
 

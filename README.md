@@ -206,11 +206,16 @@ candidates to be `changebot.extraction-candidates.v1`, Tiger Style findings to
 be `changebot.tigerstyle-findings.v1`, and external-analysis handoffs to be
 either validated `changebot.external-analysis.v1` artifacts or valid
 `external-analysis-report.json` summaries whose listed artifacts also validate.
-It returns a bounded JSON `status=ok` report on success, and fails closed on
-stale fields such as Tiger Style `fail_on_error_count` /
-`fail_on_warning_count` before running scanners, tools, reasoning backends, or
-radar correlation. For fully custom policies, the same config shape can be
-written by hand:
+It returns a bounded JSON `status=ok` report on success. When `--output <path>`
+is provided, lint persists the same report for success or a `status=error`
+report before returning nonzero on failure. Error reports include stable
+structured diagnostics with `code`, `field`, `artifact_role`, optional `path`,
+`severity`, and `message` fields so operators can route issues such as
+`artifact_kind_mismatch`, `artifact_path_unavailable`, and `stale_policy_field`
+without parsing prose. Lint still fails closed on stale fields such as Tiger
+Style `fail_on_error_count` / `fail_on_warning_count` before running scanners,
+tools, reasoning backends, or radar correlation. For fully custom policies, the
+same config shape can be written by hand:
 
 ```json
 {
