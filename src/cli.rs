@@ -13,8 +13,8 @@ use changebot_core::{
     RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
     ReviewSummaryDraft, RunBounds, SideEffectKind, SideEffectReceipt, StintOutcome,
     TigerstyleAlertStatus, TigerstyleFinding, TigerstyleQualityReport, TigerstyleRadarBounds,
-    TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
-    plan_code_review_run, plan_update_run,
+    TigerstyleRolloutProfile, TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy,
+    VerifiedCommitReceipt, plan_code_review_run, plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -276,6 +276,14 @@ struct TigerstyleRadarOrchestrationReport {
     reasoning_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarSampleReport {
+    command: String,
+    mode: String,
+    output_path: Option<String>,
+    sample: TigerstyleRadarConfigFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1701,6 +1709,14 @@ fn add_extraction_exclusion_count(
 }
 
 fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "sample") {
+        let sample_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing tigerstyle-radar sample arguments".to_owned(),
+        })?;
+        return run_tigerstyle_radar_sample(sample_args);
+    }
+
     let options = parse_options(args)?;
     let config_path = require_path(&options, "--config")?;
     let state_dir = require_path(&options, "--state-dir")?;
@@ -1813,6 +1829,103 @@ fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
         stages,
     };
     to_json(&report)
+}
+
+fn run_tigerstyle_radar_sample(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config = tigerstyle_radar_sample_from_options(&options)?;
+    validate_tigerstyle_radar_sample(&config)?;
+    if let Some(output_path) = options.path_value("--output")? {
+        write_json_file(&output_path, &config)?;
+        let report = TigerstyleRadarSampleReport {
+            command: "tigerstyle-radar sample".to_owned(),
+            mode: "write".to_owned(),
+            output_path: Some(output_path.display().to_string()),
+            sample: config,
+        };
+        to_json(&report)
+    } else {
+        to_json(&config)
+    }
+}
+
+fn tigerstyle_radar_sample_from_options(
+    options: &ParsedOptions<'_>,
+) -> Result<TigerstyleRadarConfigFile> {
+    let repository_root = require_path(options, "--repository-root")?
+        .display()
+        .to_string();
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &repository_root)?;
+    let fixture_path = options
+        .path_value("--fixture-path")?
+        .map(|path| path.display().to_string());
+    if let Some(path) = &fixture_path {
+        validate_non_empty_cli("tigerstyle_radar.fixture_path", path)?;
+    }
+    let tool_version = options.string_value("--tool-version").map(str::to_owned);
+    if let Some(version) = &tool_version {
+        validate_non_empty_cli("tigerstyle_radar.tool_version", version)?;
+    }
+    let profile = tigerstyle_profile_from_sample_option(
+        options.string_value("--profile").unwrap_or("BoundaryFirst"),
+    )?;
+    let policy = TigerstyleThresholdPolicy {
+        profile,
+        max_error_findings: options.u32_value("--max-error-findings")?.unwrap_or(1),
+        max_warning_findings: options.u32_value("--max-warning-findings")?.unwrap_or(3),
+        fail_on_tool_failure: options.has_flag("--fail-on-tool-failure"),
+    };
+    Ok(TigerstyleRadarConfigFile {
+        repository_root,
+        fixture_path,
+        tool_version,
+        command_args: Some(vec![
+            "cargo".to_owned(),
+            "tigerstyle".to_owned(),
+            "check".to_owned(),
+            "--output-format".to_owned(),
+            "json".to_owned(),
+        ]),
+        policy: Some(policy),
+        bounds: Some(TigerstyleRadarBounds::conservative_default()),
+        reasoning_bounds: Some(RunBounds::conservative_default()),
+    })
+}
+
+fn validate_tigerstyle_radar_sample(config: &TigerstyleRadarConfigFile) -> Result<()> {
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &config.repository_root)?;
+    if let Some(fixture_path) = &config.fixture_path {
+        validate_non_empty_cli("tigerstyle_radar.fixture_path", fixture_path)?;
+    }
+    if let Some(tool_version) = &config.tool_version {
+        validate_non_empty_cli("tigerstyle_radar.tool_version", tool_version)?;
+    }
+    config
+        .bounds
+        .unwrap_or_else(TigerstyleRadarBounds::conservative_default)
+        .validate()?;
+    config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default)
+        .validate()?;
+    Ok(())
+}
+
+fn tigerstyle_profile_from_sample_option(value: &str) -> Result<TigerstyleRolloutProfile> {
+    match value {
+        "Smoke" | "smoke" => Ok(TigerstyleRolloutProfile::Smoke),
+        "BoundaryFirst" | "boundary-first" | "boundary_first" => {
+            Ok(TigerstyleRolloutProfile::BoundaryFirst)
+        }
+        "InventoryOnly" | "inventory-only" | "inventory_only" => {
+            Ok(TigerstyleRolloutProfile::InventoryOnly)
+        }
+        "HardGate" | "hard-gate" | "hard_gate" => Ok(TigerstyleRolloutProfile::HardGate),
+        _ => invalid_policy(
+            "--profile",
+            format!("unsupported Tiger Style profile `{value}`"),
+        ),
+    }
 }
 
 fn tigerstyle_radar_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
@@ -5733,7 +5846,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -6180,6 +6293,7 @@ mod tests {
         assert!(output.contains("review-orchestrate --config"));
         assert!(output.contains("extraction-radar --config"));
         assert!(output.contains("tigerstyle-radar --config"));
+        assert!(output.contains("tigerstyle-radar sample"));
         assert!(output.contains("radar-correlate --config"));
         assert!(output.contains("radar-correlate sample"));
         assert!(output.contains("external-analysis --config"));
@@ -6640,6 +6754,135 @@ mod tests {
         assert_eq!(dashboard.error_count, 1);
         assert_eq!(dashboard.warning_count, 1);
         assert_eq!(dashboard.source_artifact_paths.len(), 3);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    #[test]
+    fn tigerstyle_radar_sample_stdout_emits_valid_config() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-tigerstyle-sample-root");
+        let fixture_path = root.join("tigerstyle.ndjson");
+        let output = run_cli(&string_args(&[
+            "tigerstyle-radar",
+            "sample",
+            "--repository-root",
+            &root.display().to_string(),
+            "--fixture-path",
+            &fixture_path.display().to_string(),
+            "--profile",
+            "boundary-first",
+            "--max-error-findings",
+            "1",
+            "--max-warning-findings",
+            "3",
+            "--fail-on-tool-failure",
+        ]))?;
+        let config: TigerstyleRadarConfigFile = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.tigerstyle_sample_stdout",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(config.repository_root, root.display().to_string());
+        assert_eq!(
+            config.fixture_path,
+            Some(fixture_path.display().to_string())
+        );
+        assert_eq!(
+            config.policy,
+            Some(TigerstyleThresholdPolicy {
+                profile: TigerstyleRolloutProfile::BoundaryFirst,
+                max_error_findings: 1,
+                max_warning_findings: 3,
+                fail_on_tool_failure: true,
+            })
+        );
+        assert_eq!(
+            config.command_args,
+            Some(vec![
+                "cargo".to_owned(),
+                "tigerstyle".to_owned(),
+                "check".to_owned(),
+                "--output-format".to_owned(),
+                "json".to_owned(),
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tigerstyle_radar_sample_output_file_round_trips_into_tigerstyle_radar() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-tigerstyle-sample-roundtrip-root");
+        let state_dir = std::env::temp_dir().join("changebot-tigerstyle-sample-roundtrip-state");
+        let config_path = std::env::temp_dir().join("changebot-tigerstyle-sample-config.json");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        fs::create_dir_all(root.join("src")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.root",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.source",
+                reason: error.to_string(),
+            }
+        })?;
+        let fixture_path = root.join("tigerstyle.ndjson");
+        fs::write(&fixture_path, tigerstyle_fixture_ndjson()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.fixture",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let sample_output = run_cli(&string_args(&[
+            "tigerstyle-radar",
+            "sample",
+            "--repository-root",
+            &root.display().to_string(),
+            "--fixture-path",
+            &fixture_path.display().to_string(),
+            "--profile",
+            "BoundaryFirst",
+            "--max-error-findings",
+            "1",
+            "--max-warning-findings",
+            "3",
+            "--output",
+            &config_path.display().to_string(),
+        ]))?;
+        let sample_report: TigerstyleRadarSampleReport = serde_json::from_str(&sample_output)
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test.tigerstyle_sample_report",
+                reason: error.to_string(),
+            })?;
+        assert_eq!(sample_report.command, "tigerstyle-radar sample");
+        assert_eq!(
+            sample_report.output_path,
+            Some(config_path.display().to_string())
+        );
+        assert!(config_path.is_file());
+
+        let radar_output = run_cli(&string_args(&[
+            "tigerstyle-radar",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let radar_report: TigerstyleRadarOrchestrationReport = serde_json::from_str(&radar_output)
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test.tigerstyle_radar_output",
+                reason: error.to_string(),
+            })?;
+        assert_eq!(radar_report.command, "tigerstyle-radar");
+        assert!(state_dir.join("tigerstyle-findings.json").is_file());
+
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);

@@ -184,13 +184,26 @@ report-only artifacts under `--state-dir`: `external-analysis-input.json` and
 observation, diagnostic, and source-artifact counts for operator routing.
 
 Use `changebot tigerstyle-radar` when an operator wants a report-only Tiger Style
-quality-policy lane for an explicit repository. The command can consume saved
-fixture-compatible NDJSON from `../tigerstyle/` experiments via `fixture_path`, or
-run an installed Cargo subcommand from `repository_root` with explicit
-`command_args` such as `["cargo", "tigerstyle", "check", "--output-format", "json"]`.
-If no command is supplied, operators should install/wire the Tiger Style cargo
-subcommand in the scheduler environment rather than relying on ambient checkout
-state. The config records an explicit rollout policy:
+quality-policy lane for an explicit repository. Generate a conservative config
+from explicit scheduler paths to avoid hand-authored enum/threshold drift:
+
+```bash
+changebot tigerstyle-radar sample \
+  --repository-root /path/to/repo \
+  --profile BoundaryFirst \
+  --max-error-findings 1 \
+  --max-warning-findings 3 \
+  --fail-on-tool-failure \
+  --output /var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-radar-config.json
+```
+
+The sample command does not read repositories or fixtures, invoke Tiger Style,
+inspect credentials, infer remotes, or mutate files outside `--output`. The
+resulting config can consume saved fixture-compatible NDJSON from `../tigerstyle/`
+experiments via `fixture_path`, or run an installed Cargo subcommand from
+`repository_root` with explicit `command_args` such as `["cargo", "tigerstyle",
+"check", "--output-format", "json"]`. The config records an explicit rollout
+policy:
 
 ```json
 {
@@ -201,11 +214,11 @@ state. The config records an explicit rollout policy:
   "policy": {
     "profile": "BoundaryFirst",
     "max_error_findings": 1,
-    "max_warning_findings": 32,
+    "max_warning_findings": 3,
     "fail_on_tool_failure": true
   },
-  "bounds": null,
-  "reasoning_bounds": null
+  "bounds": { "max_findings": 256, "max_aggregates": 64, "max_path_bytes": 256, "max_text_bytes": 256, "max_command_args": 32, "max_stdout_bytes": 65536, "max_stderr_bytes": 16384 },
+  "reasoning_bounds": { "max_repositories": 16, "max_manifests": 64, "max_candidates": 128, "max_update_batch_size": 4, "max_retry_attempts": 2, "max_repair_attempts": 1, "max_release_note_context_bytes": 65536, "max_generated_diff_bytes": 524288, "max_review_files": 64, "max_review_hunks": 256, "max_review_lines": 4096, "max_review_comments": 32, "max_ci_log_context_bytes": 65536, "max_queued_change_requests": 16 }
 }
 ```
 

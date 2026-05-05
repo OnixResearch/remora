@@ -113,9 +113,25 @@ schemas/tool kinds/mutation claims/unbounded snippets, and never invokes
 Vericoder or depends on Vericoder runtime crates.
 
 Tiger Style quality radar runs turn `cargo tigerstyle check --output-format json`
-(or fixture-compatible NDJSON) into bounded, report-only policy dashboards:
+(or fixture-compatible NDJSON) into bounded, report-only policy dashboards. Generate a
+valid conservative config instead of hand-authoring policy enum casing:
 ```bash
-cat > /tmp/tigerstyle-radar-config.json <<'JSON'
+changebot tigerstyle-radar sample \
+  --repository-root /path/to/repo \
+  --profile BoundaryFirst \
+  --max-error-findings 1 \
+  --max-warning-findings 3 \
+  --fail-on-tool-failure \
+  --output /tmp/tigerstyle-radar-config.json
+
+changebot tigerstyle-radar \
+  --config /tmp/tigerstyle-radar-config.json \
+  --state-dir /var/lib/changebot/tigerstyle-radar/project \
+  --hermes-dry-run
+```
+
+The generated config is equivalent to:
+```json
 {
   "repository_root": "/path/to/repo",
   "fixture_path": null,
@@ -124,18 +140,12 @@ cat > /tmp/tigerstyle-radar-config.json <<'JSON'
   "policy": {
     "profile": "BoundaryFirst",
     "max_error_findings": 1,
-    "max_warning_findings": 32,
+    "max_warning_findings": 3,
     "fail_on_tool_failure": true
   },
-  "bounds": null,
-  "reasoning_bounds": null
+  "bounds": { "max_findings": 256, "max_aggregates": 64, "max_path_bytes": 256, "max_text_bytes": 256, "max_command_args": 32, "max_stdout_bytes": 65536, "max_stderr_bytes": 16384 },
+  "reasoning_bounds": { "max_repositories": 16, "max_manifests": 64, "max_candidates": 128, "max_update_batch_size": 4, "max_retry_attempts": 2, "max_repair_attempts": 1, "max_release_note_context_bytes": 65536, "max_generated_diff_bytes": 524288, "max_review_files": 64, "max_review_hunks": 256, "max_review_lines": 4096, "max_review_comments": 32, "max_ci_log_context_bytes": 65536, "max_queued_change_requests": 16 }
 }
-JSON
-
-changebot tigerstyle-radar \
-  --config /tmp/tigerstyle-radar-config.json \
-  --state-dir /var/lib/changebot/tigerstyle-radar/project \
-  --hermes-dry-run
 ```
 
 Use `fixture_path` for saved NDJSON from `../tigerstyle/` experiments or tests;
