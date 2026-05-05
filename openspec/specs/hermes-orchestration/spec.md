@@ -294,6 +294,15 @@ Changebot MUST expose scheduler-friendly shell/CLI orchestration for importing c
 - AND direct normalized external-analysis artifact paths MUST continue to work
 - AND malformed summaries, missing referenced artifacts, oversized referenced artifacts, or unsupported referenced artifact schemas MUST fail closed without granting mutation, publication, or gate authority
 
+#### Scenario: Captured Vericoder trajectory wrapper [r[hermes-orchestration.external-analysis-adapter-orchestration.scenario.captured-vericoder-wrapper]]
+
+- GIVEN an operator has an explicit captured Vericoder trajectory record with schema `vericoder.trajectory-record.v1`
+- AND the operator supplies bounded Changebot correlation metadata including repository id and trajectory digest
+- WHEN the operator runs the Vericoder wrapper helper
+- THEN Changebot MUST write a validated `changebot.external-analysis.v1` artifact containing Vericoder provenance, source artifact refs, proof trajectory/oracle observation evidence, and no-mutation evidence
+- AND the helper MUST NOT invoke Vericoder, inspect ambient repository state, mutate repositories, publish forge comments, create branches, mark gates passed, or require credentials
+- AND malformed records, unsupported schemas, missing required span/proof fields, oversized inputs, or invalid generated artifacts MUST fail closed before downstream import or correlation
+
 ### Requirement: External analysis correlation readiness [r[hermes-orchestration.external-analysis-correlation-readiness]]
 
 Changebot MUST make external analysis observations available to deterministic radar/report correlation through stable artifact ids, normalized spans, selected-text digests, repository refs, and bounded reason codes.

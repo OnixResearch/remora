@@ -105,11 +105,15 @@ Extraction radar never rewrites scanned repositories, creates branches, publishe
 forge comments, copies unbounded snippets, or stores provider credentials. Ideas
 from `../vericoder-mvp` are also ingestible as bounded external-analysis
 artifacts when a separate tool has already captured `changebot.external-analysis.v1`
-JSON; the `external-analysis` command reads those files from explicit paths and
-writes only `external-analysis-input.json` / `external-analysis-report.json` under
-`--state-dir`. It reports accepted, rejected, truncated, unsupported,
-observation, diagnostic, and source-artifact counts, fails closed on unsupported
-schemas/tool kinds/mutation claims/unbounded snippets, and never invokes
+JSON; for raw captured Vericoder trajectory records, `changebot external-analysis
+wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest>
+--repository-id <id> --output <artifact.json>` writes that normalized wrapper
+without invoking Vericoder. The `external-analysis` command reads normalized files
+from explicit paths and writes only `external-analysis-input.json` /
+`external-analysis-report.json` under `--state-dir`. It reports accepted,
+rejected, truncated, unsupported, observation, diagnostic, and source-artifact
+counts, fails closed on unsupported schemas/tool kinds/mutation claims/unbounded
+snippets, and never invokes
 Vericoder or depends on Vericoder runtime crates.
 
 Tiger Style quality radar runs turn `cargo tigerstyle check --output-format json`
@@ -259,11 +263,24 @@ correlations by normalized repository/file span, selected-text digest, and sourc
 artifact IDs; those imported observations do not create branches/comments,
 mutate repositories, or override gate status. For captured external-tool dogfood,
 keep the raw tool output as a source artifact and wrap it in
-`changebot.external-analysis.v1` before import. A captured Vericoder trajectory
-record, for example, can be copied beside a demo fixture, referenced from
-`source_artifacts[*].path` / `evidence_refs[*].path`, linted with
-`changebot config lint --kind external-analysis`, imported with
-`changebot external-analysis`, and checked in `radar-correlation-report.json` via
+`changebot.external-analysis.v1` before import. For captured Vericoder trajectory
+records, prefer the bounded helper instead of hand-writing wrapper JSON:
+
+```bash
+sha256sum /path/to/vericoder/record.json
+changebot external-analysis wrap-vericoder \
+  --trajectory /path/to/vericoder/record.json \
+  --trajectory-digest sha256:<digest> \
+  --repository-id repo-a \
+  --selected-text-digest sha256:<radar-selected-text-digest> \
+  --output /var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json
+```
+
+The helper validates `vericoder.trajectory-record.v1`, writes a validated
+`changebot.external-analysis.v1` artifact, and still does not invoke Vericoder or
+inspect ambient repository state. Lint the resulting external-analysis config
+with `changebot config lint --kind external-analysis`, import it with
+`changebot external-analysis`, and check `radar-correlation-report.json` via
 `input.external_correlation_count` and `external_correlations[].match_reasons`.
 This verifies the adapter boundary without granting the external tool mutation,
 comment, branch, or gate authority. Advisory reasoning classifies top correlated

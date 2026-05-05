@@ -64,6 +64,13 @@ changebot external-analysis \
   --config <external-analysis-config.json> \
   --state-dir <per-run-state-dir>
 
+changebot external-analysis wrap-vericoder \
+  --trajectory <record.json> \
+  --trajectory-digest sha256:<digest> \
+  --repository-id <id> \
+  --output <changebot-external-analysis.json> \
+  [--selected-text-digest sha256:<digest>]
+
 changebot config lint \
   --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> \
   --input <config.json>
@@ -164,9 +171,24 @@ runtime crates without a future shared-boundary OpenSpec.
 
 Use `changebot external-analysis` when an operator has already captured a bounded
 `changebot.external-analysis.v1` artifact from a tool such as `../vericoder-mvp`.
-The command imports fixture/file artifacts only; it does not discover tools,
-invoke Vericoder, run scanners, inspect source trees, create branches, publish
-comments, or mutate repositories. A typical config is:
+If the operator has a raw captured Vericoder `vericoder.trajectory-record.v1`
+record instead, first generate the normalized wrapper with:
+
+```bash
+sha256sum /path/to/vericoder/record.json
+changebot external-analysis wrap-vericoder \
+  --trajectory /path/to/vericoder/record.json \
+  --trajectory-digest sha256:<digest> \
+  --repository-id repo-a \
+  --selected-text-digest sha256:<radar-selected-text-digest> \
+  --output /var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json
+```
+
+The helper validates the captured record, preserves it as source/evidence, and
+writes a validated `changebot.external-analysis.v1` artifact. It does not discover
+tools, invoke Vericoder, run scanners, inspect source trees, create branches,
+publish comments, mark gates passed, or mutate repositories. A typical import
+config is:
 
 ```json
 {
@@ -317,10 +339,11 @@ matching. `external_analysis` may list already captured
 `external-analysis-report.json` summary emitted by `changebot external-analysis`;
 summary paths are expanded to their bounded normalized artifact paths before
 validation and correlation. For real captured-tool dogfood, keep the raw
-Vericoder trajectory or other tool output as a source artifact, wrap it in a
-normalized `changebot.external-analysis.v1` envelope, reference it from
-`source_artifacts` and `evidence_refs`, lint the config with
-`changebot config lint --kind external-analysis`, and then inspect
+Vericoder trajectory or other tool output as a source artifact. For Vericoder
+trajectory records, prefer `changebot external-analysis wrap-vericoder` to create
+the normalized envelope and reference it from `source_artifacts` and
+`evidence_refs`; for other tools, wrap them in `changebot.external-analysis.v1`,
+lint the config with `changebot config lint --kind external-analysis`, and then inspect
 `radar-correlation-report.json` fields such as `input.external_correlation_count`
 and `external_correlations[].match_reasons`. These observations are correlated as
 report-only evidence by normalized repository/file spans, selected-text digest,

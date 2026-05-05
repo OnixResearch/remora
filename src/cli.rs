@@ -383,6 +383,74 @@ struct ExternalAnalysisOrchestrationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct VericoderTrajectoryWrapperReport {
+    command: String,
+    mode: String,
+    status: String,
+    trajectory_path: String,
+    output_path: String,
+    artifact_id: String,
+    observation_count: u32,
+    source_artifact_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderTrajectoryRecord {
+    schema_version: String,
+    id: String,
+    #[serde(default)]
+    status: Option<String>,
+    original_candidate: VericoderOriginalCandidate,
+    oracle_outcome: VericoderOracleOutcome,
+    #[serde(default)]
+    final_contract: Option<VericoderFinalContract>,
+    #[serde(default)]
+    index: Option<VericoderTrajectoryIndex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderOriginalCandidate {
+    id: String,
+    source: VericoderSourceRef,
+    span: VericoderSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderSourceRef {
+    path: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct VericoderSpan {
+    line_start: u32,
+    line_end: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderOracleOutcome {
+    kind: String,
+    exit_status: i32,
+    sha256: String,
+    #[serde(default)]
+    transcript: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderFinalContract {
+    #[serde(default)]
+    family: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderTrajectoryIndex {
+    #[serde(default)]
+    local_record_path: Option<String>,
+    #[serde(default)]
+    proof_family: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ConfigLintReport {
     command: String,
     mode: String,
@@ -2647,6 +2715,14 @@ fn radar_demo_external_analysis_json() -> serde_json::Value {
 }
 
 fn run_external_analysis(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "wrap-vericoder") {
+        let wrap_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "external_analysis.wrap_vericoder",
+            reason: "missing wrap-vericoder arguments".to_owned(),
+        })?;
+        return run_external_analysis_wrap_vericoder(wrap_args);
+    }
+
     let options = parse_options(args)?;
     let config_path = require_path(&options, "--config")?;
     let state_dir = require_path(&options, "--state-dir")?;
@@ -2683,6 +2759,262 @@ fn run_external_analysis(args: &[String]) -> Result<String> {
     let orchestration =
         external_analysis_orchestration_report(state_dir, input_path, report_path, report, stages)?;
     to_json(&orchestration)
+}
+
+fn run_external_analysis_wrap_vericoder(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let trajectory_path = require_path(&options, "--trajectory")?;
+    let output_path = require_path(&options, "--output")?;
+    let repository_id = require_string(&options, "--repository-id")?.to_owned();
+    let trajectory_digest = require_string(&options, "--trajectory-digest")?.to_owned();
+    validate_digest(
+        "external_analysis.wrap_vericoder.trajectory_digest",
+        &trajectory_digest,
+    )?;
+
+    let record: VericoderTrajectoryRecord = read_json_file(&trajectory_path)?;
+    let artifact = vericoder_trajectory_external_analysis_artifact(
+        &record,
+        &trajectory_path,
+        &options,
+        repository_id,
+        trajectory_digest,
+    )?;
+    artifact.validate(ExternalAnalysisBounds::conservative_default())?;
+    if let Some(parent) = output_path.parent() {
+        fs::create_dir_all(parent).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "external_analysis.wrap_vericoder.output_dir",
+            reason: error.to_string(),
+        })?;
+    }
+    write_json_file(&output_path, &artifact)?;
+    let report = VericoderTrajectoryWrapperReport {
+        command: "external-analysis wrap-vericoder".to_owned(),
+        mode: "write".to_owned(),
+        status: "ok".to_owned(),
+        trajectory_path: trajectory_path.display().to_string(),
+        output_path: output_path.display().to_string(),
+        artifact_id: artifact.artifact_id,
+        observation_count: bounded_u32(artifact.observations.len())?,
+        source_artifact_count: bounded_u32(artifact.source_artifacts.len())?,
+    };
+    if let Some(report_path) = options.path_value("--report")? {
+        if let Some(parent) = report_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "external_analysis.wrap_vericoder.report_dir",
+                reason: error.to_string(),
+            })?;
+        }
+        write_json_file(&report_path, &report)?;
+    }
+    to_json(&report)
+}
+
+fn vericoder_trajectory_external_analysis_artifact(
+    record: &VericoderTrajectoryRecord,
+    trajectory_path: &Path,
+    options: &ParsedOptions<'_>,
+    repository_id: String,
+    trajectory_digest: String,
+) -> Result<changebot_core::ExternalAnalysisArtifact> {
+    validate_vericoder_trajectory_record(record)?;
+    validate_non_empty_cli(
+        "external_analysis.wrap_vericoder.repository_id",
+        &repository_id,
+    )?;
+    let artifact_id = options.string_value("--artifact-id").map_or_else(
+        || format!("vericoder-trajectory-{}", record.id),
+        str::to_owned,
+    );
+    let invocation_id = options
+        .string_value("--invocation-id")
+        .map_or_else(|| record.id.clone(), str::to_owned);
+    let backend_id = options
+        .string_value("--backend-id")
+        .map_or_else(|| "vericoder-mvp".to_owned(), str::to_owned);
+    let profile_id = options
+        .string_value("--profile-id")
+        .map_or_else(|| "proof-trajectory-import".to_owned(), str::to_owned);
+    let trajectory_artifact_path = options
+        .string_value("--trajectory-artifact-path")
+        .map_or_else(
+            || vericoder_trajectory_artifact_path(record, trajectory_path),
+            str::to_owned,
+        );
+    let file_path = options.string_value("--file-path").map_or_else(
+        || record.original_candidate.source.path.clone(),
+        str::to_owned,
+    );
+    let selected_text_digest = options.string_value("--selected-text-digest").map_or_else(
+        || format!("sha256:{}", record.original_candidate.source.sha256),
+        str::to_owned,
+    );
+    validate_digest(
+        "external_analysis.wrap_vericoder.selected_text_digest",
+        &selected_text_digest,
+    )?;
+    let source_ref = changebot_core::ExternalAnalysisArtifactRef {
+        artifact_id: format!("vericoder-trajectory-{}", record.original_candidate.id),
+        path: Some(trajectory_artifact_path),
+        digest: trajectory_digest,
+        schema_version: "vericoder.trajectory-record.v1".to_owned(),
+    };
+    let summary = vericoder_trajectory_summary(record);
+    let observation = changebot_core::ExternalAnalysisObservation {
+        observation_id: format!("{}-proof-trajectory", record.original_candidate.id),
+        kind: changebot_core::ExternalAnalysisObservationKind::ProofTrajectory,
+        span: Some(changebot_core::ExternalAnalysisSpan {
+            repository_id,
+            file_path,
+            start_line: record.original_candidate.span.line_start,
+            end_line: record.original_candidate.span.line_end,
+            selected_text_digest,
+        }),
+        evidence_refs: vec![source_ref.clone()],
+        confidence_ppm: vericoder_trajectory_confidence(record),
+        reason_code: vericoder_trajectory_reason_code(record),
+        summary,
+        bounded_snippet: None,
+    };
+    let diagnostic = changebot_core::ExternalAnalysisDiagnostic {
+        severity: changebot_core::ExternalAnalysisDiagnosticSeverity::Info,
+        reason_code: "vericoder-trajectory-wrapped".to_owned(),
+        message:
+            "captured Vericoder trajectory record wrapped as report-only external analysis evidence"
+                .to_owned(),
+        evidence_ref: Some(source_ref.clone()),
+    };
+    Ok(changebot_core::ExternalAnalysisArtifact {
+        schema_version: changebot_core::EXTERNAL_ANALYSIS_SCHEMA_V1.to_owned(),
+        artifact_id,
+        provenance: changebot_core::ExternalAnalysisToolProvenance {
+            tool_kind: changebot_core::ExternalAnalysisToolKind::VericoderMvp,
+            tool_version: options.string_value("--tool-version").map(str::to_owned),
+            invocation_id,
+            backend_id,
+            profile_id,
+            capabilities: vec![
+                changebot_core::ExternalAnalysisCapability::ReadOnlyAnalysis,
+                changebot_core::ExternalAnalysisCapability::ProofChecking,
+                changebot_core::ExternalAnalysisCapability::StaticAnalysis,
+            ],
+        },
+        source_artifacts: vec![source_ref.clone()],
+        observations: vec![observation],
+        diagnostics: vec![diagnostic],
+        no_mutation: changebot_core::ExternalAnalysisNoMutationEvidence {
+            status: changebot_core::ExternalAnalysisNoMutationStatus::Verified,
+            evidence_refs: vec![source_ref],
+            reason_code: None,
+        },
+    })
+}
+
+fn validate_vericoder_trajectory_record(record: &VericoderTrajectoryRecord) -> Result<()> {
+    if record.schema_version != "vericoder.trajectory-record.v1" {
+        return invalid_policy(
+            "external_analysis.wrap_vericoder.schema_version",
+            "unsupported Vericoder trajectory schema",
+        );
+    }
+    validate_non_empty_cli("external_analysis.wrap_vericoder.id", &record.id)?;
+    validate_non_empty_cli(
+        "external_analysis.wrap_vericoder.original_candidate.id",
+        &record.original_candidate.id,
+    )?;
+    validate_non_empty_cli(
+        "external_analysis.wrap_vericoder.original_candidate.source.path",
+        &record.original_candidate.source.path,
+    )?;
+    validate_digest(
+        "external_analysis.wrap_vericoder.original_candidate.source.sha256",
+        &format!("sha256:{}", record.original_candidate.source.sha256),
+    )?;
+    if record.original_candidate.span.line_start == 0
+        || record.original_candidate.span.line_end < record.original_candidate.span.line_start
+    {
+        return invalid_policy(
+            "external_analysis.wrap_vericoder.original_candidate.span",
+            "span lines must be positive and ordered",
+        );
+    }
+    validate_non_empty_cli(
+        "external_analysis.wrap_vericoder.oracle_outcome.kind",
+        &record.oracle_outcome.kind,
+    )?;
+    validate_digest(
+        "external_analysis.wrap_vericoder.oracle_outcome.sha256",
+        &format!("sha256:{}", record.oracle_outcome.sha256),
+    )?;
+    Ok(())
+}
+
+fn vericoder_trajectory_artifact_path(
+    record: &VericoderTrajectoryRecord,
+    trajectory_path: &Path,
+) -> String {
+    if let Some(index) = &record.index
+        && let Some(path) = &index.local_record_path
+    {
+        return path.clone();
+    }
+    trajectory_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map_or_else(
+            || "vericoder-trajectory-record.json".to_owned(),
+            str::to_owned,
+        )
+}
+
+fn vericoder_trajectory_summary(record: &VericoderTrajectoryRecord) -> String {
+    let family = record
+        .final_contract
+        .as_ref()
+        .and_then(|contract| contract.family.as_deref())
+        .or_else(|| {
+            record
+                .index
+                .as_ref()
+                .and_then(|index| index.proof_family.as_deref())
+        })
+        .unwrap_or("unknown");
+    format!(
+        "Vericoder trajectory `{}` status `{}` oracle `{}` exit {} for proof family `{}`",
+        record.id,
+        record.status.as_deref().unwrap_or("unknown"),
+        record.oracle_outcome.kind,
+        record.oracle_outcome.exit_status,
+        family
+    )
+}
+
+fn vericoder_trajectory_confidence(record: &VericoderTrajectoryRecord) -> u32 {
+    if record.status.as_deref() == Some("Accepted")
+        && record.oracle_outcome.kind == "Verified"
+        && record.oracle_outcome.exit_status == 0
+    {
+        900_000
+    } else {
+        600_000
+    }
+}
+
+fn vericoder_trajectory_reason_code(record: &VericoderTrajectoryRecord) -> String {
+    if record.oracle_outcome.kind == "Verified" && record.oracle_outcome.exit_status == 0 {
+        "vericoder-proof-verified".to_owned()
+    } else {
+        "vericoder-proof-recorded".to_owned()
+    }
+}
+
+fn validate_digest(field: &'static str, value: &str) -> Result<()> {
+    validate_non_empty_cli(field, value)?;
+    let digest = value.strip_prefix("sha256:").unwrap_or(value);
+    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return invalid_policy(field, "expected sha256 digest evidence");
+    }
+    Ok(())
 }
 
 fn external_analysis_artifacts_config(
@@ -6456,7 +6788,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -6909,6 +7241,7 @@ mod tests {
         assert!(output.contains("radar-demo --output-dir"));
         assert!(output.contains("pipeline sample --output-dir"));
         assert!(output.contains("external-analysis --config"));
+        assert!(output.contains("external-analysis wrap-vericoder"));
         assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
@@ -10936,6 +11269,178 @@ mod tests {
         assert!(output.contains("repository=local/repository"));
         assert!(output.contains("groups=1"));
         Ok(())
+    }
+
+    #[test]
+    fn external_analysis_wrap_vericoder_writes_valid_artifact() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-wrap-vericoder");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let trajectory_path = root.join("record.json");
+        let output_path = root.join("wrapped").join("external-analysis.json");
+        let report_path = root.join("reports").join("wrap-report.json");
+        fs::write(&trajectory_path, vericoder_trajectory_fixture()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let args = string_args(&[
+            "external-analysis",
+            "wrap-vericoder",
+            "--trajectory",
+            &trajectory_path.display().to_string(),
+            "--trajectory-digest",
+            "sha256:15f514ed226a95d21189b207c431e54e6bccf41de6ee9ee175d056df57903102",
+            "--repository-id",
+            "repo-a",
+            "--selected-text-digest",
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--output",
+            &output_path.display().to_string(),
+            "--report",
+            &report_path.display().to_string(),
+        ]);
+        let report = run_cli(&args)?;
+
+        assert!(report.contains("external-analysis wrap-vericoder"));
+        assert!(report.contains("\"status\": \"ok\""));
+        assert!(output_path.exists());
+        assert!(report_path.exists());
+        let persisted_report: VericoderTrajectoryWrapperReport = read_json_file(&report_path)?;
+        assert_eq!(persisted_report.status, "ok");
+        assert_eq!(persisted_report.observation_count, 1);
+        let artifact: changebot_core::ExternalAnalysisArtifact = read_json_file(&output_path)?;
+        artifact.validate(ExternalAnalysisBounds::conservative_default())?;
+        assert_eq!(
+            artifact.provenance.tool_kind,
+            changebot_core::ExternalAnalysisToolKind::VericoderMvp
+        );
+        assert_eq!(artifact.observations.len(), 1);
+        let observation =
+            artifact
+                .observations
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test_observation",
+                    reason: "missing observation".to_owned(),
+                })?;
+        assert_eq!(observation.reason_code, "vericoder-proof-verified");
+        let span =
+            observation
+                .span
+                .as_ref()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test_span",
+                    reason: "missing span".to_owned(),
+                })?;
+        assert_eq!(span.repository_id, "repo-a");
+        assert_eq!(
+            span.file_path,
+            "verified-logic/seeds/bounds-index-placeholder/src/input.rs"
+        );
+        assert_eq!(span.start_line, 4);
+        assert_eq!(span.end_line, 10);
+        assert_eq!(
+            span.selected_text_digest,
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn external_analysis_wrap_vericoder_rejects_wrong_schema() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-wrap-vericoder-bad-schema");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        let trajectory_path = root.join("record.json");
+        let output_path = root.join("external-analysis.json");
+        let mut value: serde_json::Value = serde_json::from_str(vericoder_trajectory_fixture())
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test_json",
+                reason: error.to_string(),
+            })?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test_json",
+                reason: "fixture must be an object".to_owned(),
+            })?
+            .insert(
+                "schema_version".to_owned(),
+                serde_json::json!("vericoder.future.v9"),
+            );
+        fs::write(&trajectory_path, to_json(&value)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let args = string_args(&[
+            "external-analysis",
+            "wrap-vericoder",
+            "--trajectory",
+            &trajectory_path.display().to_string(),
+            "--trajectory-digest",
+            "sha256:15f514ed226a95d21189b207c431e54e6bccf41de6ee9ee175d056df57903102",
+            "--repository-id",
+            "repo-a",
+            "--output",
+            &output_path.display().to_string(),
+        ]);
+        let result = run_cli(&args);
+        let _ = fs::remove_dir_all(&root);
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "external_analysis.wrap_vericoder.schema_version",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    fn vericoder_trajectory_fixture() -> &'static str {
+        r#"{
+  "id": "bounds-index-placeholder-trajectory-001",
+  "schema_version": "vericoder.trajectory-record.v1",
+  "status": "Accepted",
+  "original_candidate": {
+    "id": "bounds-index-placeholder",
+    "node_kind": "Function",
+    "source": {
+      "path": "verified-logic/seeds/bounds-index-placeholder/src/input.rs",
+      "sha256": "bd4b11119a52da4cac74c9c7babe4d9ec9783e09b27cf9fa1093100f62092929"
+    },
+    "span": {
+      "line_start": 4,
+      "line_end": 10
+    }
+  },
+  "oracle_outcome": {
+    "exit_status": 0,
+    "kind": "Verified",
+    "promote_to_trajectory_archive": true,
+    "sha256": "c3f90c280fb8bf8534be401bf3cf81e33acd08420a4d06f9df1e80961e613faf",
+    "transcript": "verified-logic/seeds/bounds-index-placeholder/transcripts/verus.txt"
+  },
+  "final_contract": {
+    "family": "Bounds"
+  },
+  "index": {
+    "local_record_path": "verified-logic/trajectories/bounds-index-placeholder/record.json",
+    "proof_family": "Bounds"
+  }
+}"#
     }
 
     fn initialize_git_repository_with_commit(root: &Path) -> Result<()> {
