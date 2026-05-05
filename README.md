@@ -200,7 +200,9 @@ changebot radar-correlate \
 `radar-correlate` reads existing source artifacts only: extraction candidates
 from `extraction-candidates.json`, Tiger Style findings from one or more
 `tigerstyle-findings.json` files, and optional bounded
-`changebot.external-analysis.v1` artifacts from tools such as Vericoder. It does
+`changebot.external-analysis.v1` artifacts from tools such as Vericoder; pass the
+normalized external-analysis artifact itself, not the `external-analysis-report.json`
+summary emitted by the import command. It does
 not re-run clone scanners, run Tiger Style, invoke Vericoder, inspect raw source
 trees, rewrite files, publish forge comments, or mutate source radar artifacts.
 The deterministic report ranks extraction candidates by clone evidence plus
