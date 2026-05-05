@@ -17,7 +17,7 @@
 ## Phase 4: CLI artifacts and optional reasoning
 
 - [x] Add report-only `changebot extraction-radar --config <json> --state-dir <dir>` CLI path that writes fixed bounded artifacts without forge publication or source rewrites ✅ 0h 11m (started: 2026-05-05T01:30:52Z → completed: 2026-05-05T01:41:52Z)
-- [ ] Add optional neutral reasoning dry-run/execute wiring over top-ranked candidates using existing `Reasoning*` shell seams and typed response validation
+- [x] Add optional neutral reasoning dry-run/execute wiring over top-ranked candidates using existing `Reasoning*` shell seams and typed response validation ✅ 0h 13m (started: 2026-05-05T01:41:45Z → completed: 2026-05-05T01:54:45Z)
 - [x] Add `extraction-dashboard.json` summary fields for candidate count, high-confidence extraction count, repo spread, excluded cluster counts, and source artifact paths ✅ 0h 11m (started: 2026-05-05T01:30:52Z → completed: 2026-05-05T01:41:52Z)
 
 ## Phase 5: Documentation and verification

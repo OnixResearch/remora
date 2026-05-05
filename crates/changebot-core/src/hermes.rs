@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::RiskLevel;
 use crate::effect::{ChangeRequestDraft, HermesPurpose, ReviewPatchDraft};
 use crate::error::{Error, Result};
+use crate::extraction::ExtractionClassification;
 use crate::planning::RunBounds;
 use crate::review::{HermesReviewResponse, ReviewFinding};
 
@@ -48,6 +49,16 @@ pub struct ChangeRequestDescriptionResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractionClassificationResponse {
+    pub cluster_id: String,
+    pub classification: ExtractionClassification,
+    pub confidence_ppm: u32,
+    pub summary: String,
+    pub evidence: Vec<String>,
+    pub requires_human: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesResponse {
     RiskAssessment(RiskAssessmentResponse),
     ReleaseNoteSynthesis(ReleaseNoteSynthesisResponse),
@@ -55,6 +66,7 @@ pub enum HermesResponse {
     CheckRepair(CheckRepairResponse),
     SuggestedPatch(SuggestedPatchResponse),
     ChangeRequestDescription(ChangeRequestDescriptionResponse),
+    ExtractionClassification(ExtractionClassificationResponse),
 }
 
 pub fn validate_hermes_response(
@@ -84,6 +96,10 @@ pub fn validate_hermes_response(
             HermesPurpose::DraftChangeRequestDescription,
             HermesResponse::ChangeRequestDescription(response),
         ) => validate_change_request_description_response(response, bounds),
+        (
+            HermesPurpose::ClassifyExtractionCandidate,
+            HermesResponse::ExtractionClassification(response),
+        ) => validate_extraction_classification_response(response, bounds),
         _ => Err(Error::InvalidPolicy {
             field: "hermes_response.purpose",
             reason: String::from("response variant does not match Hermes request purpose"),
@@ -225,6 +241,34 @@ pub fn validate_change_request_description_response(
         "hermes_response.change_request.escalation_notes",
         &response.escalation_notes,
     )?;
+    Ok(())
+}
+
+pub fn validate_extraction_classification_response(
+    response: &ExtractionClassificationResponse,
+    bounds: RunBounds,
+) -> Result<()> {
+    validate_non_empty(
+        "hermes_response.extraction.cluster_id",
+        &response.cluster_id,
+    )?;
+    validate_non_empty("hermes_response.extraction.summary", &response.summary)?;
+    validate_text_bytes(
+        "hermes_response.extraction.summary_bytes",
+        &response.summary,
+        bounds.max_release_note_context_bytes,
+    )?;
+    validate_limit(
+        "hermes_response.extraction.confidence_ppm",
+        response.confidence_ppm,
+        1_000_000,
+    )?;
+    validate_string_count(
+        "hermes_response.extraction.evidence",
+        &response.evidence,
+        bounds.max_update_batch_size,
+    )?;
+    validate_strings_non_empty("hermes_response.extraction.evidence", &response.evidence)?;
     Ok(())
 }
 
@@ -395,6 +439,52 @@ mod tests {
             Err(Error::InvalidPolicy {
                 field: "hermes_response.check_repair.likely_cause",
                 ..
+            })
+        ));
+    }
+
+    #[test]
+    fn validates_extraction_classification_for_matching_purpose() {
+        let response = HermesResponse::ExtractionClassification(ExtractionClassificationResponse {
+            cluster_id: String::from("shared-helper"),
+            classification: ExtractionClassification::SharedLibraryCandidate,
+            confidence_ppm: 900_000,
+            summary: String::from("candidate crosses repository boundaries cleanly"),
+            evidence: vec![String::from("two repositories share the same helper")],
+            requires_human: false,
+        });
+
+        let result = validate_hermes_response(
+            HermesPurpose::ClassifyExtractionCandidate,
+            &response,
+            RunBounds::conservative_default(),
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_extraction_classification_confidence_over_limit() {
+        let response = ExtractionClassificationResponse {
+            cluster_id: String::from("shared-helper"),
+            classification: ExtractionClassification::HumanReview,
+            confidence_ppm: 1_000_001,
+            summary: String::from("needs review"),
+            evidence: vec![String::from("semantic similarity is ambiguous")],
+            requires_human: true,
+        };
+
+        let result = validate_extraction_classification_response(
+            &response,
+            RunBounds::conservative_default(),
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "hermes_response.extraction.confidence_ppm",
+                actual: 1_000_001,
+                max: 1_000_000,
             })
         ));
     }

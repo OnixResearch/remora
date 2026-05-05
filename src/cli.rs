@@ -146,6 +146,8 @@ struct ReviewOrchestrationReport {
 struct ExtractionRadarConfigFile {
     scanner_output_path: String,
     bounds: Option<ExtractionRadarBounds>,
+    #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +193,8 @@ struct ExtractionRadarOrchestrationReport {
     candidates_artifact_path: String,
     report_artifact_path: String,
     dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -1271,13 +1275,20 @@ fn run_extraction_radar(args: &[String]) -> Result<String> {
         reason: error.to_string(),
     })?;
 
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
     let scanner_output_path = PathBuf::from(&config.scanner_output_path);
     let scanner_report = read_extraction_scanner_report(&scanner_output_path, bounds)?;
-    let mut stages = Vec::with_capacity(4);
+    let mut stages = Vec::with_capacity(6);
     let input_path = state_dir.join("extraction-radar-input.json");
     let candidates_path = state_dir.join("extraction-candidates.json");
     let report_path = state_dir.join("extraction-report.json");
     let dashboard_path = state_dir.join("extraction-dashboard.json");
+    let reasoning_requests_path = state_dir.join("extraction-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("extraction-reasoning-report.json");
 
     let input = ExtractionRadarInputArtifact {
         command: "extraction-radar".to_owned(),
@@ -1306,18 +1317,103 @@ fn run_extraction_radar(args: &[String]) -> Result<String> {
     write_json_file(&dashboard_path, &dashboard)?;
     stages.push(orchestration_stage("extraction-dashboard", &dashboard_path));
 
+    let reasoning_requests = extraction_reasoning_requests(
+        "extraction-radar",
+        &scanner_report.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "extraction-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "extraction-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
     let report = ExtractionRadarOrchestrationReport {
         command: "extraction-radar".to_owned(),
-        mode: "report-only".to_owned(),
+        mode: extraction_radar_mode(reasoning_mode).to_owned(),
         state_dir: state_dir.display().to_string(),
         input_artifact_path: input_path.display().to_string(),
         candidates_artifact_path: candidates_path.display().to_string(),
         report_artifact_path: report_path.display().to_string(),
         dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
         stage_count: bounded_u32(stages.len())?,
         stages,
     };
     to_json(&report)
+}
+
+fn extraction_radar_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
+    match reasoning_mode {
+        Some(ReasoningStageMode::DryRun) => "reasoning-dry-run",
+        Some(ReasoningStageMode::Execute) => "reasoning-execute",
+        None => "report-only",
+    }
+}
+
+fn extraction_reasoning_requests(
+    command: &str,
+    report: &ExtractionRadarReport,
+    bounds: RunBounds,
+) -> Result<ReasoningRequestsArtifact> {
+    let mut requests = Vec::new();
+    let max_requests = bounds.max_update_batch_size as usize;
+    for (index, candidate) in report.candidates.iter().take(max_requests).enumerate() {
+        requests.push(ReasoningRequestArtifact {
+            effect_index: bounded_u32(index)?,
+            request: extraction_reasoning_request(candidate, bounds)?,
+        });
+    }
+    Ok(ReasoningRequestsArtifact {
+        command: command.to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn extraction_reasoning_request(
+    candidate: &ExtractionCandidate,
+    bounds: RunBounds,
+) -> Result<HermesRequest> {
+    let context =
+        serde_json::to_string(candidate).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "extraction_radar.reasoning_context",
+            reason: error.to_string(),
+        })?;
+    Ok(HermesRequest {
+        purpose: changebot_core::HermesPurpose::ClassifyExtractionCandidate,
+        prompt: extraction_reasoning_prompt(candidate),
+        context,
+        response_schema: extraction_reasoning_response_schema(),
+        max_context_bytes: bounds.max_release_note_context_bytes,
+        max_attempts: bounds.max_retry_attempts,
+    })
+}
+
+fn extraction_reasoning_prompt(candidate: &ExtractionCandidate) -> String {
+    format!(
+        "Classify extraction candidate `{}`. Decide whether the matched code should become a shared library abstraction, remain separate, document a pattern, or require human review. Use only the bounded JSON context and return the required typed JSON response.",
+        candidate.cluster_id
+    )
+}
+
+fn extraction_reasoning_response_schema() -> String {
+    "HermesResponse::ExtractionClassification({cluster_id,classification,confidence_ppm,summary,evidence,requires_human})".to_owned()
 }
 
 fn extraction_candidates_artifact(
@@ -4327,7 +4423,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -4782,6 +4878,7 @@ mod tests {
         let config = ExtractionRadarConfigFile {
             scanner_output_path: scanner_path.display().to_string(),
             bounds: Some(ExtractionRadarBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
         };
         fs::write(&config_path, to_json(&config)?).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
@@ -4804,11 +4901,18 @@ mod tests {
                     reason: error.to_string(),
                 }
             })?;
-        assert_eq!(report.stage_count, 4);
+        assert_eq!(report.stage_count, 5);
+        assert!(report.reasoning_requests_path.is_some());
+        assert!(report.reasoning_report_path.is_none());
         assert!(state_dir.join("extraction-radar-input.json").is_file());
         assert!(state_dir.join("extraction-candidates.json").is_file());
         assert!(state_dir.join("extraction-report.json").is_file());
         assert!(state_dir.join("extraction-dashboard.json").is_file());
+        assert!(
+            state_dir
+                .join("extraction-reasoning-requests.json")
+                .is_file()
+        );
 
         let dashboard_path = state_dir.join("extraction-dashboard.json");
         let dashboard: ExtractionRadarDashboard = read_json_file(&dashboard_path)?;
@@ -4825,6 +4929,82 @@ mod tests {
                 reason: "missing generated exclusion count".to_owned(),
             })?;
         assert_eq!(generated_count.count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_radar_hermes_dry_run_writes_reasoning_report() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-extraction-radar-hermes-state");
+        let scanner_path =
+            std::env::temp_dir().join("changebot-extraction-radar-hermes-scanner.json");
+        let config_path =
+            std::env::temp_dir().join("changebot-extraction-radar-hermes-config.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let scanner_output = serde_json::json!({
+            "schema_version": "changebot.extraction-scanner.v1",
+            "backend": "fixture-scanner",
+            "clusters": [{
+                "cluster_id": "shared-helper",
+                "duplicated_lines": 24,
+                "duplicated_tokens": 160,
+                "similarity_ppm": 940000,
+                "regions": [
+                    {"repository_id":"repo-a","file_path":"src/lib.rs","language":"rust","start_line":10,"end_line":33,"line_count":24,"token_count":80,"selected_text_digest":"sha256:a"},
+                    {"repository_id":"repo-b","file_path":"src/util.rs","language":"rust","start_line":4,"end_line":27,"line_count":24,"token_count":80,"selected_text_digest":"sha256:b"}
+                ]
+            }]
+        });
+        fs::write(&scanner_path, scanner_output.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.scanner_output",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = ExtractionRadarConfigFile {
+            scanner_output_path: scanner_path.display().to_string(),
+            bounds: Some(ExtractionRadarBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "extraction-radar",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--hermes-dry-run",
+            "--binary",
+            "definitely-not-invoked-hermes",
+        ]))?;
+        let report: ExtractionRadarOrchestrationReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.output",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(report.stage_count, 6);
+        assert!(report.reasoning_report_path.is_some());
+        let requests = fs::read_to_string(state_dir.join("extraction-reasoning-requests.json"))
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test.requests",
+                reason: error.to_string(),
+            })?;
+        let reasoning = fs::read_to_string(state_dir.join("extraction-reasoning-report.json"))
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test.reasoning",
+                reason: error.to_string(),
+            })?;
+        assert!(requests.contains("ClassifyExtractionCandidate"));
+        assert!(requests.contains("shared-helper"));
+        assert!(reasoning.contains("\"mode\": \"dry-run\""));
+        assert!(reasoning.contains("was not invoked"));
         Ok(())
     }
 
