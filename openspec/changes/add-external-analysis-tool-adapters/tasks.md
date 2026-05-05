@@ -6,8 +6,8 @@
 
 ## Phase 2: Core model slice
 
-- [ ] Add bounded `changebot-core` DTOs for external analysis artifact envelopes, tool provenance, normalized observations, evidence refs, diagnostics, and no-mutation evidence.
-- [ ] Add core validators and invalid-path tests for unknown schema versions, unsupported tool kinds, oversized observations, missing provenance, missing no-mutation evidence, unbounded snippets, and unsupported mutation claims.
+- [x] Add bounded `changebot-core` DTOs for external analysis artifact envelopes, tool provenance, normalized observations, evidence refs, diagnostics, and no-mutation evidence.
+- [x] Add core validators and invalid-path tests for unknown schema versions, unsupported tool kinds, oversized observations, missing provenance, missing no-mutation evidence, unbounded snippets, and unsupported mutation claims.
 
 ## Phase 3: Shell/CLI adapter slice
 
