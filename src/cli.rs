@@ -2078,6 +2078,14 @@ fn radar_correlation_overlaps_artifact(
 }
 
 fn run_operator_stint(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "sample") {
+        let sample_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing operator-stint sample arguments".to_owned(),
+        })?;
+        return run_operator_stint_sample(sample_args);
+    }
+
     let options = parse_options(args)?;
     let is_dry_run = options.has_flag("--dry-run");
     let should_execute = options.has_flag("--execute");
@@ -2137,6 +2145,157 @@ fn run_operator_stint(args: &[String]) -> Result<String> {
         delegation_receipt_count: bounded_u32(stint.delegation_receipts.len())?,
     };
     to_json(&report)
+}
+
+fn run_operator_stint_sample(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let stint = operator_stint_sample_from_options(&options)?;
+    stint.validate(OperatorBounds::conservative_default())?;
+    if let Some(output_path) = options.path_value("--output")? {
+        write_json_file(&output_path, &stint)?;
+        let report = OperatorStintSampleReport {
+            command: "operator-stint sample".to_owned(),
+            mode: "write".to_owned(),
+            output_path: Some(output_path.display().to_string()),
+            sample: stint,
+        };
+        to_json(&report)
+    } else {
+        to_json(&stint)
+    }
+}
+
+fn operator_stint_sample_from_options(options: &ParsedOptions<'_>) -> Result<OperatorStint> {
+    let repository = RepositoryRef {
+        forge: parse_forge_kind(options.string_value("--forge").unwrap_or("plain-git"))?,
+        owner: options
+            .string_value("--owner")
+            .unwrap_or("local")
+            .to_owned(),
+        name: options
+            .string_value("--repo-name")
+            .unwrap_or("changebot")
+            .to_owned(),
+        default_branch: BranchName {
+            value: options
+                .string_value("--default-branch")
+                .or_else(|| options.string_value("--branch"))
+                .unwrap_or("main")
+                .to_owned(),
+        },
+    };
+    let branch = options
+        .string_value("--branch")
+        .unwrap_or("main")
+        .to_owned();
+    let head_ref = options
+        .string_value("--head-ref")
+        .unwrap_or("HEAD")
+        .to_owned();
+    let objective = options
+        .string_value("--objective")
+        .unwrap_or("dogfood operator stint artifacts")
+        .to_owned();
+    let verification_command = options
+        .string_value("--verification-command")
+        .unwrap_or("git status --short --branch && openspec list")
+        .to_owned();
+    let next_step = options
+        .string_value("--next-step")
+        .unwrap_or(
+            "run operator-stint --input <sample.json> --state-dir <operator-state> --dry-run",
+        )
+        .to_owned();
+    let receipt_id = "sample-verification".to_owned();
+    let verification_receipt = SideEffectReceipt {
+        id: receipt_id.clone(),
+        kind: SideEffectKind::Verification,
+        status: ReceiptStatus::Success,
+        evidence: vec![changebot_core::ReceiptEvidence::CommandStatus {
+            command_summary: verification_command.clone(),
+            exit_code: 0,
+        }],
+        artifacts: Vec::new(),
+        reason_code: None,
+    };
+    Ok(OperatorStint {
+        id: options
+            .string_value("--id")
+            .unwrap_or("operator-stint-sample")
+            .to_owned(),
+        objective,
+        workflow: changebot_core::WorkflowKind::CodeReview,
+        repository: changebot_core::RepoResumePacket {
+            repository,
+            branch,
+            head_ref: Some(head_ref.clone()),
+            dirty_state: DirtyState::Clean,
+            active_openspec_changes: Vec::new(),
+            latest_dashboard_artifacts: Vec::new(),
+        },
+        budget: changebot_core::BudgetState {
+            tool_calls_used: options.u32_value("--tool-calls-used")?.unwrap_or(1),
+            max_tool_calls: options.u32_value("--max-tool-calls")?.unwrap_or(64),
+            context_bytes_used: options.u32_value("--context-bytes-used")?.unwrap_or(1024),
+            max_context_bytes: options.u32_value("--max-context-bytes")?.unwrap_or(65_536),
+            decision: BudgetDecision::Continue,
+            reason_code: None,
+        },
+        receipts: vec![verification_receipt.clone()],
+        delegation_receipts: Vec::new(),
+        verified_commit: Some(VerifiedCommitReceipt {
+            status: ReceiptStatus::Success,
+            commit_hash: Some(head_ref),
+            pushed_remote: options.string_value("--pushed-remote").map(str::to_owned),
+            pushed_ref: options.string_value("--pushed-ref").map(str::to_owned),
+            verification_receipts: vec![verification_receipt],
+        }),
+        post_run_review: Some(PostRunReviewSummary {
+            outcome: StintOutcome::Completed,
+            changed_summary: "sample input generated; no repository mutation performed".to_owned(),
+            verification_summary: format!(
+                "sample verification placeholder: {verification_command}"
+            ),
+            dirty_state: DirtyState::Clean,
+            commit_status: ReceiptStatus::Success,
+            push_status: if options.string_value("--pushed-remote").is_some()
+                && options.string_value("--pushed-ref").is_some()
+            {
+                ReceiptStatus::Success
+            } else {
+                ReceiptStatus::Pending
+            },
+            next_step,
+            reason_code: None,
+            policy_suggestions: vec![changebot_core::PolicySuggestion {
+                target_scope: "operator dogfood ergonomics".to_owned(),
+                rationale:
+                    "sample generated by operator-stint sample to avoid hand-authored DTO JSON"
+                        .to_owned(),
+                supporting_receipts: vec![receipt_id],
+            }],
+        }),
+    })
+}
+
+fn parse_forge_kind(value: &str) -> Result<ForgeKind> {
+    match value {
+        "github" => Ok(ForgeKind::GitHub),
+        "gitlab" => Ok(ForgeKind::GitLab),
+        "forgejo" => Ok(ForgeKind::Forgejo),
+        "gitea" => Ok(ForgeKind::Gitea),
+        "plain-git" | "plain_git" => Ok(ForgeKind::PlainGit),
+        "other" => Ok(ForgeKind::Other),
+        unknown => invalid_policy("--forge", format!("unsupported forge `{unknown}`")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorStintSampleReport {
+    command: String,
+    mode: String,
+    output_path: Option<String>,
+    sample: OperatorStint,
 }
 
 fn default_post_run_review_from_stint(stint: &OperatorStint) -> PostRunReviewSummary {
@@ -6599,6 +6758,90 @@ mod tests {
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&input_path);
         Ok(())
+    }
+
+    #[test]
+    fn operator_stint_sample_generates_valid_input_and_output_file() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-cli-operator-stint-sample-state");
+        let sample_path = std::env::temp_dir().join("changebot-cli-operator-stint-sample.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&sample_path);
+
+        let report_output = run_cli(&string_args(&[
+            "operator-stint",
+            "sample",
+            "--owner",
+            "brittonr",
+            "--repo-name",
+            "changebot",
+            "--branch",
+            "main",
+            "--head-ref",
+            "abc123",
+            "--objective",
+            "dogfood sample generation",
+            "--pushed-remote",
+            "origin",
+            "--pushed-ref",
+            "main",
+            "--output",
+            &sample_path.display().to_string(),
+        ]))?;
+        let report: OperatorStintSampleReport =
+            serde_json::from_str(&report_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.sample_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(report.command, "operator-stint sample");
+        assert_eq!(report.mode, "write");
+        assert!(sample_path.is_file());
+        assert_eq!(report.sample.repository.repository.owner, "brittonr");
+        assert_eq!(report.sample.repository.head_ref.as_deref(), Some("abc123"));
+        report
+            .sample
+            .validate(OperatorBounds::conservative_default())?;
+
+        let stint_output = run_cli(&string_args(&[
+            "operator-stint",
+            "--input",
+            &sample_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let stint_report: OperatorStintArtifactsReport = serde_json::from_str(&stint_output)
+            .map_err(|error| changebot_core::Error::InvalidPolicy {
+                field: "test.stint_report",
+                reason: error.to_string(),
+            })?;
+        assert_eq!(stint_report.receipt_count, 1);
+        assert!(state_dir.join(OPERATOR_STINT_FILE).is_file());
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&sample_path);
+        Ok(())
+    }
+
+    #[test]
+    fn operator_stint_sample_stdout_is_valid_stint_json() -> Result<()> {
+        let output = run_cli(&string_args(&[
+            "operator-stint",
+            "sample",
+            "--id",
+            "stdout-sample",
+            "--forge",
+            "plain-git",
+        ]))?;
+        let stint: OperatorStint = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.sample_stdout",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(stint.id, "stdout-sample");
+        assert_eq!(stint.repository.repository.forge, ForgeKind::PlainGit);
+        stint.validate(OperatorBounds::conservative_default())
     }
 
     #[test]

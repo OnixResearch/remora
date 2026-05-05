@@ -241,6 +241,13 @@ Changebot MUST support a shell-side operator stint workflow that writes bounded,
 - THEN Changebot MUST return a bounded operator-only status report instead of failing on the missing schedule summary
 - AND fail-on selectors for operator receipt health MUST still produce a nonzero exit when matched
 
+#### Scenario: Operator stint sample input is generated [r[hermes-orchestration.operator-stint-artifacts.scenario.sample-input]]
+
+- GIVEN an operator needs to start a fresh stint without hand-authoring the full `OperatorStint` JSON shape
+- WHEN the operator runs `operator-stint sample` with explicit repository or output overrides
+- THEN Changebot MUST emit a bounded valid `OperatorStint` JSON document that the existing `operator-stint --input` path accepts
+- AND the sample path MUST NOT discover provider credentials, tokens, remotes, or mutable output locations from ambient environment state
+
 ### Requirement: Policy maintenance suggestions [r[hermes-orchestration.policy-maintenance-suggestions]]
 
 Changebot MUST treat post-run policy, documentation, memory, and skill maintenance as bounded operator-visible suggestions unless a later explicit side-effect gate authorizes applying them.

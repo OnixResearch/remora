@@ -61,6 +61,13 @@ changebot radar-correlate \
   --state-dir <per-run-state-dir> \
   --hermes-dry-run
 
+changebot operator-stint sample \
+  --owner <owner> \
+  --repo-name <repo> \
+  --branch <branch> \
+  --head-ref <commit-or-ref> \
+  --output <operator-stint.json>
+
 changebot operator-stint \
   --input <operator-stint.json> \
   --state-dir <per-run-state-dir> \
