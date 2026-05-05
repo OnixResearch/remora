@@ -26,6 +26,8 @@ wiring can also be generated from typed Nickel and dogfooded through Rust lint:
 ```bash
 scripts/check-nickel-pipeline-configs.sh
 # Or, after exporting config/changebot/pipeline-default.ncl manifest/configs:
+changebot pipeline run --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
+  --output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json
 changebot pipeline lint --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-lint-report.json
 ```
@@ -204,6 +206,8 @@ changebot config lint --kind extraction-radar --input /tmp/extraction-radar-conf
 changebot config lint --kind tigerstyle-radar --input /tmp/tigerstyle-radar-config.json
 changebot config lint --kind external-analysis --input /tmp/external-analysis-config.json
 changebot config lint --kind radar-correlate --input /tmp/radar-correlation-config.json
+changebot pipeline run --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
+  --output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json
 changebot pipeline lint --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-lint-report.json
 ```
@@ -222,7 +226,7 @@ report before returning nonzero on failure. Error reports include stable
 structured diagnostics with `code`, `field`, `artifact_role`, optional `path`,
 `severity`, and `message` fields so operators can route issues such as
 `artifact_kind_mismatch`, `artifact_path_unavailable`, and `stale_policy_field`
-without parsing prose. `pipeline lint` composes these same validators over a Nickel-exported manifest: it reads only the manifest's explicit `config_exports` and `lint_order`, runs the per-kind checks in dependency order, emits one aggregate `pipeline lint` report, and rejects manifest drift such as unsupported schema versions, duplicate/unknown kinds, or order/export mismatches without inferring replacement paths. Lint still fails closed on stale fields such as Tiger
+without parsing prose. `pipeline lint` composes these same validators over a Nickel-exported manifest: it reads only the manifest's explicit `config_exports` and `lint_order`, runs the per-kind checks in dependency order, emits one aggregate `pipeline lint` report, and rejects manifest drift such as unsupported schema versions, duplicate/unknown kinds, or order/export mismatches without inferring replacement paths. `pipeline run` uses the same manifest, lints each stage immediately before execution, runs extraction/Tiger Style/radar correlation with Hermes dry-run semantics, runs external-analysis import read-only, writes per-stage artifacts under the manifest `state_dir`, and emits a bounded receipt with the embedded lint report plus stage report paths. Lint still fails closed on stale fields such as Tiger
 Style `fail_on_error_count` / `fail_on_warning_count` before running scanners,
 tools, reasoning backends, or radar correlation. For fully custom policies, the
 same config shape can be written by hand:

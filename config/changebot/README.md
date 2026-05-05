@@ -20,7 +20,7 @@ For radar/external-analysis pipeline fixtures, use Nickel only to author the rep
 scripts/check-nickel-pipeline-configs.sh
 ```
 
-The script typechecks `config/changebot/pipeline-default.ncl`, exports a manifest plus extraction-radar, Tiger Style radar, external-analysis, and radar-correlate configs, runs `changebot config lint` for each exported config, runs `changebot pipeline lint --manifest` for the aggregate manifest report, dogfoods the generated configs against a live fixture, and checks that negative Nickel fixtures fail before export. This catches config-shape drift early, but it is not a trust boundary: Rust `config lint`, aggregate `pipeline lint`, and runtime DTO validation remain the final fail-closed authority over artifacts, provenance, gates, and execution behavior.
+The script typechecks `config/changebot/pipeline-default.ncl`, exports a manifest plus extraction-radar, Tiger Style radar, external-analysis, and radar-correlate configs, runs `changebot pipeline run --manifest` to lint each stage before execution and write a bounded run receipt, runs `changebot pipeline lint --manifest` for the aggregate post-run manifest report, and checks that negative Nickel fixtures fail before export. This catches config-shape drift early, but it is not a trust boundary: Rust `config lint`, `pipeline run`, `pipeline lint`, and runtime DTO validation still fail closed after Nickel export.
 
 For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --config <exported-config.json> --state-dir <per-run-dir> --root <repo>

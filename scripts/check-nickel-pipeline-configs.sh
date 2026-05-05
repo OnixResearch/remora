@@ -21,14 +21,23 @@ nickel export "$PIPELINE" --field configs.tigerstyle_radar -o "$ROOT/configs/tig
 nickel export "$PIPELINE" --field configs.external_analysis -o "$ROOT/configs/external-analysis.json"
 nickel export "$PIPELINE" --field configs.radar_correlate -o "$ROOT/configs/radar-correlate.json"
 
-echo "[lint] validate Nickel-exported stage configs"
-cargo run -p changebot --quiet -- config lint --kind extraction-radar --input "$ROOT/configs/extraction-radar.json" --output "$ROOT/configs/extraction-radar-lint.json" >/dev/null
-cargo run -p changebot --quiet -- config lint --kind tigerstyle-radar --input "$ROOT/configs/tigerstyle-radar.json" --output "$ROOT/configs/tigerstyle-radar-lint.json" >/dev/null
-cargo run -p changebot --quiet -- config lint --kind external-analysis --input "$ROOT/configs/external-analysis.json" --output "$ROOT/configs/external-analysis-lint.json" >/dev/null
-cargo run -p changebot --quiet -- extraction-radar --config "$ROOT/configs/extraction-radar.json" --state-dir "$ROOT/state/extraction" --hermes-dry-run >/dev/null
-cargo run -p changebot --quiet -- tigerstyle-radar --config "$ROOT/configs/tigerstyle-radar.json" --state-dir "$ROOT/state/tigerstyle" --hermes-dry-run >/dev/null
-cargo run -p changebot --quiet -- external-analysis --config "$ROOT/configs/external-analysis.json" --state-dir "$ROOT/state/external" >/dev/null
-cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate.json" --output "$ROOT/configs/radar-correlate-lint.json" >/dev/null
+echo "[run] execute Nickel-exported manifest with lint-before-stage receipts"
+cargo run -p changebot --quiet -- pipeline run --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-run-report.json" >/dev/null
+python - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "configs" / "pipeline-run-report.json").read_text())
+assert report["command"] == "pipeline run", report
+assert report["status"] == "ok", report
+assert report["stage_count"] == 4, report
+assert report["diagnostic_count"] == 0, report
+assert [stage["kind"] for stage in report["stages"]] == [
+    "extraction-radar", "tigerstyle-radar", "external-analysis", "radar-correlate"
+], report
+for stage in report["stages"]:
+    assert stage["status"] == "ok", stage
+    assert stage["report_path"], stage
+PY
 
 echo "[lint] aggregate manifest lint"
 cargo run -p changebot --quiet -- pipeline lint --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-lint-report.json" >/dev/null
