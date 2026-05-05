@@ -108,7 +108,7 @@ metadata.
 
 ## Boundary rule
 
-For radar/external-analysis demos, `scripts/check-nickel-pipeline-configs.sh` exports `pipeline-default.ncl` into a manifest plus stage configs, runs `changebot pipeline run --manifest` so Rust lints each stage immediately before execution and emits a bounded run receipt, reruns `changebot pipeline run --resume` so existing deterministic report artifacts are skipped with structured `skipped_stage_count` evidence, then runs `changebot pipeline lint --manifest` to produce a single aggregate post-run report over the exported manifest, and confirms negative Nickel fixtures fail for absolute paths, empty ids, stale Tiger Style policy keys, unsupported external sources, bad digests, and invalid bounds.
+For radar/external-analysis demos, `scripts/check-nickel-pipeline-configs.sh` exports `pipeline-default.ncl` into a manifest plus stage configs, runs `changebot pipeline run --manifest` so Rust lints each stage immediately before execution and emits a bounded run receipt, reruns `changebot pipeline run --resume` so existing deterministic report artifacts are skipped only after report-shape and config-freshness validation, with structured `skipped_stage_count` evidence, then runs `changebot pipeline lint --manifest` to produce a single aggregate post-run report over the exported manifest, and confirms negative Nickel fixtures fail for absolute paths, empty ids, stale Tiger Style policy keys, unsupported external sources, bad digests, and invalid bounds.
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, reasoning CLI defaults, review tone, and verification gates. The exported JSON is still validated by Rust before use.
 

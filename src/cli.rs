@@ -1171,7 +1171,7 @@ fn run_plan(args: &[String]) -> Result<String> {
 }
 
 fn plan_from_input_file(
-    input_path: &PathBuf,
+    input_path: &Path,
     config: Option<&OperatorConfig>,
 ) -> Result<changebot_core::UpdatePlan> {
     let input: PlanInputFile = read_json_file(input_path)?;
@@ -2472,7 +2472,7 @@ fn run_pipeline_run(args: &[String]) -> Result<String> {
 }
 
 fn pipeline_run_report_from_manifest(
-    manifest_path: &PathBuf,
+    manifest_path: &Path,
     resume: bool,
 ) -> std::result::Result<PipelineRunReport, Box<(changebot_core::Error, Option<PipelineRunReport>)>>
 {
@@ -2530,7 +2530,9 @@ fn pipeline_run_report_from_manifest(
             }
         }
         let expected_report_path = pipeline_run_stage_report_path(&state_dir, kind);
-        if resume && expected_report_path.is_file() {
+        if resume
+            && resume_stage_report_is_valid(kind, &config_path, &state_dir, &expected_report_path)
+        {
             run_stages.push(pipeline_run_stage_report(
                 kind,
                 &config_path,
@@ -2648,6 +2650,83 @@ fn pipeline_run_stage_report_path(state_dir: &Path, kind: ConfigLintKind) -> Pat
     }
 }
 
+fn resume_stage_report_is_valid(
+    kind: ConfigLintKind,
+    config_path: &Path,
+    _state_dir: &Path,
+    report_path: &Path,
+) -> bool {
+    if !report_path.is_file() || !resume_stage_report_has_expected_schema(kind, report_path) {
+        return false;
+    }
+    let Ok(report_modified) = fs::metadata(report_path).and_then(|metadata| metadata.modified())
+    else {
+        return false;
+    };
+    let Ok(config_modified) = fs::metadata(config_path).and_then(|metadata| metadata.modified())
+    else {
+        return false;
+    };
+    report_modified >= config_modified
+}
+
+fn resume_stage_report_has_expected_schema(kind: ConfigLintKind, report_path: &Path) -> bool {
+    let Ok(report): std::result::Result<serde_json::Value, _> = read_json_file(report_path) else {
+        return false;
+    };
+    match kind {
+        ConfigLintKind::ExtractionRadar => {
+            report
+                .get("candidates")
+                .and_then(|value| value.as_array())
+                .is_some()
+                && report
+                    .get("summary")
+                    .and_then(|value| value.as_object())
+                    .is_some()
+        }
+        ConfigLintKind::TigerstyleRadar => {
+            report
+                .get("runner")
+                .and_then(|value| value.as_object())
+                .is_some()
+                && report
+                    .get("policy")
+                    .and_then(|value| value.as_object())
+                    .is_some()
+                && report
+                    .get("findings")
+                    .and_then(|value| value.as_array())
+                    .is_some()
+        }
+        ConfigLintKind::ExternalAnalysis => {
+            report.get("command").and_then(|value| value.as_str()) == Some("external-analysis")
+                && report
+                    .get("accepted_count")
+                    .and_then(|value| value.as_u64())
+                    .is_some()
+                && report
+                    .get("source_artifact_refs")
+                    .and_then(|value| value.as_array())
+                    .is_some()
+        }
+        ConfigLintKind::RadarCorrelate => {
+            report
+                .get("input")
+                .and_then(|value| value.as_object())
+                .is_some()
+                && report
+                    .get("report")
+                    .and_then(|value| value.as_object())
+                    .is_some()
+                && report
+                    .get("dashboard")
+                    .and_then(|value| value.as_object())
+                    .is_some()
+        }
+    }
+}
+
 fn run_pipeline_stage(
     kind: ConfigLintKind,
     config_path: &Path,
@@ -2673,7 +2752,7 @@ fn run_pipeline_stage(
 }
 
 fn pipeline_lint_report_from_manifest(
-    manifest_path: &PathBuf,
+    manifest_path: &Path,
 ) -> std::result::Result<PipelineLintReport, Box<(changebot_core::Error, Option<PipelineLintReport>)>>
 {
     let manifest: PipelineLintManifest =
@@ -6725,7 +6804,7 @@ fn run_config_lint(args: &[String]) -> Result<String> {
 
 fn config_lint_report_for_file(
     kind: ConfigLintKind,
-    input_path: &PathBuf,
+    input_path: &Path,
 ) -> std::result::Result<ConfigLintReport, Box<(changebot_core::Error, ConfigLintReport)>> {
     match lint_config_file(kind, input_path) {
         Ok(()) => Ok(config_lint_report(kind, input_path, "ok", Vec::new())),
@@ -6841,7 +6920,7 @@ fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
     }
 }
 
-fn lint_config_file(kind: ConfigLintKind, input_path: &PathBuf) -> Result<()> {
+fn lint_config_file(kind: ConfigLintKind, input_path: &Path) -> Result<()> {
     match kind {
         ConfigLintKind::ExtractionRadar => {
             let config: ExtractionRadarConfigFile = read_json_file(input_path)?;
@@ -7120,7 +7199,7 @@ fn resolve_report_artifact_path(report_path: &Path, artifact_path: &str) -> Path
         .unwrap_or(path)
 }
 
-fn validate_no_stale_tigerstyle_policy_keys(input_path: &PathBuf) -> Result<()> {
+fn validate_no_stale_tigerstyle_policy_keys(input_path: &Path) -> Result<()> {
     let raw: serde_json::Value = read_json_file(input_path)?;
     let Some(policy) = raw.get("policy").and_then(serde_json::Value::as_object) else {
         return Ok(());
@@ -7249,7 +7328,7 @@ fn parse_options(args: &[String]) -> Result<ParsedOptions<'_>> {
     Ok(ParsedOptions { pairs, flags })
 }
 
-fn read_json_file<T>(path: &PathBuf) -> Result<T>
+fn read_json_file<T>(path: &Path) -> Result<T>
 where
     T: for<'de> Deserialize<'de>,
 {
@@ -9301,6 +9380,119 @@ mod tests {
             })?;
         assert_eq!(plain_report.status, "ok");
         assert_eq!(plain_report.skipped_stage_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_run_resume_reexecutes_invalid_stage_report() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-invalid-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+        ]))?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+        ]))?;
+
+        fs::write(
+            root.join("state/extraction/extraction-report.json"),
+            "{\"command\":\"wrong-stage\"}\n",
+        )
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.pipeline_run_resume_invalid_report_write",
+            reason: error.to_string(),
+        })?;
+
+        let resume_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--resume",
+        ]))?;
+        let resume_report: PipelineRunReport =
+            serde_json::from_str(&resume_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_invalid_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(resume_report.status, "ok");
+        assert_eq!(resume_report.stage_count, 4);
+        assert_eq!(resume_report.skipped_stage_count, 3);
+        let first_stage =
+            resume_report
+                .stages
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_invalid_first_stage",
+                    reason: "expected first stage".to_owned(),
+                })?;
+        assert_eq!(first_stage.kind, "extraction-radar");
+        assert_eq!(first_stage.status, "ok");
+        assert!(
+            resume_report
+                .stages
+                .iter()
+                .skip(1)
+                .all(|stage| stage.status == "skipped")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_run_resume_reexecutes_stale_stage_report() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-stale-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+        ]))?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+        ]))?;
+
+        let extraction_config_path = root.join("configs/extraction-radar.json");
+        let config: ExtractionRadarConfigFile = read_json_file(&extraction_config_path)?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        write_json_file(&extraction_config_path, &config)?;
+
+        let resume_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--resume",
+        ]))?;
+        let resume_report: PipelineRunReport =
+            serde_json::from_str(&resume_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(resume_report.status, "ok");
+        assert_eq!(resume_report.skipped_stage_count, 3);
+        let first_stage =
+            resume_report
+                .stages
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_first_stage",
+                    reason: "expected first stage".to_owned(),
+                })?;
+        assert_eq!(first_stage.status, "ok");
         Ok(())
     }
 

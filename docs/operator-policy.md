@@ -305,7 +305,7 @@ That script typechecks `config/changebot/pipeline-default.ncl`, exports a
 manifest plus the four stage configs, runs `changebot pipeline run --manifest`
 to lint each stage immediately before execution and write one bounded run
 receipt, reruns `changebot pipeline run --resume` to verify deterministic report
-artifacts are skipped with structured `skipped_stage_count` evidence, runs
+artifacts are skipped only after report-shape and config-freshness validation, with structured `skipped_stage_count` evidence, runs
 `changebot pipeline lint --manifest` for one aggregate post-run
 report, and asserts negative Nickel fixtures fail for stale policy keys, bad
 paths, bad source kinds, bad digests, and bad bounds. Nickel catches shape/path
