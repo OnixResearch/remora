@@ -494,6 +494,7 @@ struct PipelineRunReport {
     status: String,
     lint_report: Option<PipelineLintReport>,
     stage_count: u32,
+    skipped_stage_count: u32,
     diagnostic_count: u32,
     stages: Vec<PipelineRunStageReport>,
     diagnostics: Vec<ConfigLintDiagnostic>,
@@ -2451,8 +2452,9 @@ fn run_pipeline_run(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let manifest_path = require_path(&options, "--manifest")?;
     let output_path = options.path_value("--output")?;
+    let resume = options.has_flag("--resume");
 
-    match pipeline_run_report_from_manifest(&manifest_path) {
+    match pipeline_run_report_from_manifest(&manifest_path, resume) {
         Ok(report) => {
             if let Some(path) = &output_path {
                 write_json_file(path, &report)?;
@@ -2471,6 +2473,7 @@ fn run_pipeline_run(args: &[String]) -> Result<String> {
 
 fn pipeline_run_report_from_manifest(
     manifest_path: &PathBuf,
+    resume: bool,
 ) -> std::result::Result<PipelineRunReport, Box<(changebot_core::Error, Option<PipelineRunReport>)>>
 {
     let manifest: PipelineLintManifest =
@@ -2525,6 +2528,18 @@ fn pipeline_run_report_from_manifest(
                 );
                 return Err(Box::new((error, Some(report))));
             }
+        }
+        let expected_report_path = pipeline_run_stage_report_path(&state_dir, kind);
+        if resume && expected_report_path.is_file() {
+            run_stages.push(pipeline_run_stage_report(
+                kind,
+                &config_path,
+                &state_dir,
+                "skipped",
+                Some(expected_report_path),
+                Vec::new(),
+            ));
+            continue;
         }
         match run_pipeline_stage(kind, &config_path, &state_dir) {
             Ok(report_path) => run_stages.push(pipeline_run_stage_report(
@@ -2583,6 +2598,13 @@ fn pipeline_run_report(
         status: status.to_owned(),
         lint_report,
         stage_count: bounded_u32(stages.len()).unwrap_or(u32::MAX),
+        skipped_stage_count: bounded_u32(
+            stages
+                .iter()
+                .filter(|stage| stage.status == "skipped")
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
         diagnostic_count: bounded_u32(diagnostics.len()).unwrap_or(u32::MAX),
         stages,
         diagnostics,
@@ -7694,7 +7716,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -9162,6 +9184,7 @@ mod tests {
         assert_eq!(stdout_report.command, "pipeline run");
         assert_eq!(stdout_report.status, "ok");
         assert_eq!(stdout_report.stage_count, 4);
+        assert_eq!(stdout_report.skipped_stage_count, 0);
         assert_eq!(stdout_report.diagnostic_count, 0);
         assert_eq!(
             stdout_report
@@ -9192,6 +9215,92 @@ mod tests {
             root.join("state/radar/radar-correlation-report.json")
                 .is_file()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_run_resume_skips_existing_stage_reports() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+        ]))?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        let first_report_path = root.join("configs/pipeline-run-first.json");
+        let resume_report_path = root.join("configs/pipeline-run-resume.json");
+
+        let first_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &first_report_path.display().to_string(),
+        ]))?;
+        let first_report: PipelineRunReport =
+            serde_json::from_str(&first_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_first_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(first_report.status, "ok");
+        assert_eq!(first_report.skipped_stage_count, 0);
+
+        let resume_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &resume_report_path.display().to_string(),
+            "--resume",
+        ]))?;
+        let resume_report: PipelineRunReport =
+            serde_json::from_str(&resume_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(resume_report.status, "ok");
+        assert_eq!(resume_report.stage_count, 4);
+        assert_eq!(resume_report.skipped_stage_count, 4);
+        assert!(
+            resume_report
+                .stages
+                .iter()
+                .all(|stage| stage.status == "skipped")
+        );
+        assert!(
+            resume_report
+                .stages
+                .iter()
+                .all(|stage| stage.report_path.is_some())
+        );
+
+        let plain_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &root
+                .join("configs/pipeline-run-no-resume.json")
+                .display()
+                .to_string(),
+        ]))?;
+        let plain_report: PipelineRunReport =
+            serde_json::from_str(&plain_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_no_resume_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(plain_report.status, "ok");
+        assert_eq!(plain_report.skipped_stage_count, 0);
         Ok(())
     }
 

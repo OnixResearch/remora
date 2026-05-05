@@ -39,6 +39,20 @@ for stage in report["stages"]:
     assert stage["report_path"], stage
 PY
 
+echo "[run] resume skips completed Nickel-exported stages"
+cargo run -p changebot --quiet -- pipeline run --manifest "$ROOT/configs/pipeline-manifest.json" --resume --output "$ROOT/configs/pipeline-run-resume-report.json" >/dev/null
+python - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "configs" / "pipeline-run-resume-report.json").read_text())
+assert report["command"] == "pipeline run", report
+assert report["status"] == "ok", report
+assert report["stage_count"] == 4, report
+assert report["skipped_stage_count"] == 4, report
+assert [stage["status"] for stage in report["stages"]] == ["skipped", "skipped", "skipped", "skipped"], report
+assert all(stage["report_path"] for stage in report["stages"]), report
+PY
+
 echo "[lint] aggregate manifest lint"
 cargo run -p changebot --quiet -- pipeline lint --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-lint-report.json" >/dev/null
 python - "$ROOT" <<'PY'
