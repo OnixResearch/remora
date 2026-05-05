@@ -187,7 +187,19 @@ changebot external-analysis wrap-vericoder \
 The helper validates the captured record, preserves it as source/evidence, and
 writes a validated `changebot.external-analysis.v1` artifact. It does not discover
 tools, invoke Vericoder, run scanners, inspect source trees, create branches,
-publish comments, mark gates passed, or mutate repositories. A typical import
+publish comments, mark gates passed, or mutate repositories. Operators can
+continuously dogfood this handoff with a self-contained fixture:
+
+```bash
+changebot radar-demo --output-dir /tmp/changebot-radar-demo --external-source vericoder-wrapper --run
+changebot pipeline sample --output-dir /tmp/changebot-pipeline-demo --external-source vericoder-wrapper --run
+```
+
+The Vericoder-wrapper demo writes `fixtures/vericoder-trajectory-record.json`,
+runs `external-analysis wrap-vericoder` before importing the normalized artifact,
+and correlates the wrapped evidence report-only with extraction/Tiger Style radar
+outputs. It still does not spawn Vericoder or grant mutation, publish, branch, or
+gate authority. A typical import
 config is:
 
 ```json

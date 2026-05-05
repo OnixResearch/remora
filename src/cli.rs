@@ -485,6 +485,7 @@ struct RadarDemoReport {
     command: String,
     mode: String,
     output_dir: String,
+    external_source: String,
     fixture_paths: Vec<String>,
     config_paths: Vec<String>,
     state_dirs: Vec<String>,
@@ -497,6 +498,46 @@ struct RadarDemoRunReport {
     command: String,
     state_dir: String,
     report_path: String,
+}
+
+struct RadarDemoPipelinePaths<'a> {
+    extraction_config_path: &'a Path,
+    tigerstyle_config_path: &'a Path,
+    external_config_path: &'a Path,
+    radar_config_path: &'a Path,
+    state_dir: &'a Path,
+    vericoder_trajectory_path: &'a Path,
+    external_artifact_path: &'a Path,
+    vericoder_wrap_report_path: &'a Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RadarDemoExternalSource {
+    Normalized,
+    VericoderWrapper,
+}
+
+impl RadarDemoExternalSource {
+    fn from_options(options: &ParsedOptions<'_>) -> Result<Self> {
+        match options
+            .string_value("--external-source")
+            .unwrap_or("normalized")
+        {
+            "normalized" => Ok(Self::Normalized),
+            "vericoder-wrapper" => Ok(Self::VericoderWrapper),
+            value => invalid_policy(
+                "radar_demo.external_source",
+                format!("unsupported external source `{value}`"),
+            ),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normalized => "normalized",
+            Self::VericoderWrapper => "vericoder-wrapper",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2314,6 +2355,7 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
         reason: error.to_string(),
     })?;
 
+    let external_source = RadarDemoExternalSource::from_options(&options)?;
     let fixture_dir = output_dir.join("fixtures");
     let config_dir = output_dir.join("configs");
     let state_dir = output_dir.join("state");
@@ -2336,6 +2378,10 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
     let scanner_path = fixture_dir.join("extraction-scanner.json");
     let tigerstyle_fixture_path = fixture_dir.join("tigerstyle.ndjson");
     let external_artifact_path = fixture_dir.join("external-analysis-artifact.json");
+    let vericoder_trajectory_path = fixture_dir.join("vericoder-trajectory-record.json");
+    let vericoder_wrap_report_path = state_dir
+        .join("external")
+        .join("vericoder-wrap-report.json");
     let extraction_config_path = config_dir.join("extraction-radar.json");
     let tigerstyle_config_path = config_dir.join("tigerstyle-radar.json");
     let external_config_path = config_dir.join("external-analysis.json");
@@ -2352,10 +2398,20 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
         "radar_demo.tigerstyle_fixture",
         radar_demo_tigerstyle_ndjson(),
     )?;
-    write_json_file(
-        &external_artifact_path,
-        &radar_demo_external_analysis_json(),
-    )?;
+    match external_source {
+        RadarDemoExternalSource::Normalized => {
+            write_json_file(
+                &external_artifact_path,
+                &radar_demo_external_analysis_json(),
+            )?;
+        }
+        RadarDemoExternalSource::VericoderWrapper => {
+            write_json_file(
+                &vericoder_trajectory_path,
+                &radar_demo_vericoder_trajectory_json(),
+            )?;
+        }
+    }
 
     let extraction_config = ExtractionRadarConfigFile {
         scanner_output_path: scanner_path.display().to_string(),
@@ -2421,13 +2477,17 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
     write_json_file(&external_config_path, &external_config)?;
     write_json_file(&radar_config_path, &radar_config)?;
 
-    let run_commands = radar_demo_run_commands(
-        &extraction_config_path,
-        &tigerstyle_config_path,
-        &external_config_path,
-        &radar_config_path,
-        &state_dir,
-    );
+    let pipeline_paths = RadarDemoPipelinePaths {
+        extraction_config_path: &extraction_config_path,
+        tigerstyle_config_path: &tigerstyle_config_path,
+        external_config_path: &external_config_path,
+        radar_config_path: &radar_config_path,
+        state_dir: &state_dir,
+        vericoder_trajectory_path: &vericoder_trajectory_path,
+        external_artifact_path: &external_artifact_path,
+        vericoder_wrap_report_path: &vericoder_wrap_report_path,
+    };
+    let run_commands = radar_demo_run_commands(&pipeline_paths, external_source);
     let readme_path = output_dir.join("README.md");
     write_bounded_text_file(
         &readme_path,
@@ -2436,13 +2496,7 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
     )?;
 
     let run_reports = if options.has_flag("--run") {
-        run_radar_demo_pipeline(
-            &extraction_config_path,
-            &tigerstyle_config_path,
-            &external_config_path,
-            &radar_config_path,
-            &state_dir,
-        )?
+        run_radar_demo_pipeline(&pipeline_paths, external_source)?
     } else {
         Vec::new()
     };
@@ -2456,12 +2510,15 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
         command: "radar-demo".to_owned(),
         mode: mode.to_owned(),
         output_dir: output_dir.display().to_string(),
-        fixture_paths: vec![
-            repo_file.display().to_string(),
-            scanner_path.display().to_string(),
-            tigerstyle_fixture_path.display().to_string(),
-            external_artifact_path.display().to_string(),
-        ],
+        external_source: external_source.as_str().to_owned(),
+        fixture_paths: radar_demo_fixture_paths(
+            &repo_file,
+            &scanner_path,
+            &tigerstyle_fixture_path,
+            &external_artifact_path,
+            &vericoder_trajectory_path,
+            external_source,
+        ),
         config_paths: vec![
             extraction_config_path.display().to_string(),
             tigerstyle_config_path.display().to_string(),
@@ -2482,21 +2539,18 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
 }
 
 fn run_radar_demo_pipeline(
-    extraction_config_path: &Path,
-    tigerstyle_config_path: &Path,
-    external_config_path: &Path,
-    radar_config_path: &Path,
-    state_dir: &Path,
+    paths: &RadarDemoPipelinePaths<'_>,
+    external_source: RadarDemoExternalSource,
 ) -> Result<Vec<RadarDemoRunReport>> {
-    let extraction_state = state_dir.join("extraction");
-    let tigerstyle_state = state_dir.join("tigerstyle");
-    let external_state = state_dir.join("external");
-    let radar_state = state_dir.join("radar");
+    let extraction_state = paths.state_dir.join("extraction");
+    let tigerstyle_state = paths.state_dir.join("tigerstyle");
+    let external_state = paths.state_dir.join("external");
+    let radar_state = paths.state_dir.join("radar");
 
     let _extraction = run_cli(&[
         "extraction-radar".to_owned(),
         "--config".to_owned(),
-        extraction_config_path.display().to_string(),
+        paths.extraction_config_path.display().to_string(),
         "--state-dir".to_owned(),
         extraction_state.display().to_string(),
         "--hermes-dry-run".to_owned(),
@@ -2504,28 +2558,53 @@ fn run_radar_demo_pipeline(
     let _tigerstyle = run_cli(&[
         "tigerstyle-radar".to_owned(),
         "--config".to_owned(),
-        tigerstyle_config_path.display().to_string(),
+        paths.tigerstyle_config_path.display().to_string(),
         "--state-dir".to_owned(),
         tigerstyle_state.display().to_string(),
         "--hermes-dry-run".to_owned(),
     ])?;
+    let wrapper_report = if external_source == RadarDemoExternalSource::VericoderWrapper {
+        let _wrapper = run_cli(&[
+            "external-analysis".to_owned(),
+            "wrap-vericoder".to_owned(),
+            "--trajectory".to_owned(),
+            paths.vericoder_trajectory_path.display().to_string(),
+            "--trajectory-digest".to_owned(),
+            radar_demo_vericoder_trajectory_digest().to_owned(),
+            "--repository-id".to_owned(),
+            "repo-a".to_owned(),
+            "--selected-text-digest".to_owned(),
+            radar_demo_vericoder_selected_text_digest().to_owned(),
+            "--output".to_owned(),
+            paths.external_artifact_path.display().to_string(),
+            "--report".to_owned(),
+            paths.vericoder_wrap_report_path.display().to_string(),
+        ])?;
+        Some(RadarDemoRunReport {
+            command: "external-analysis wrap-vericoder".to_owned(),
+            state_dir: external_state.display().to_string(),
+            report_path: paths.vericoder_wrap_report_path.display().to_string(),
+        })
+    } else {
+        None
+    };
     let _external = run_cli(&[
         "external-analysis".to_owned(),
         "--config".to_owned(),
-        external_config_path.display().to_string(),
+        paths.external_config_path.display().to_string(),
         "--state-dir".to_owned(),
         external_state.display().to_string(),
     ])?;
     let _radar = run_cli(&[
         "radar-correlate".to_owned(),
         "--config".to_owned(),
-        radar_config_path.display().to_string(),
+        paths.radar_config_path.display().to_string(),
         "--state-dir".to_owned(),
         radar_state.display().to_string(),
         "--hermes-dry-run".to_owned(),
     ])?;
 
-    Ok(vec![
+    let mut reports = vec![
         RadarDemoRunReport {
             command: "extraction-radar".to_owned(),
             state_dir: extraction_state.display().to_string(),
@@ -2542,54 +2621,86 @@ fn run_radar_demo_pipeline(
                 .display()
                 .to_string(),
         },
-        RadarDemoRunReport {
-            command: "external-analysis".to_owned(),
-            state_dir: external_state.display().to_string(),
-            report_path: external_state
-                .join("external-analysis-report.json")
-                .display()
-                .to_string(),
-        },
-        RadarDemoRunReport {
-            command: "radar-correlate".to_owned(),
-            state_dir: radar_state.display().to_string(),
-            report_path: radar_state
-                .join("radar-correlation-report.json")
-                .display()
-                .to_string(),
-        },
-    ])
+    ];
+    if let Some(wrapper_report) = wrapper_report {
+        reports.push(wrapper_report);
+    }
+    reports.push(RadarDemoRunReport {
+        command: "external-analysis".to_owned(),
+        state_dir: external_state.display().to_string(),
+        report_path: external_state
+            .join("external-analysis-report.json")
+            .display()
+            .to_string(),
+    });
+    reports.push(RadarDemoRunReport {
+        command: "radar-correlate".to_owned(),
+        state_dir: radar_state.display().to_string(),
+        report_path: radar_state
+            .join("radar-correlation-report.json")
+            .display()
+            .to_string(),
+    });
+    Ok(reports)
 }
 
 fn radar_demo_run_commands(
-    extraction_config_path: &Path,
-    tigerstyle_config_path: &Path,
-    external_config_path: &Path,
-    radar_config_path: &Path,
-    state_dir: &Path,
+    paths: &RadarDemoPipelinePaths<'_>,
+    external_source: RadarDemoExternalSource,
 ) -> Vec<String> {
-    vec![
+    let mut commands = vec![
         format!(
             "changebot extraction-radar --config {} --state-dir {} --hermes-dry-run",
-            extraction_config_path.display(),
-            state_dir.join("extraction").display()
+            paths.extraction_config_path.display(),
+            paths.state_dir.join("extraction").display()
         ),
         format!(
             "changebot tigerstyle-radar --config {} --state-dir {} --hermes-dry-run",
-            tigerstyle_config_path.display(),
-            state_dir.join("tigerstyle").display()
+            paths.tigerstyle_config_path.display(),
+            paths.state_dir.join("tigerstyle").display()
         ),
-        format!(
-            "changebot external-analysis --config {} --state-dir {}",
-            external_config_path.display(),
-            state_dir.join("external").display()
-        ),
-        format!(
-            "changebot radar-correlate --config {} --state-dir {} --hermes-dry-run",
-            radar_config_path.display(),
-            state_dir.join("radar").display()
-        ),
-    ]
+    ];
+    if external_source == RadarDemoExternalSource::VericoderWrapper {
+        commands.push(format!(
+            "changebot external-analysis wrap-vericoder --trajectory {} --trajectory-digest {} --repository-id repo-a --selected-text-digest {} --output {} --report {}",
+            paths.vericoder_trajectory_path.display(),
+            radar_demo_vericoder_trajectory_digest(),
+            radar_demo_vericoder_selected_text_digest(),
+            paths.external_artifact_path.display(),
+            paths.vericoder_wrap_report_path.display()
+        ));
+    }
+    commands.push(format!(
+        "changebot external-analysis --config {} --state-dir {}",
+        paths.external_config_path.display(),
+        paths.state_dir.join("external").display()
+    ));
+    commands.push(format!(
+        "changebot radar-correlate --config {} --state-dir {} --hermes-dry-run",
+        paths.radar_config_path.display(),
+        paths.state_dir.join("radar").display()
+    ));
+    commands
+}
+
+fn radar_demo_fixture_paths(
+    repo_file: &Path,
+    scanner_path: &Path,
+    tigerstyle_fixture_path: &Path,
+    external_artifact_path: &Path,
+    vericoder_trajectory_path: &Path,
+    external_source: RadarDemoExternalSource,
+) -> Vec<String> {
+    let mut paths = vec![
+        repo_file.display().to_string(),
+        scanner_path.display().to_string(),
+        tigerstyle_fixture_path.display().to_string(),
+        external_artifact_path.display().to_string(),
+    ];
+    if external_source == RadarDemoExternalSource::VericoderWrapper {
+        paths.push(vericoder_trajectory_path.display().to_string());
+    }
+    paths
 }
 
 fn radar_demo_readme(run_commands: &[String]) -> String {
@@ -2634,7 +2745,7 @@ fn radar_demo_scanner_json() -> serde_json::Value {
                     "end_line": 33,
                     "line_count": 24,
                     "token_count": 80,
-                    "selected_text_digest": "sha256:a"
+                    "selected_text_digest": radar_demo_vericoder_selected_text_digest()
                 },
                 {
                     "repository_id": "repo-b",
@@ -2644,7 +2755,7 @@ fn radar_demo_scanner_json() -> serde_json::Value {
                     "end_line": 27,
                     "line_count": 24,
                     "token_count": 80,
-                    "selected_text_digest": "sha256:b"
+                    "selected_text_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
                 }
             ]
         }]
@@ -2677,7 +2788,7 @@ fn radar_demo_external_analysis_json() -> serde_json::Value {
                 "file_path": "src/lib.rs",
                 "start_line": 12,
                 "end_line": 20,
-                "selected_text_digest": "sha256:a"
+                "selected_text_digest": radar_demo_vericoder_selected_text_digest()
             },
             "evidence_refs": [{
                 "artifact_id": "vericoder-trajectory",
@@ -2710,6 +2821,48 @@ fn radar_demo_external_analysis_json() -> serde_json::Value {
                 "schema_version": "vericoder.trajectory.v1"
             }],
             "reason_code": null
+        }
+    })
+}
+
+fn radar_demo_vericoder_selected_text_digest() -> &'static str {
+    "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}
+
+fn radar_demo_vericoder_trajectory_digest() -> &'static str {
+    "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}
+
+fn radar_demo_vericoder_trajectory_json() -> serde_json::Value {
+    serde_json::json!({
+        "id": "radar-demo-vericoder-trajectory-001",
+        "schema_version": "vericoder.trajectory-record.v1",
+        "status": "Accepted",
+        "original_candidate": {
+            "id": "radar-demo-shared-helper",
+            "node_kind": "Function",
+            "source": {
+                "path": "src/lib.rs",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "span": {
+                "line_start": 12,
+                "line_end": 20
+            }
+        },
+        "oracle_outcome": {
+            "exit_status": 0,
+            "kind": "Verified",
+            "promote_to_trajectory_archive": true,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "transcript": "fixtures/vericoder-transcript.txt"
+        },
+        "final_contract": {
+            "family": "Bounds"
+        },
+        "index": {
+            "local_record_path": "fixtures/vericoder-trajectory-record.json",
+            "proof_family": "Bounds"
         }
     })
 }
@@ -7723,6 +7876,7 @@ mod tests {
         })?;
         assert_eq!(report.command, "radar-demo");
         assert_eq!(report.mode, "write");
+        assert_eq!(report.external_source, "normalized");
         assert_eq!(report.config_paths.len(), 5);
         assert!(report.run_reports.is_empty());
         assert!(root.join("README.md").exists());
@@ -7847,6 +8001,88 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn radar_demo_vericoder_wrapper_run_executes_wrapper_handoff() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-radar-demo-vericoder-run-fixture");
+        let _ = fs::remove_dir_all(&root);
+        let output = run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+            "--external-source",
+            "vericoder-wrapper",
+            "--run",
+        ]))?;
+        let report: RadarDemoReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.radar_demo_vericoder_run_report",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(report.mode, "run");
+        assert_eq!(report.external_source, "vericoder-wrapper");
+        assert_eq!(report.run_reports.len(), 5);
+        assert!(
+            report
+                .run_reports
+                .iter()
+                .any(|entry| entry.command == "external-analysis wrap-vericoder")
+        );
+        assert!(
+            root.join("fixtures/vericoder-trajectory-record.json")
+                .is_file()
+        );
+        assert!(
+            root.join("fixtures/external-analysis-artifact.json")
+                .is_file()
+        );
+        assert!(
+            root.join("state/external/vericoder-wrap-report.json")
+                .is_file()
+        );
+
+        let wrapper_report: serde_json::Value =
+            read_json_file(&root.join("state/external/vericoder-wrap-report.json"))?;
+        assert_eq!(
+            wrapper_report
+                .get("status")
+                .and_then(serde_json::Value::as_str),
+            Some("ok")
+        );
+        let wrapped_artifact: serde_json::Value =
+            read_json_file(&root.join("fixtures/external-analysis-artifact.json"))?;
+        assert_eq!(
+            wrapped_artifact
+                .get("provenance")
+                .and_then(|value| value.get("tool_kind"))
+                .and_then(serde_json::Value::as_str),
+            Some("VericoderMvp")
+        );
+
+        let correlation: serde_json::Value =
+            read_json_file(&root.join("state/radar/radar-correlation-report.json"))?;
+        assert_eq!(
+            correlation
+                .get("external_correlations")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        let reasons = correlation
+            .get("external_correlations")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("match_reasons"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.radar_demo_vericoder_match_reasons",
+                reason: "missing external correlation reasons".to_owned(),
+            })?;
+        assert!(reasons.iter().any(|reason| reason == "SpanOverlap"));
+        assert!(reasons.iter().any(|reason| reason == "SelectedTextDigest"));
         Ok(())
     }
 

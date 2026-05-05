@@ -278,7 +278,22 @@ changebot external-analysis wrap-vericoder \
 
 The helper validates `vericoder.trajectory-record.v1`, writes a validated
 `changebot.external-analysis.v1` artifact, and still does not invoke Vericoder or
-inspect ambient repository state. Lint the resulting external-analysis config
+inspect ambient repository state. For a self-contained fixture that dogfoods this
+handoff end to end, generate or run the radar demo with the Vericoder-wrapper
+external source:
+
+```bash
+changebot radar-demo --output-dir /tmp/changebot-radar-demo --external-source vericoder-wrapper
+changebot radar-demo --output-dir /tmp/changebot-radar-demo-run --external-source vericoder-wrapper --run
+# Equivalent alias:
+changebot pipeline sample --output-dir /tmp/changebot-pipeline-demo --external-source vericoder-wrapper --run
+```
+
+That demo writes a raw `fixtures/vericoder-trajectory-record.json`, runs
+`external-analysis wrap-vericoder` before import when `--run` is supplied, and
+then correlates the wrapped artifact report-only with extraction/Tiger Style
+radar outputs. It still does not spawn Vericoder, inspect ambient repositories,
+mutate files, publish comments, create branches, or mark gates passed. Lint the resulting external-analysis config
 with `changebot config lint --kind external-analysis`, import it with
 `changebot external-analysis`, and check `radar-correlation-report.json` via
 `input.external_correlation_count` and `external_correlations[].match_reasons`.

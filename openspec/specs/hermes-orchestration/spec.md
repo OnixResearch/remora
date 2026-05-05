@@ -303,6 +303,14 @@ Changebot MUST expose scheduler-friendly shell/CLI orchestration for importing c
 - AND the helper MUST NOT invoke Vericoder, inspect ambient repository state, mutate repositories, publish forge comments, create branches, mark gates passed, or require credentials
 - AND malformed records, unsupported schemas, missing required span/proof fields, oversized inputs, or invalid generated artifacts MUST fail closed before downstream import or correlation
 
+#### Scenario: Radar demo exercises captured Vericoder wrapper [r[hermes-orchestration.external-analysis-adapter-orchestration.scenario.radar-demo-vericoder-wrapper]]
+
+- GIVEN an operator requests a radar demo fixture with Vericoder-wrapper external evidence
+- WHEN Changebot writes or runs the fixture
+- THEN it MUST create an explicit captured `vericoder.trajectory-record.v1` fixture, wrapper output path, wrapper report path, and downstream external-analysis/radar configs
+- AND `--run` MUST execute the wrapper helper before importing external-analysis artifacts and correlating radar evidence
+- AND the demo MUST NOT invoke Vericoder, inspect ambient repositories, mutate repositories, publish forge comments, create branches, mark gates passed, or require credentials
+
 ### Requirement: External analysis correlation readiness [r[hermes-orchestration.external-analysis-correlation-readiness]]
 
 Changebot MUST make external analysis observations available to deterministic radar/report correlation through stable artifact ids, normalized spans, selected-text digests, repository refs, and bounded reason codes.
