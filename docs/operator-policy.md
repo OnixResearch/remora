@@ -64,6 +64,10 @@ changebot external-analysis \
   --config <external-analysis-config.json> \
   --state-dir <per-run-state-dir>
 
+changebot config lint \
+  --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> \
+  --input <config.json>
+
 changebot operator-stint sample \
   --owner <owner> \
   --repo-name <repo> \
@@ -256,9 +260,23 @@ changebot radar-correlate sample \
 ```
 
 The sample command does not read artifacts, discover repositories, invoke tools,
-mutate source files, or require credentials. Operators can tune the generated
-policy/bounds fields before running `changebot radar-correlate --config ...`, or
-write the same shape by hand:
+mutate source files, or require credentials. Operators can lint existing or tuned
+pipeline configs before execution:
+
+```bash
+changebot config lint --kind extraction-radar --input /var/lib/changebot/extraction-radar/project-set/extraction-radar-config.json
+changebot config lint --kind tigerstyle-radar --input /var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-radar-config.json
+changebot config lint --kind external-analysis --input /var/lib/changebot/external/vericoder-trajectory/external-analysis-config.json
+changebot config lint --kind radar-correlate --input /var/lib/changebot/radar-correlation/project-set/radar-correlation-config.json
+```
+
+Linting is read-only: it uses the same typed Rust deserialization, bounds, and
+policy validators as the runtime paths, returns bounded JSON on success, and
+fails closed on stale Tiger Style keys such as `fail_on_error_count` /
+`fail_on_warning_count` without running scanners, tools, reasoning backends, or
+correlation. Operators can then tune the generated policy/bounds fields before
+running `changebot radar-correlate --config ...`, or write the same shape by
+hand:
 
 ```json
 {

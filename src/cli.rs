@@ -383,6 +383,36 @@ struct ExternalAnalysisOrchestrationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ConfigLintReport {
+    command: String,
+    mode: String,
+    input_path: String,
+    kind: String,
+    status: String,
+    diagnostic_count: u32,
+    diagnostics: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigLintKind {
+    ExtractionRadar,
+    TigerstyleRadar,
+    ExternalAnalysis,
+    RadarCorrelate,
+}
+
+impl ConfigLintKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ExtractionRadar => "extraction-radar",
+            Self::TigerstyleRadar => "tigerstyle-radar",
+            Self::ExternalAnalysis => "external-analysis",
+            Self::RadarCorrelate => "radar-correlate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RadarDemoReport {
     command: String,
     mode: String,
@@ -5713,11 +5743,139 @@ impl changebot_std::ForgeClient for DryRunForge {
 }
 
 fn run_config(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "lint") {
+        return run_config_lint(rest_args(args)?);
+    }
     let options = parse_options(args)?;
     let input_path = require_path(&options, "--input")?;
     let config: OperatorConfig = read_json_file(&input_path)?;
     validate_operator_config(&config)?;
     to_json(&config)
+}
+
+fn run_config_lint(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let kind = parse_config_lint_kind(require_string(&options, "--kind")?)?;
+    lint_config_file(kind, &input_path)?;
+    let report = ConfigLintReport {
+        command: "config lint".to_owned(),
+        mode: "read-only".to_owned(),
+        input_path: input_path.display().to_string(),
+        kind: kind.as_str().to_owned(),
+        status: "ok".to_owned(),
+        diagnostic_count: 0,
+        diagnostics: Vec::new(),
+    };
+    to_json(&report)
+}
+
+fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
+    match value {
+        "extraction-radar" => Ok(ConfigLintKind::ExtractionRadar),
+        "tigerstyle-radar" => Ok(ConfigLintKind::TigerstyleRadar),
+        "external-analysis" => Ok(ConfigLintKind::ExternalAnalysis),
+        "radar-correlate" => Ok(ConfigLintKind::RadarCorrelate),
+        _ => invalid_policy(
+            "config_lint.kind",
+            format!("unsupported config lint kind `{value}`"),
+        ),
+    }
+}
+
+fn lint_config_file(kind: ConfigLintKind, input_path: &PathBuf) -> Result<()> {
+    match kind {
+        ConfigLintKind::ExtractionRadar => {
+            let config: ExtractionRadarConfigFile = read_json_file(input_path)?;
+            validate_extraction_radar_config(&config)
+        }
+        ConfigLintKind::TigerstyleRadar => {
+            validate_no_stale_tigerstyle_policy_keys(input_path)?;
+            let config: TigerstyleRadarConfigFile = read_json_file(input_path)?;
+            validate_tigerstyle_radar_config(&config)
+        }
+        ConfigLintKind::ExternalAnalysis => {
+            let config: ExternalAnalysisConfigFile = read_json_file(input_path)?;
+            validate_external_analysis_config(config)
+        }
+        ConfigLintKind::RadarCorrelate => {
+            let config: RadarCorrelateConfigFile = read_json_file(input_path)?;
+            validate_radar_correlate_config(config)
+        }
+    }
+}
+
+fn validate_extraction_radar_config(config: &ExtractionRadarConfigFile) -> Result<()> {
+    validate_non_empty_cli(
+        "extraction_radar.scanner_output_path",
+        &config.scanner_output_path,
+    )?;
+    config
+        .bounds
+        .unwrap_or_else(ExtractionRadarBounds::conservative_default)
+        .validate()?;
+    config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default)
+        .validate()?;
+    Ok(())
+}
+
+fn validate_tigerstyle_radar_config(config: &TigerstyleRadarConfigFile) -> Result<()> {
+    validate_tigerstyle_radar_sample(config)
+}
+
+fn validate_external_analysis_config(config: ExternalAnalysisConfigFile) -> Result<()> {
+    let artifacts_config = external_analysis_artifacts_config(config)?;
+    artifacts_config.bounds.validate()?;
+    if artifacts_config.max_artifact_bytes == 0 {
+        return invalid_policy(
+            "external_analysis.max_artifact_bytes",
+            "max artifact bytes must be positive",
+        );
+    }
+    Ok(())
+}
+
+fn validate_radar_correlate_config(config: RadarCorrelateConfigFile) -> Result<()> {
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
+    let artifacts_config = radar_correlation_artifacts_config(config)?;
+    artifacts_config.bounds.validate()?;
+    artifacts_config.external_analysis_bounds.validate()?;
+    if artifacts_config.max_artifact_bytes == 0 {
+        return invalid_policy(
+            "radar_correlation.max_artifact_bytes",
+            "max artifact bytes must be positive",
+        );
+    }
+    if artifacts_config.max_dashboard_candidate_ids == 0 {
+        return invalid_policy(
+            "radar_correlation.max_dashboard_candidate_ids",
+            "max dashboard candidate ids must be positive",
+        );
+    }
+    Ok(())
+}
+
+fn validate_no_stale_tigerstyle_policy_keys(input_path: &PathBuf) -> Result<()> {
+    let raw: serde_json::Value = read_json_file(input_path)?;
+    let Some(policy) = raw.get("policy").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    for stale_key in ["fail_on_error_count", "fail_on_warning_count"] {
+        if policy.contains_key(stale_key) {
+            return invalid_policy(
+                "tigerstyle_radar.policy",
+                format!(
+                    "stale Tiger Style policy field `{stale_key}`; use `max_error_findings`, `max_warning_findings`, and `fail_on_tool_failure`"
+                ),
+            );
+        }
+    }
+    Ok(())
 }
 
 fn run_report(args: &[String]) -> Result<String> {
@@ -5890,6 +6048,14 @@ fn require_path(options: &ParsedOptions<'_>, name: &'static str) -> Result<PathB
     match options.path_value(name)? {
         Some(path) => Ok(path),
         None => invalid_policy(name, "required path option is missing"),
+    }
+}
+
+fn require_string<'a>(options: &'a ParsedOptions<'_>, name: &'static str) -> Result<&'a str> {
+    match options.string_value(name) {
+        Some(value) if !value.is_empty() => Ok(value),
+        Some(_) => invalid_policy(name, "required string option must not be empty"),
+        None => invalid_policy(name, "required string option is missing"),
     }
 }
 
@@ -7348,6 +7514,94 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn config_lint_accepts_demo_radar_pipeline_configs() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-config-lint-demo-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+        ]))?;
+
+        for (kind, path) in [
+            (
+                "extraction-radar",
+                root.join("configs/extraction-radar.json"),
+            ),
+            (
+                "tigerstyle-radar",
+                root.join("configs/tigerstyle-radar.json"),
+            ),
+            (
+                "external-analysis",
+                root.join("configs/external-analysis.json"),
+            ),
+            ("radar-correlate", root.join("configs/radar-correlate.json")),
+        ] {
+            let output = run_cli(&string_args(&[
+                "config",
+                "lint",
+                "--kind",
+                kind,
+                "--input",
+                &path.display().to_string(),
+            ]))?;
+            let report: ConfigLintReport = serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.config_lint_report",
+                    reason: error.to_string(),
+                }
+            })?;
+            assert_eq!(report.command, "config lint");
+            assert_eq!(report.kind, kind);
+            assert_eq!(report.status, "ok");
+            assert_eq!(report.diagnostic_count, 0);
+            assert!(report.diagnostics.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn config_lint_rejects_stale_tigerstyle_policy_fields() -> Result<()> {
+        let config_path = std::env::temp_dir().join("changebot-config-lint-stale-tigerstyle.json");
+        fs::write(
+            &config_path,
+            serde_json::json!({
+                "repository_root": "/tmp/changebot-demo",
+                "policy": {
+                    "profile": "BoundaryFirst",
+                    "fail_on_error_count": 1,
+                    "fail_on_warning_count": 3
+                }
+            })
+            .to_string(),
+        )
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.config_lint_stale_config",
+            reason: error.to_string(),
+        })?;
+
+        let lint_result = run_cli(&string_args(&[
+            "config",
+            "lint",
+            "--kind",
+            "tigerstyle-radar",
+            "--input",
+            &config_path.display().to_string(),
+        ]));
+        let Err(error) = lint_result else {
+            return invalid_policy(
+                "test.config_lint_stale_policy",
+                "stale Tiger Style policy fields unexpectedly passed lint",
+            );
+        };
+        let message = error.to_string();
+        assert!(message.contains("stale Tiger Style policy field"));
+        assert!(message.contains("max_error_findings"));
         Ok(())
     }
 

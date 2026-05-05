@@ -184,8 +184,22 @@ changebot radar-correlate \
 
 The sample command emits a conservative config from explicit paths only; it does
 not read artifacts, infer repositories, invoke tools, mutate source files, or
-require credentials. For fully custom policies, the same config shape can be
-written by hand:
+require credentials. Existing configs can be preflighted without running the
+pipeline:
+
+```bash
+changebot config lint --kind extraction-radar --input /tmp/extraction-radar-config.json
+changebot config lint --kind tigerstyle-radar --input /tmp/tigerstyle-radar-config.json
+changebot config lint --kind external-analysis --input /tmp/external-analysis-config.json
+changebot config lint --kind radar-correlate --input /tmp/radar-correlation-config.json
+```
+
+`config lint` deserializes the selected config kind through Changebot's typed Rust
+validators and bounds checks, returns a bounded JSON `status=ok` report on
+success, and fails closed on stale fields such as Tiger Style
+`fail_on_error_count` / `fail_on_warning_count` before running scanners, tools,
+reasoning backends, or radar correlation. For fully custom policies, the same
+config shape can be written by hand:
 
 ```json
 {
