@@ -1,12 +1,12 @@
 ## Phase 1: Spec foundation
 
 - [x] Write proposal, design, delta specs, and implementation tasks for extraction radar report lane ✅ 0h 10m (started: 2026-05-05T01:09:32Z → completed: 2026-05-05T01:19:32Z)
-- [ ] Validate spec package with `openspec validate add-extraction-radar-report --strict --json` and `git diff --check`
+- [x] Validate spec package with `openspec validate add-extraction-radar-report --strict --json` and `git diff --check` ✅ 0h 01m (started: 2026-05-05T01:21:27Z → completed: 2026-05-05T01:22:27Z)
 
 ## Phase 2: Core model and deterministic ranking
 
-- [ ] Add bounded `ExtractionCandidate`, `ExtractionRegion`, `ExtractionRadarReport`, exclusion reason, ranking, and classification models in `changebot-core`
-- [ ] Add core validation tests for bounds, stable sorting, generated/vendor/test-fixture exclusion, duplicate cluster ids, and malformed candidate data
+- [x] Add bounded `ExtractionCandidate`, `ExtractionRegion`, `ExtractionRadarReport`, exclusion reason, ranking, and classification models in `changebot-core` ✅ 0h 10m (started: 2026-05-05T01:12:27Z → completed: 2026-05-05T01:22:27Z)
+- [x] Add core validation tests for bounds, stable sorting, generated/vendor/test-fixture exclusion, duplicate cluster ids, and malformed candidate data ✅ 0h 10m (started: 2026-05-05T01:12:27Z → completed: 2026-05-05T01:22:27Z)
 
 ## Phase 3: Scanner adapter and Vericoder-informed lowering
 
