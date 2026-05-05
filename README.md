@@ -153,6 +153,62 @@ create suppressions, publish forge comments, or write outside the explicit state
 directory. Treat `../tigerstyle/` as a tool/reference checkout; Changebot core
 owns normalized deterministic models and does not depend on Tiger Style crates.
 
+Radar correlation runs after extraction radar and Tiger Style radar when operators
+want the extraction queue prioritized by repeated quality-policy evidence:
+
+```bash
+cat > /tmp/radar-correlation-config.json <<'JSON'
+{
+  "extraction_candidates_path": "/var/lib/changebot/extraction-radar/project-set/extraction-candidates.json",
+  "tigerstyle_findings": [
+    {
+      "repository_id": "repo-a",
+      "path": "/var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json"
+    }
+  ],
+  "policy": {
+    "severity_error_weight": 900,
+    "severity_warning_weight": 300,
+    "repeated_lint_weight": 200,
+    "repeated_group_weight": 120,
+    "cross_repository_weight": 250,
+    "high_priority_threshold": 2000
+  },
+  "bounds": null,
+  "reasoning_bounds": null,
+  "max_artifact_bytes": 1048576,
+  "max_dashboard_candidate_ids": 16
+}
+JSON
+
+changebot radar-correlate \
+  --config /tmp/radar-correlation-config.json \
+  --state-dir /var/lib/changebot/radar-correlation/project-set \
+  --hermes-dry-run
+```
+
+`radar-correlate` reads existing source artifacts only: extraction candidates
+from `extraction-candidates.json` and Tiger Style findings from one or more
+`tigerstyle-findings.json` files. It does not re-run clone scanners, run Tiger
+Style, inspect raw source trees, rewrite files, publish forge comments, or mutate
+source radar artifacts. The deterministic report ranks extraction candidates by
+clone evidence plus overlapping Tiger Style findings, with policy weights for
+error severity, warning severity, repeated lint IDs, repeated groups, and
+cross-repository evidence; `high_priority_threshold` controls dashboard high-
+priority counts. Fixed artifacts are written only under `--state-dir`:
+`radar-correlation-input.json`, `radar-correlation-overlaps.json`,
+`radar-correlation-report.json`, `radar-correlation-dashboard.json`,
+`radar-correlation-reasoning-requests.json`, and optional
+`radar-correlation-reasoning-report.json` when `--hermes-dry-run` or
+`--hermes-execute` is selected. The dashboard is intended for cron routing and
+summarizes accepted source artifacts, extraction candidates, Tiger Style findings,
+overlaps, correlated candidates, unmatched findings, diagnostics by reason code,
+top candidate IDs, and high-priority counts without raw scanner payloads,
+stdout/stderr, credentials, environment variables, or unbounded source snippets.
+Advisory reasoning classifies top correlated candidates only after deterministic
+ranking; provider failures preserve deterministic artifacts and never change the
+ranked report.
+
 Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:
 

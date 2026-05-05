@@ -27,6 +27,6 @@
 
 ## Phase 6: Operator docs and verification
 
-- [ ] Document how operators run extraction radar, Tiger Style radar, and radar correlation as separate cron-safe stages; include artifact paths, policy weights, and dashboard interpretation.
-- [ ] Run focused package tests, workspace check, clippy, strict OpenSpec validation, and `git diff --check`.
-- [ ] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence.
+- [x] Document how operators run extraction radar, Tiger Style radar, and radar correlation as separate cron-safe stages; include artifact paths, policy weights, and dashboard interpretation. ✅ 0h 08m (started: 2026-05-05T13:20:13Z → completed: 2026-05-05T13:28:13Z)
+- [x] Run focused package tests, workspace check, clippy, strict OpenSpec validation, and `git diff --check`. ✅ 0h 01m (started: 2026-05-05T13:28:13Z → completed: 2026-05-05T13:29:38Z)
+- [x] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence. ✅ 0h 00m (started: 2026-05-05T13:29:38Z → completed: 2026-05-05T13:29:38Z)

@@ -56,6 +56,11 @@ changebot tigerstyle-radar \
   --state-dir <per-run-state-dir> \
   --hermes-dry-run
 
+changebot radar-correlate \
+  --config <radar-correlation-config.json> \
+  --state-dir <per-run-state-dir> \
+  --hermes-dry-run
+
 changebot report --plan <plan.json>
 ```
 
@@ -153,6 +158,71 @@ Reasoning receives bounded finding summaries only and remains advisory; it must
 not receive raw source, raw stdout/stderr, environment variables, credentials, or
 provider payloads. Tiger Style radar must not apply fixes, edit files, create
 suppressions, publish forge comments, or write outside the state directory.
+
+Use `changebot radar-correlate` after separate extraction-radar and Tiger Style
+radar stages when operators want a quality-weighted extraction queue. The command
+consumes existing radar artifacts and treats them as read-only inputs; it never
+re-runs clone scanners, invokes Tiger Style, scans raw source files, mutates
+source artifacts, creates branches, applies fixes, publishes forge comments, or
+writes outside the explicit state directory. A typical config is:
+
+```json
+{
+  "extraction_candidates_path": "/var/lib/changebot/extraction-radar/project-set/extraction-candidates.json",
+  "tigerstyle_findings": [
+    {
+      "repository_id": "repo-a",
+      "path": "/var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json"
+    }
+  ],
+  "policy": {
+    "severity_error_weight": 900,
+    "severity_warning_weight": 300,
+    "repeated_lint_weight": 200,
+    "repeated_group_weight": 120,
+    "cross_repository_weight": 250,
+    "high_priority_threshold": 2000
+  },
+  "bounds": null,
+  "reasoning_bounds": null,
+  "max_artifact_bytes": 1048576,
+  "max_dashboard_candidate_ids": 16
+}
+```
+
+`extraction_candidates_path` points at the fixed extraction-radar
+`extraction-candidates.json` artifact. `tigerstyle_findings` lists explicit
+repository IDs and their fixed `tigerstyle-findings.json` artifacts; repository
+IDs must match the extraction candidate repository references for overlap
+matching. The policy weights are additive deterministic score components:
+errors, warnings, repeated lint IDs, repeated groups, and cross-repository clone
+evidence raise extraction priority, while `high_priority_threshold` determines
+which candidates appear as high priority in dashboards. Operators should tune
+these weights per rollout profile, then route cron alerts on stable dashboard
+counts rather than raw scanner output.
+
+The command writes fixed artifacts only under `--state-dir`:
+`radar-correlation-input.json`, `radar-correlation-overlaps.json`,
+`radar-correlation-report.json`, `radar-correlation-dashboard.json`,
+`radar-correlation-reasoning-requests.json`, and optional
+`radar-correlation-reasoning-report.json` when reasoning is explicitly requested.
+`radar-correlation-dashboard.json` summarizes source artifact acceptance,
+extraction candidates, Tiger Style findings, overlaps, correlated candidates,
+high-priority candidates, unmatched findings, top candidate IDs, and diagnostics
+by reason code for cron/operator routing. Missing, stale, malformed,
+unsupported, oversized, repository-mismatched, path-mismatched, and span-mismatched
+inputs are reported as structured diagnostics instead of being silently ignored or
+recovered through ambient source analysis. Correlation artifacts must not include
+provider tokens, raw provider payloads, raw scanner payloads, raw stdout/stderr,
+environment variables, credentials, or unbounded snippets.
+
+`--hermes-dry-run` and `--hermes-execute` are optional advisory modes over the top
+correlated candidates after deterministic ranking. Reasoning requests include only
+bounded candidate metadata, score components, overlap reason codes, artifact
+references, and an explicit classification schema. Provider failures or malformed
+responses preserve `radar-correlation-report.json` and
+`radar-correlation-reasoning-requests.json`; they must not change deterministic
+ranking, mutate source, publish comments, or alter gate status.
 
 Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the
 bounded shell before planning a review. It requires `--config`,
