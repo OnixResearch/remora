@@ -9,6 +9,7 @@ pub mod extraction;
 pub mod hermes;
 pub mod planning;
 pub mod review;
+pub mod tigerstyle_quality;
 
 pub use domain::*;
 pub use effect::*;
@@ -17,6 +18,7 @@ pub use extraction::*;
 pub use hermes::*;
 pub use planning::*;
 pub use review::*;
+pub use tigerstyle_quality::*;
 
 pub const PROGRAM_NAME: &str = "changebot";
 

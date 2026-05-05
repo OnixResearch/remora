@@ -4,9 +4,9 @@
 
 ## Phase 2: Core quality model
 
-- [ ] Add bounded Tiger Style finding, runner metadata, report, dashboard, and validation models in `changebot-core`.
-- [ ] Add deterministic aggregation/ranking helpers for counts by lint, group, severity, crate, file, fixability, and rollout threshold.
-- [ ] Add invalid-path and bound-exhaustion tests for malformed findings, oversized strings, too many findings, unknown severities, and truncation markers.
+- [x] Add bounded Tiger Style finding, runner metadata, report, dashboard, and validation models in `changebot-core`. ✅ 0h 14m (started: 2026-05-05T02:00:32Z → completed: 2026-05-05T02:14:31Z)
+- [x] Add deterministic aggregation/ranking helpers for counts by lint, group, severity, crate, file, fixability, and rollout threshold. ✅ 0h 14m (started: 2026-05-05T02:00:32Z → completed: 2026-05-05T02:14:31Z)
+- [x] Add invalid-path and bound-exhaustion tests for malformed findings, oversized strings, too many findings, unknown severities, and truncation markers. ✅ 0h 14m (started: 2026-05-05T02:00:32Z → completed: 2026-05-05T02:14:31Z)
 
 ## Phase 3: Shell adapter and fixtures
 
