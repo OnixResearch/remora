@@ -24,4 +24,4 @@
 ## Phase 5: Verification and archive
 
 - [x] Run focused tests, workspace checks, OpenSpec validation, `git diff --check`, and `nix flake check -L`.
-- [ ] Archive the OpenSpec change after implementation tasks are complete and verify canonical specs preserve existing scenarios.
+- [x] Archive the OpenSpec change after implementation tasks are complete and verify canonical specs preserve existing scenarios.
