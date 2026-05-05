@@ -294,7 +294,23 @@ changebot radar-correlate sample \
 ```
 
 The sample command does not read artifacts, discover repositories, invoke tools,
-mutate source files, or require credentials. Operators can lint existing or tuned
+mutate source files, or require credentials. Repeated demo/pipeline wiring can be
+authored from typed Nickel instead of hand-edited JSON:
+
+```bash
+scripts/check-nickel-pipeline-configs.sh
+```
+
+That script typechecks `config/changebot/pipeline-default.ncl`, exports a
+manifest plus the four stage configs, lints them in dependency order, dogfoods the
+exported configs against generated fixture artifacts, and asserts negative Nickel
+fixtures fail for stale policy keys, bad paths, bad source kinds, bad digests, and
+bad bounds. Nickel catches shape/path drift before export; operators must still
+keep Rust `changebot config lint` and runtime validation in the handoff because
+Rust remains the final authority over artifact kinds, provenance, and execution
+behavior.
+
+Operators can lint existing or tuned
 pipeline configs before execution:
 
 ```bash

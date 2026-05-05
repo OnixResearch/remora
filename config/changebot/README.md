@@ -2,6 +2,8 @@
 
 - `schema.ncl` defines the closed operator policy contract.
 - `default.ncl` is the repo-local default policy.
+- `pipeline-schema.ncl` defines typed/contracted radar pipeline config generation for repeated operator fixture wiring.
+- `pipeline-default.ncl` is the repo-local positive pipeline preset; fixtures under `fixtures/pipeline-invalid-*.ncl` are negative contract examples.
 
 Export for runtime use:
 
@@ -11,6 +13,14 @@ changebot config --input /tmp/changebot-config.json
 ```
 
 The Rust CLI validates exported JSON again before using it. The default policy keeps provider publication disabled with `publication.provider = null` and `publication.forgejo = null` and `publication.github = null`; enabling Forgejo/Gitea or GitHub publication requires explicit provider configuration and a token environment variable name. Scheduled review iteration is disabled by default with `schedule.enabled = false`; enabling it requires explicit repositories, change-request ids, run limits, and retention policy.
+
+For radar/external-analysis pipeline fixtures, use Nickel only to author the repeated path/policy wiring and then hand the exported JSON back to Rust lint in dependency order:
+
+```bash
+scripts/check-nickel-pipeline-configs.sh
+```
+
+The script typechecks `config/changebot/pipeline-default.ncl`, exports a manifest plus extraction-radar, Tiger Style radar, external-analysis, and radar-correlate configs, runs `changebot config lint` for each exported config, dogfoods the generated configs against a live fixture, and checks that negative Nickel fixtures fail before export. This catches config-shape drift early, but it is not a trust boundary: Rust `config lint` and runtime DTO validation remain the final fail-closed authority over artifacts, provenance, gates, and execution behavior.
 
 For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 --config <exported-config.json> --state-dir <per-run-dir> --root <repo>

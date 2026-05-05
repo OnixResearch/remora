@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=${1:-target/nickel-pipeline-demo}
+PIPELINE=config/changebot/pipeline-default.ncl
+CHANGE=${CHANGE:-add-nickel-pipeline-config-generation}
+
+echo "[nickel] typecheck default pipeline"
+nickel typecheck "$PIPELINE"
+
+rm -rf "$ROOT"
+mkdir -p "$ROOT/configs"
+
+echo "[fixture] generate live radar demo state"
+cargo run -p changebot --quiet -- radar-demo --output-dir "$ROOT" >/tmp/changebot-nickel-radar-demo.json
+
+echo "[nickel] export manifest and stage configs"
+nickel export "$PIPELINE" --field manifest -o "$ROOT/configs/pipeline-manifest.json"
+nickel export "$PIPELINE" --field configs.extraction_radar -o "$ROOT/configs/extraction-radar.json"
+nickel export "$PIPELINE" --field configs.tigerstyle_radar -o "$ROOT/configs/tigerstyle-radar.json"
+nickel export "$PIPELINE" --field configs.external_analysis -o "$ROOT/configs/external-analysis.json"
+nickel export "$PIPELINE" --field configs.radar_correlate -o "$ROOT/configs/radar-correlate.json"
+
+echo "[lint] validate Nickel-exported stage configs"
+cargo run -p changebot --quiet -- config lint --kind extraction-radar --input "$ROOT/configs/extraction-radar.json" --output "$ROOT/configs/extraction-radar-lint.json" >/dev/null
+cargo run -p changebot --quiet -- config lint --kind tigerstyle-radar --input "$ROOT/configs/tigerstyle-radar.json" --output "$ROOT/configs/tigerstyle-radar-lint.json" >/dev/null
+cargo run -p changebot --quiet -- config lint --kind external-analysis --input "$ROOT/configs/external-analysis.json" --output "$ROOT/configs/external-analysis-lint.json" >/dev/null
+cargo run -p changebot --quiet -- extraction-radar --config "$ROOT/configs/extraction-radar.json" --state-dir "$ROOT/state/extraction" --hermes-dry-run >/dev/null
+cargo run -p changebot --quiet -- tigerstyle-radar --config "$ROOT/configs/tigerstyle-radar.json" --state-dir "$ROOT/state/tigerstyle" --hermes-dry-run >/dev/null
+cargo run -p changebot --quiet -- external-analysis --config "$ROOT/configs/external-analysis.json" --state-dir "$ROOT/state/external" >/dev/null
+cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate.json" --output "$ROOT/configs/radar-correlate-lint.json" >/dev/null
+
+echo "[negative] contracts reject invalid fixtures"
+expect_nickel_failure() {
+  local file=$1
+  local field=$2
+  local log="$ROOT/configs/$(basename "$file" .ncl).err"
+  if nickel export "$file" --field "$field" > /dev/null 2> "$log"; then
+    echo "expected Nickel export failure for $file --field $field" >&2
+    exit 1
+  fi
+  test -s "$log"
+}
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-absolute-path.ncl manifest
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-empty-id.ncl configs.radar_correlate
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-stale-tigerstyle-policy.ncl configs.tigerstyle_radar
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-external-source.ncl manifest
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-digest.ncl manifest
+expect_nickel_failure config/changebot/fixtures/pipeline-invalid-bound.ncl configs.external_analysis
+
+echo "[negative] structured Rust lint survives deliberate mismatch"
+python - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+radar_path = root / "configs" / "radar-correlate-mismatch.json"
+config = json.loads((root / "configs" / "radar-correlate.json").read_text())
+config["extraction_candidates_path"] = str(root / "state" / "tigerstyle" / "tigerstyle-findings.json")
+radar_path.write_text(json.dumps(config, indent=2) + "\n")
+PY
+if cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate-mismatch.json" --output "$ROOT/configs/radar-correlate-mismatch-lint.json" >/dev/null 2>/tmp/changebot-nickel-mismatch.err; then
+  echo "expected radar-correlate mismatch lint failure" >&2
+  exit 1
+fi
+python - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "configs" / "radar-correlate-mismatch-lint.json").read_text())
+diag = report["diagnostics"][0]
+assert report["status"] == "error", report
+assert diag["code"] == "artifact_kind_mismatch", diag
+assert diag["field"] == "radar_correlation.extraction_candidates_path", diag
+assert diag["artifact_role"] == "extraction_candidates", diag
+PY
+
+echo "nickel pipeline config check passed: $ROOT"

@@ -10,11 +10,20 @@ The repo-local default policy is:
 config/changebot/default.ncl
 ```
 
+The repo-local radar pipeline generator is:
+
+```text
+config/changebot/pipeline-default.ncl
+```
+
+It imports `config/changebot/pipeline-schema.ncl`, whose Nickel annotations and contracts constrain relative roots/state paths, artifact roles, policy profiles, external source kinds, SHA256 digest shape, and numeric bounds before JSON export. Exported stage configs still go through Rust validation; Nickel is a config authoring aid, not the artifact/provenance trust boundary.
+
 It is checked by:
 
 ```bash
 nickel typecheck config/changebot/default.ncl
 nickel export config/changebot/default.ncl > /tmp/changebot-config.json
+scripts/check-nickel-pipeline-configs.sh
 ```
 
 Then validate the exported runtime JSON with the Rust CLI:
@@ -98,6 +107,8 @@ review threads remain a future change requiring explicit provider commit/positio
 metadata.
 
 ## Boundary rule
+
+For radar/external-analysis demos, `scripts/check-nickel-pipeline-configs.sh` exports `pipeline-default.ncl` into a manifest plus stage configs, runs `changebot config lint` in manifest order, dogfoods extraction/Tiger Style/external-analysis/radar-correlation on generated fixture artifacts, and confirms negative Nickel fixtures fail for absolute paths, empty ids, stale Tiger Style policy keys, unsupported external source kinds, invalid digest shape, and invalid bounds. The exported manifest is operator evidence for what was generated and linted; it must not be treated as permission to skip Rust validation.
 
 Nickel is for typed, mergeable project/operator policy: bounds presets, update grouping, forge capabilities, provider publication enablement, reasoning CLI defaults, review tone, and verification gates. The exported JSON is still validated by Rust before use.
 

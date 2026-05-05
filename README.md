@@ -20,7 +20,12 @@ changebot plan --input plan-input.json --config /tmp/changebot-config.json
 ```
 
 See [`docs/configuration.md`](docs/configuration.md) for the boundary between
-Nickel policy and Rust core validation.
+Nickel policy and Rust core validation. Repeated radar/external-analysis fixture
+wiring can also be generated from typed Nickel and dogfooded through Rust lint:
+
+```bash
+scripts/check-nickel-pipeline-configs.sh
+```
 
 Hermes cron can use `changebot orchestrate` to persist scheduler-friendly stage
 artifacts without shell path plumbing:
