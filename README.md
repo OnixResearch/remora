@@ -74,6 +74,40 @@ changebot hermes \
 matches the request purpose and Changebot's Rust validators. The command-template
 seam keeps Hermes and Clankers-specific flag shapes outside the validated core.
 
+Extraction-radar runs turn explicit clone-scanner output into bounded, ranked,
+report-only extraction candidates across repositories:
+
+```bash
+cat > /tmp/extraction-radar-config.json <<'JSON'
+{
+  "scanner_output_path": "/tmp/scanner-output.json",
+  "bounds": null,
+  "reasoning_bounds": null
+}
+JSON
+
+changebot extraction-radar \
+  --config /tmp/extraction-radar-config.json \
+  --state-dir /var/lib/changebot/extraction-radar/project-set \
+  --hermes-dry-run
+```
+
+The scanner output must be an already-captured, bounded JSON artifact from an
+explicitly configured scanner. The shell adapter accepts Changebot's normalized
+`changebot.extraction-scanner.v1` fixture shape or a `jscpd`-style JSON report,
+then lowers clusters into core-owned extraction candidates. Changebot writes only
+fixed artifacts under the explicit state directory:
+`extraction-radar-input.json`, `extraction-candidates.json`,
+`extraction-report.json`, `extraction-dashboard.json`,
+`extraction-reasoning-requests.json`, and, when `--hermes-dry-run` or
+`--hermes-execute` is present, `extraction-reasoning-report.json`.
+Extraction radar never rewrites scanned repositories, creates branches, publishes
+forge comments, copies unbounded snippets, or stores provider credentials. Ideas
+from `../vericoder-mvp` are reused only as boundary-safe reference concepts such
+as normalized spans, selected-text digests, backend provenance, no-mutation
+evidence, and artifact validation; Changebot core keeps owned deterministic
+models rather than depending on Vericoder runtime crates.
+
 Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:
 

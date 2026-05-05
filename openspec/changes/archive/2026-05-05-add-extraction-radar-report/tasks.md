@@ -22,6 +22,6 @@
 
 ## Phase 5: Documentation and verification
 
-- [ ] Document operator config, scanner expectations, artifact shapes, and Vericoder reference/reuse policy in README/operator docs
-- [ ] Run focused core/std/CLI tests, `cargo fmt --all`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `openspec validate add-extraction-radar-report --strict --json`, and `git diff --check`
-- [ ] Archive the completed OpenSpec after all implementation and verification tasks pass
+- [x] Document operator config, scanner expectations, artifact shapes, and Vericoder reference/reuse policy in README/operator docs ✅ 0h 06m (started: 2026-05-05T01:54:32Z → completed: 2026-05-05T02:00:32Z)
+- [x] Run focused core/std/CLI tests, `cargo fmt --all`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `openspec validate add-extraction-radar-report --strict --json`, and `git diff --check` ✅ 0h 01m (started: 2026-05-05T02:00:32Z → completed: 2026-05-05T02:01:13Z)
+- [x] Archive the completed OpenSpec after all implementation and verification tasks pass ✅ 0h 01m (started: 2026-05-05T02:01:13Z → completed: 2026-05-05T02:02:13Z)

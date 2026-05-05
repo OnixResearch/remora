@@ -46,6 +46,11 @@ changebot review \
   --input <review-input.json> \
   --publish-dry-run
 
+changebot extraction-radar \
+  --config <extraction-radar-config.json> \
+  --state-dir <per-run-state-dir> \
+  --hermes-dry-run
+
 changebot report --plan <plan.json>
 ```
 
@@ -74,6 +79,31 @@ Changebot's Rust response validators. Exported config may provide optional
 and stderr caps; per-run flags override those defaults and are bounded and
 validated before spawn. Reasoning CLI arguments are explicit per invocation; Changebot does not persist model
 credentials or infer them from repository state.
+
+Use `changebot extraction-radar` when an operator has already captured clone or
+similar-code scanner output for an explicit repository set and wants a bounded,
+report-only extraction candidate lane. The config is intentionally small:
+
+```json
+{
+  "scanner_output_path": "/tmp/scanner-output.json",
+  "bounds": null,
+  "reasoning_bounds": null
+}
+```
+
+`scanner_output_path` must point at a local JSON artifact produced by an explicit
+scanner invocation such as a normalized Changebot fixture-compatible report or a
+`jscpd` JSON report. Changebot does not discover repositories, run scanners,
+write branches, mutate source trees, or publish forge comments from this command.
+It writes fixed artifacts only under `--state-dir`: `extraction-radar-input.json`,
+`extraction-candidates.json`, `extraction-report.json`,
+`extraction-dashboard.json`, `extraction-reasoning-requests.json`, and optional
+`extraction-reasoning-report.json` when `--hermes-dry-run` or `--hermes-execute`
+is selected. Treat `../vericoder-mvp` as a reference for normalized spans,
+selected-text digests, backend provenance, and no-mutation artifact validation;
+Changebot core keeps owned deterministic models and must not depend on Vericoder
+runtime crates without a future shared-boundary OpenSpec.
 
 Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the
 bounded shell before planning a review. It requires `--config`,
