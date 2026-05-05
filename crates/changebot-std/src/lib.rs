@@ -1,5 +1,6 @@
 pub mod cargo;
 pub mod commands;
+pub mod extraction_scanner;
 pub mod forge_contract;
 pub mod forgejo;
 pub mod github;
@@ -12,6 +13,7 @@ mod test_support;
 
 pub use cargo::*;
 pub use commands::*;
+pub use extraction_scanner::*;
 pub use forge_contract::*;
 pub use forgejo::*;
 pub use publication::*;

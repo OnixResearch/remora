@@ -10,9 +10,9 @@
 
 ## Phase 3: Scanner adapter and Vericoder-informed lowering
 
-- [ ] Inspect `../vericoder-mvp` radar/planning models and port only boundary-safe ideas for source spans, selected-text digests, backend provenance, no-mutation evidence, and artifact validation
-- [ ] Add a `changebot-std` scanner adapter for fixture-compatible normalized scanner JSON or `jscpd` JSON with structured backend-unavailable and malformed-output errors
-- [ ] Add multi-repo fixtures covering duplicated Rust helpers, generated/vendor exclusions, over-limit scanner output, and no source mutation
+- [x] Inspect `../vericoder-mvp` radar/planning models and port only boundary-safe ideas for source spans, selected-text digests, backend provenance, no-mutation evidence, and artifact validation ✅ 0h 08m (started: 2026-05-05T01:22:36Z → completed: 2026-05-05T01:30:36Z)
+- [x] Add a `changebot-std` scanner adapter for fixture-compatible normalized scanner JSON or `jscpd` JSON with structured backend-unavailable and malformed-output errors ✅ 0h 08m (started: 2026-05-05T01:22:36Z → completed: 2026-05-05T01:30:36Z)
+- [x] Add multi-repo fixtures covering duplicated Rust helpers, generated/vendor exclusions, over-limit scanner output, and no source mutation ✅ 0h 08m (started: 2026-05-05T01:22:36Z → completed: 2026-05-05T01:30:36Z)
 
 ## Phase 4: CLI artifacts and optional reasoning
 
