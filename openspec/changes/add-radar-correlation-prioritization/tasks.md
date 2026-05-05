@@ -1,0 +1,32 @@
+## Phase 1: OpenSpec foundation
+
+- [x] Write proposal, design, delta specs, and implementation tasks for radar correlation prioritization. ✅ 0h 12m (started: 2026-05-05T08:27:00Z → completed: 2026-05-05T08:39:00Z)
+
+## Phase 2: Core correlation model
+
+- [ ] Add bounded correlation input, overlap evidence, score-component, prioritized report, dashboard, and validation models in `changebot-core`.
+- [ ] Add deterministic span-overlap/ranking helpers with stable tie-breaking, severity/group weighting, quality score caps, and structured unmatched-artifact diagnostics.
+- [ ] Add invalid-path and bound-exhaustion tests for duplicate candidate IDs, oversized paths/messages, too many overlaps, schema mismatch markers, and empty/no-overlap runs.
+
+## Phase 3: Shell artifact adapter and fixtures
+
+- [ ] Add `changebot-std` artifact adapters that consume existing extraction and Tiger Style radar artifacts, validate schema versions/bounds, and lower them into core correlation inputs.
+- [ ] Add fixtures for valid correlated findings, no-overlap findings, missing/stale artifacts, malformed JSON, unsupported schema versions, oversized artifacts, and path/repository mismatches.
+- [ ] Prove the adapter does not re-run scanners, inspect raw source files, preserve credentials, or mutate scanned repositories.
+
+## Phase 4: CLI and fixed artifacts
+
+- [ ] Add a scheduler-friendly `changebot radar-correlate --config <json> --state-dir <dir>` entrypoint with explicit source artifact paths, bounds, policy weights, and dry-run fixture support.
+- [ ] Write bounded `radar-correlation-input.json`, `radar-correlation-overlaps.json`, `radar-correlation-report.json`, and `radar-correlation-dashboard.json` artifacts under the explicit state directory.
+- [ ] Add live CLI smoke and no-mutation tests showing only state-dir artifacts are written and source radar artifacts are read-only inputs.
+
+## Phase 5: Optional reasoning seam
+
+- [ ] Add bounded reasoning request/response models for classifying top correlated extraction candidates, with typed validation and dry-run artifact support.
+- [ ] Add tests for valid advisory classifications, malformed responses, oversized response fields, disabled reasoning, and provider failure preserving deterministic reports.
+
+## Phase 6: Operator docs and verification
+
+- [ ] Document how operators run extraction radar, Tiger Style radar, and radar correlation as separate cron-safe stages; include artifact paths, policy weights, and dashboard interpretation.
+- [ ] Run focused package tests, workspace check, clippy, strict OpenSpec validation, and `git diff --check`.
+- [ ] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence.
