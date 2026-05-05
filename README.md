@@ -257,9 +257,18 @@ stdout/stderr, credentials, environment variables, or unbounded source snippets.
 `radar-correlation-report.json` includes bounded report-only external
 correlations by normalized repository/file span, selected-text digest, and source
 artifact IDs; those imported observations do not create branches/comments,
-mutate repositories, or override gate status. Advisory reasoning classifies top correlated candidates only after deterministic
-ranking; provider failures preserve deterministic artifacts and never change the
-ranked report.
+mutate repositories, or override gate status. For captured external-tool dogfood,
+keep the raw tool output as a source artifact and wrap it in
+`changebot.external-analysis.v1` before import. A captured Vericoder trajectory
+record, for example, can be copied beside a demo fixture, referenced from
+`source_artifacts[*].path` / `evidence_refs[*].path`, linted with
+`changebot config lint --kind external-analysis`, imported with
+`changebot external-analysis`, and checked in `radar-correlation-report.json` via
+`input.external_correlation_count` and `external_correlations[].match_reasons`.
+This verifies the adapter boundary without granting the external tool mutation,
+comment, branch, or gate authority. Advisory reasoning classifies top correlated
+candidates only after deterministic ranking; provider failures preserve
+deterministic artifacts and never change the ranked report.
 
 Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:

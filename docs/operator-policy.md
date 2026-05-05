@@ -316,9 +316,15 @@ matching. `external_analysis` may list already captured
 `changebot.external-analysis.v1` artifacts from tools such as Vericoder or the
 `external-analysis-report.json` summary emitted by `changebot external-analysis`;
 summary paths are expanded to their bounded normalized artifact paths before
-validation and correlation. These observations are correlated as report-only
-evidence by normalized repository/file spans, selected-text digest, and source
-artifact IDs. External observations never add
+validation and correlation. For real captured-tool dogfood, keep the raw
+Vericoder trajectory or other tool output as a source artifact, wrap it in a
+normalized `changebot.external-analysis.v1` envelope, reference it from
+`source_artifacts` and `evidence_refs`, lint the config with
+`changebot config lint --kind external-analysis`, and then inspect
+`radar-correlation-report.json` fields such as `input.external_correlation_count`
+and `external_correlations[].match_reasons`. These observations are correlated as
+report-only evidence by normalized repository/file spans, selected-text digest,
+and source artifact IDs. External observations never add
 source mutations, forge comments, branches, or gate authority to the radar
 result. The policy weights are additive deterministic score components:
 errors, warnings, repeated lint IDs, repeated groups, and cross-repository clone
