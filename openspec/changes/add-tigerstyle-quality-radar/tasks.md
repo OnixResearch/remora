@@ -16,9 +16,9 @@
 
 ## Phase 4: CLI and artifacts
 
-- [ ] Add a scheduler-friendly CLI entrypoint for report-only Tiger Style radar with explicit repository root, output directory, profile, bounds, and dry-run/fixture options.
-- [ ] Write bounded `tigerstyle-radar-input.json`, `tigerstyle-findings.json`, `tigerstyle-report.json`, and `tigerstyle-dashboard.json` artifacts.
-- [ ] Add no-mutation tests showing source files are unchanged and output writes stay inside the explicit state/output directory.
+- [x] Add a scheduler-friendly CLI entrypoint for report-only Tiger Style radar with explicit repository root, output directory, profile, bounds, and dry-run/fixture options. ✅ 0h 13m (started: 2026-05-05T02:24:08Z → completed: 2026-05-05T02:36:55Z)
+- [x] Write bounded `tigerstyle-radar-input.json`, `tigerstyle-findings.json`, `tigerstyle-report.json`, and `tigerstyle-dashboard.json` artifacts. ✅ 0h 13m (started: 2026-05-05T02:24:08Z → completed: 2026-05-05T02:36:55Z)
+- [x] Add no-mutation tests showing source files are unchanged and output writes stay inside the explicit state/output directory. ✅ 0h 13m (started: 2026-05-05T02:24:08Z → completed: 2026-05-05T02:36:55Z)
 
 ## Phase 5: Optional reasoning seam
 

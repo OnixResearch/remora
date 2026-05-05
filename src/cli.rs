@@ -8,8 +8,9 @@ use changebot_core::{
     ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
     ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode, RepositoryRef,
     Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
-    ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy, plan_code_review_run,
-    plan_update_run,
+    ReviewSummaryDraft, RunBounds, TigerstyleAlertStatus, TigerstyleFinding,
+    TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleThresholdPolicy, UpdateCandidate,
+    UpdatePolicy, plan_code_review_run, plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -22,10 +23,11 @@ use changebot_std::{
     GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
     ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
     ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
-    StdReasoningCommandRunner, UreqHttpTransport, build_command_execution_plan,
-    build_isolated_git_worktree_execution_plan,
+    StdReasoningCommandRunner, TigerstyleScannerConfig, UreqHttpTransport,
+    build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
     publish_prepared_change_requests, read_extraction_scanner_report,
+    read_tigerstyle_fixture_report, run_tigerstyle_scanner,
 };
 use serde::{Deserialize, Serialize};
 
@@ -195,6 +197,67 @@ struct ExtractionRadarOrchestrationReport {
     dashboard_artifact_path: String,
     reasoning_requests_path: Option<String>,
     reasoning_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarConfigFile {
+    repository_root: String,
+    #[serde(default)]
+    fixture_path: Option<String>,
+    #[serde(default)]
+    command_args: Option<Vec<String>>,
+    #[serde(default)]
+    tool_version: Option<String>,
+    #[serde(default)]
+    policy: Option<TigerstyleThresholdPolicy>,
+    #[serde(default)]
+    bounds: Option<TigerstyleRadarBounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarInputArtifact {
+    command: String,
+    repository_root: String,
+    fixture_path: Option<String>,
+    backend: String,
+    command_args: Vec<String>,
+    tool_version: Option<String>,
+    policy: TigerstyleThresholdPolicy,
+    bounds: TigerstyleRadarBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleFindingsArtifact {
+    command: String,
+    finding_count: u32,
+    findings: Vec<TigerstyleFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarDashboard {
+    command: String,
+    backend: String,
+    alert_status: TigerstyleAlertStatus,
+    finding_count: u32,
+    error_count: u32,
+    warning_count: u32,
+    file_count: u32,
+    crate_count: u32,
+    truncated: bool,
+    source_artifact_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    findings_artifact_path: String,
+    report_artifact_path: String,
+    dashboard_artifact_path: String,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -663,6 +726,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "review-fetch" => run_review_fetch(rest_args(args)?),
         "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
         "extraction-radar" => run_extraction_radar(rest_args(args)?),
+        "tigerstyle-radar" => run_tigerstyle_radar(rest_args(args)?),
         "review-schedule" => run_review_schedule(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
@@ -1472,6 +1536,122 @@ fn add_extraction_exclusion_count(
         counts.push(ExtractionExclusionCount { reason, count: 1 });
     }
     Ok(())
+}
+
+fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: TigerstyleRadarConfigFile = read_json_file(&config_path)?;
+    let bounds = config
+        .bounds
+        .unwrap_or_else(TigerstyleRadarBounds::conservative_default);
+    bounds.validate()?;
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &config.repository_root)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "tigerstyle_radar.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let policy = config
+        .policy
+        .clone()
+        .unwrap_or_else(TigerstyleThresholdPolicy::smoke);
+    let repository_root = PathBuf::from(&config.repository_root);
+    let mut scanner_config = TigerstyleScannerConfig::default_for_repository(repository_root);
+    scanner_config.policy = policy.clone();
+    scanner_config.bounds = bounds;
+    scanner_config.tool_version = config.tool_version.clone();
+    if let Some(command_args) = config.command_args.clone() {
+        scanner_config.command_args = command_args;
+    }
+    let scanner_report = if let Some(fixture_path) = &config.fixture_path {
+        read_tigerstyle_fixture_report(&PathBuf::from(fixture_path), policy.clone(), bounds)?
+    } else {
+        run_tigerstyle_scanner(&scanner_config)?
+    };
+
+    let mut stages = Vec::with_capacity(4);
+    let input_path = state_dir.join("tigerstyle-radar-input.json");
+    let findings_path = state_dir.join("tigerstyle-findings.json");
+    let report_path = state_dir.join("tigerstyle-report.json");
+    let dashboard_path = state_dir.join("tigerstyle-dashboard.json");
+
+    let input = TigerstyleRadarInputArtifact {
+        command: "tigerstyle-radar".to_owned(),
+        repository_root: config.repository_root,
+        fixture_path: config.fixture_path,
+        backend: scanner_report.backend.clone(),
+        command_args: scanner_config.command_args,
+        tool_version: scanner_config.tool_version,
+        policy,
+        bounds,
+    };
+    let findings = tigerstyle_findings_artifact(&scanner_report.report)?;
+    let dashboard = tigerstyle_dashboard_report(
+        &scanner_report.backend,
+        &scanner_report.report,
+        &input_path,
+        &findings_path,
+        &report_path,
+    );
+
+    write_json_file(&input_path, &input)?;
+    stages.push(orchestration_stage("tigerstyle-radar-input", &input_path));
+    write_json_file(&findings_path, &findings)?;
+    stages.push(orchestration_stage("tigerstyle-findings", &findings_path));
+    write_json_file(&report_path, &scanner_report.report)?;
+    stages.push(orchestration_stage("tigerstyle-report", &report_path));
+    write_json_file(&dashboard_path, &dashboard)?;
+    stages.push(orchestration_stage("tigerstyle-dashboard", &dashboard_path));
+
+    let report = TigerstyleRadarOrchestrationReport {
+        command: "tigerstyle-radar".to_owned(),
+        mode: "report-only".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        findings_artifact_path: findings_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        dashboard_artifact_path: dashboard_path.display().to_string(),
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    to_json(&report)
+}
+
+fn tigerstyle_findings_artifact(
+    report: &TigerstyleQualityReport,
+) -> Result<TigerstyleFindingsArtifact> {
+    Ok(TigerstyleFindingsArtifact {
+        command: "tigerstyle-radar".to_owned(),
+        finding_count: bounded_u32(report.findings.len())?,
+        findings: report.findings.clone(),
+    })
+}
+
+fn tigerstyle_dashboard_report(
+    backend: &str,
+    report: &TigerstyleQualityReport,
+    input_path: &Path,
+    findings_path: &Path,
+    report_path: &Path,
+) -> TigerstyleRadarDashboard {
+    TigerstyleRadarDashboard {
+        command: "tigerstyle-radar".to_owned(),
+        backend: backend.to_owned(),
+        alert_status: report.summary.alert_status,
+        finding_count: report.summary.finding_count,
+        error_count: report.summary.severity_counts.errors,
+        warning_count: report.summary.severity_counts.warnings,
+        file_count: report.summary.file_count,
+        crate_count: report.summary.crate_count,
+        truncated: report.summary.truncated,
+        source_artifact_paths: vec![
+            input_path.display().to_string(),
+            findings_path.display().to_string(),
+            report_path.display().to_string(),
+        ],
+    }
 }
 
 fn run_review_schedule(args: &[String]) -> Result<String> {
@@ -4795,6 +4975,7 @@ mod tests {
         assert!(output.contains("review-fetch --config"));
         assert!(output.contains("review-orchestrate --config"));
         assert!(output.contains("extraction-radar --config"));
+        assert!(output.contains("tigerstyle-radar --config"));
         assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
@@ -5006,6 +5187,112 @@ mod tests {
         assert!(reasoning.contains("\"mode\": \"dry-run\""));
         assert!(reasoning.contains("was not invoked"));
         Ok(())
+    }
+
+    #[test]
+    fn tigerstyle_radar_writes_fixed_report_only_artifacts() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-tigerstyle-radar-root");
+        let state_dir = std::env::temp_dir().join("changebot-tigerstyle-radar-state");
+        let config_path = std::env::temp_dir().join("changebot-tigerstyle-radar-config.json");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(root.join("src")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.root",
+                reason: error.to_string(),
+            }
+        })?;
+        let source_path = root.join("src/lib.rs");
+        fs::write(&source_path, "pub fn value() -> u32 { 1 }\n").map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.source",
+                reason: error.to_string(),
+            }
+        })?;
+        let fixture_path = root.join("tigerstyle.ndjson");
+        fs::write(&fixture_path, tigerstyle_fixture_ndjson()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.fixture",
+                reason: error.to_string(),
+            }
+        })?;
+        let before = fs::read_to_string(&source_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.source",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = TigerstyleRadarConfigFile {
+            repository_root: root.display().to_string(),
+            fixture_path: Some(fixture_path.display().to_string()),
+            command_args: Some(vec![
+                "cargo".to_owned(),
+                "tigerstyle".to_owned(),
+                "check".to_owned(),
+                "--output-format".to_owned(),
+                "json".to_owned(),
+            ]),
+            tool_version: Some("fixture-0.1".to_owned()),
+            policy: Some(TigerstyleThresholdPolicy::smoke()),
+            bounds: Some(TigerstyleRadarBounds::conservative_default()),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "tigerstyle-radar",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let after = fs::read_to_string(&source_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.source",
+                reason: error.to_string(),
+            }
+        })?;
+        let report: TigerstyleRadarOrchestrationReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.output",
+                    reason: error.to_string(),
+                }
+            })?;
+
+        assert_eq!(before, after);
+        assert_eq!(report.command, "tigerstyle-radar");
+        assert_eq!(report.mode, "report-only");
+        assert_eq!(report.stage_count, 4);
+        assert!(state_dir.join("tigerstyle-radar-input.json").is_file());
+        assert!(state_dir.join("tigerstyle-findings.json").is_file());
+        assert!(state_dir.join("tigerstyle-report.json").is_file());
+        assert!(state_dir.join("tigerstyle-dashboard.json").is_file());
+        assert!(!root.join("tigerstyle-report.json").exists());
+
+        let findings: TigerstyleFindingsArtifact =
+            read_json_file(&state_dir.join("tigerstyle-findings.json"))?;
+        let dashboard: TigerstyleRadarDashboard =
+            read_json_file(&state_dir.join("tigerstyle-dashboard.json"))?;
+        assert_eq!(findings.finding_count, 2);
+        assert_eq!(dashboard.finding_count, 2);
+        assert_eq!(dashboard.error_count, 1);
+        assert_eq!(dashboard.warning_count, 1);
+        assert_eq!(dashboard.source_artifact_paths.len(), 3);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    fn tigerstyle_fixture_ndjson() -> &'static str {
+        r#"{"version":1,"index":"F1","lint":"no_unwrap","group":"tigerstyle::safety","severity":"error","file":"src/lib.rs","line":1,"column":1,"message":"avoid unwrap","suggestion":"use ?","applicability":"MaybeIncorrect","principle":"Handle All Errors","crate_name":"changebot"}
+{"version":1,"index":"F2","lint":"compound_assertion","group":"tigerstyle::safety","severity":"warning","file":"src/lib.rs","line":2,"column":1,"message":"split assertion","suggestion":"assert!(a);","applicability":"MachineApplicable","principle":"Assertion Density","crate_name":"changebot"}
+"#
     }
 
     #[test]
