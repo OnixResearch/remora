@@ -16,9 +16,9 @@
 
 ## Phase 4: CLI and fixed artifacts
 
-- [ ] Add a scheduler-friendly `changebot radar-correlate --config <json> --state-dir <dir>` entrypoint with explicit source artifact paths, bounds, policy weights, and dry-run fixture support.
-- [ ] Write bounded `radar-correlation-input.json`, `radar-correlation-overlaps.json`, `radar-correlation-report.json`, and `radar-correlation-dashboard.json` artifacts under the explicit state directory.
-- [ ] Add live CLI smoke and no-mutation tests showing only state-dir artifacts are written and source radar artifacts are read-only inputs.
+- [x] Add a scheduler-friendly `changebot radar-correlate --config <json> --state-dir <dir>` entrypoint with explicit source artifact paths, bounds, policy weights, and dry-run fixture support. ✅ 0h 11m (started: 2026-05-05T12:57:03Z → completed: 2026-05-05T13:08:03Z)
+- [x] Write bounded `radar-correlation-input.json`, `radar-correlation-overlaps.json`, `radar-correlation-report.json`, and `radar-correlation-dashboard.json` artifacts under the explicit state directory. ✅ 0h 11m (started: 2026-05-05T12:57:03Z → completed: 2026-05-05T13:08:03Z)
+- [x] Add live CLI smoke and no-mutation tests showing only state-dir artifacts are written and source radar artifacts are read-only inputs. ✅ 0h 11m (started: 2026-05-05T12:57:03Z → completed: 2026-05-05T13:08:03Z)
 
 ## Phase 5: Optional reasoning seam
 
