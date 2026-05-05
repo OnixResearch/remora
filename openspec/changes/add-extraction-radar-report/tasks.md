@@ -1,0 +1,27 @@
+## Phase 1: Spec foundation
+
+- [x] Write proposal, design, delta specs, and implementation tasks for extraction radar report lane ✅ 0h 10m (started: 2026-05-05T01:09:32Z → completed: 2026-05-05T01:19:32Z)
+- [ ] Validate spec package with `openspec validate add-extraction-radar-report --strict --json` and `git diff --check`
+
+## Phase 2: Core model and deterministic ranking
+
+- [ ] Add bounded `ExtractionCandidate`, `ExtractionRegion`, `ExtractionRadarReport`, exclusion reason, ranking, and classification models in `changebot-core`
+- [ ] Add core validation tests for bounds, stable sorting, generated/vendor/test-fixture exclusion, duplicate cluster ids, and malformed candidate data
+
+## Phase 3: Scanner adapter and Vericoder-informed lowering
+
+- [ ] Inspect `../vericoder-mvp` radar/planning models and port only boundary-safe ideas for source spans, selected-text digests, backend provenance, no-mutation evidence, and artifact validation
+- [ ] Add a `changebot-std` scanner adapter for fixture-compatible normalized scanner JSON or `jscpd` JSON with structured backend-unavailable and malformed-output errors
+- [ ] Add multi-repo fixtures covering duplicated Rust helpers, generated/vendor exclusions, over-limit scanner output, and no source mutation
+
+## Phase 4: CLI artifacts and optional reasoning
+
+- [ ] Add report-only `changebot extraction-radar --config <json> --state-dir <dir>` CLI path that writes fixed bounded artifacts without forge publication or source rewrites
+- [ ] Add optional neutral reasoning dry-run/execute wiring over top-ranked candidates using existing `Reasoning*` shell seams and typed response validation
+- [ ] Add `extraction-dashboard.json` summary fields for candidate count, high-confidence extraction count, repo spread, excluded cluster counts, and source artifact paths
+
+## Phase 5: Documentation and verification
+
+- [ ] Document operator config, scanner expectations, artifact shapes, and Vericoder reference/reuse policy in README/operator docs
+- [ ] Run focused core/std/CLI tests, `cargo fmt --all`, `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `openspec validate add-extraction-radar-report --strict --json`, and `git diff --check`
+- [ ] Archive the completed OpenSpec after all implementation and verification tasks pass
