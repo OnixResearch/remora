@@ -214,6 +214,8 @@ struct TigerstyleRadarConfigFile {
     policy: Option<TigerstyleThresholdPolicy>,
     #[serde(default)]
     bounds: Option<TigerstyleRadarBounds>,
+    #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +260,8 @@ struct TigerstyleRadarOrchestrationReport {
     findings_artifact_path: String,
     report_artifact_path: String,
     dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -1547,6 +1551,11 @@ fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
         .bounds
         .unwrap_or_else(TigerstyleRadarBounds::conservative_default);
     bounds.validate()?;
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
     validate_non_empty_cli("tigerstyle_radar.repository_root", &config.repository_root)?;
     fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
         field: "tigerstyle_radar.state_dir",
@@ -1571,11 +1580,13 @@ fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
         run_tigerstyle_scanner(&scanner_config)?
     };
 
-    let mut stages = Vec::with_capacity(4);
+    let mut stages = Vec::with_capacity(6);
     let input_path = state_dir.join("tigerstyle-radar-input.json");
     let findings_path = state_dir.join("tigerstyle-findings.json");
     let report_path = state_dir.join("tigerstyle-report.json");
     let dashboard_path = state_dir.join("tigerstyle-dashboard.json");
+    let reasoning_requests_path = state_dir.join("tigerstyle-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("tigerstyle-reasoning-report.json");
 
     let input = TigerstyleRadarInputArtifact {
         command: "tigerstyle-radar".to_owned(),
@@ -1605,18 +1616,103 @@ fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
     write_json_file(&dashboard_path, &dashboard)?;
     stages.push(orchestration_stage("tigerstyle-dashboard", &dashboard_path));
 
+    let reasoning_requests = tigerstyle_reasoning_requests(
+        "tigerstyle-radar",
+        &scanner_report.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "tigerstyle-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "tigerstyle-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
     let report = TigerstyleRadarOrchestrationReport {
         command: "tigerstyle-radar".to_owned(),
-        mode: "report-only".to_owned(),
+        mode: tigerstyle_radar_mode(reasoning_mode).to_owned(),
         state_dir: state_dir.display().to_string(),
         input_artifact_path: input_path.display().to_string(),
         findings_artifact_path: findings_path.display().to_string(),
         report_artifact_path: report_path.display().to_string(),
         dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
         stage_count: bounded_u32(stages.len())?,
         stages,
     };
     to_json(&report)
+}
+
+fn tigerstyle_radar_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
+    match reasoning_mode {
+        Some(ReasoningStageMode::DryRun) => "reasoning-dry-run",
+        Some(ReasoningStageMode::Execute) => "reasoning-execute",
+        None => "report-only",
+    }
+}
+
+fn tigerstyle_reasoning_requests(
+    command: &str,
+    report: &TigerstyleQualityReport,
+    bounds: RunBounds,
+) -> Result<ReasoningRequestsArtifact> {
+    let mut requests = Vec::new();
+    let max_requests = bounds.max_update_batch_size as usize;
+    for (index, finding) in report.findings.iter().take(max_requests).enumerate() {
+        requests.push(ReasoningRequestArtifact {
+            effect_index: bounded_u32(index)?,
+            request: tigerstyle_reasoning_request(finding, bounds)?,
+        });
+    }
+    Ok(ReasoningRequestsArtifact {
+        command: command.to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn tigerstyle_reasoning_request(
+    finding: &TigerstyleFinding,
+    bounds: RunBounds,
+) -> Result<HermesRequest> {
+    let context =
+        serde_json::to_string(finding).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "tigerstyle_radar.reasoning_context",
+            reason: error.to_string(),
+        })?;
+    Ok(HermesRequest {
+        purpose: changebot_core::HermesPurpose::ClassifyTigerstyleFinding,
+        prompt: tigerstyle_reasoning_prompt(finding),
+        context,
+        response_schema: tigerstyle_reasoning_response_schema(),
+        max_context_bytes: bounds.max_release_note_context_bytes,
+        max_attempts: bounds.max_retry_attempts,
+    })
+}
+
+fn tigerstyle_reasoning_prompt(finding: &TigerstyleFinding) -> String {
+    format!(
+        "Classify Tiger Style finding `{}` in `{}`. Decide whether it should be fixed now, queued as refactor work, documented as an exception, or escalated for human review. Use only the bounded JSON context and return the required typed JSON response.",
+        finding.lint, finding.file_path
+    )
+}
+
+fn tigerstyle_reasoning_response_schema() -> String {
+    "HermesResponse::TigerstyleFindingClassification({finding_id,classification,confidence_ppm,summary,evidence,requires_human})".to_owned()
 }
 
 fn tigerstyle_findings_artifact(
@@ -5235,6 +5331,7 @@ mod tests {
             tool_version: Some("fixture-0.1".to_owned()),
             policy: Some(TigerstyleThresholdPolicy::smoke()),
             bounds: Some(TigerstyleRadarBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
         };
         fs::write(&config_path, to_json(&config)?).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
@@ -5267,11 +5364,19 @@ mod tests {
         assert_eq!(before, after);
         assert_eq!(report.command, "tigerstyle-radar");
         assert_eq!(report.mode, "report-only");
-        assert_eq!(report.stage_count, 4);
+        assert_eq!(report.stage_count, 5);
+        assert!(report.reasoning_requests_path.is_some());
+        assert!(report.reasoning_report_path.is_none());
         assert!(state_dir.join("tigerstyle-radar-input.json").is_file());
         assert!(state_dir.join("tigerstyle-findings.json").is_file());
         assert!(state_dir.join("tigerstyle-report.json").is_file());
         assert!(state_dir.join("tigerstyle-dashboard.json").is_file());
+        assert!(
+            state_dir
+                .join("tigerstyle-reasoning-requests.json")
+                .is_file()
+        );
+        assert!(!state_dir.join("tigerstyle-reasoning-report.json").exists());
         assert!(!root.join("tigerstyle-report.json").exists());
 
         let findings: TigerstyleFindingsArtifact =
@@ -5283,6 +5388,95 @@ mod tests {
         assert_eq!(dashboard.error_count, 1);
         assert_eq!(dashboard.warning_count, 1);
         assert_eq!(dashboard.source_artifact_paths.len(), 3);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    #[test]
+    fn tigerstyle_radar_dry_run_writes_reasoning_report() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-root");
+        let state_dir = std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-state");
+        let config_path =
+            std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-config.json");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        fs::create_dir_all(root.join("src")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.root",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(root.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.source",
+                reason: error.to_string(),
+            }
+        })?;
+        let fixture_path = root.join("tigerstyle.ndjson");
+        fs::write(&fixture_path, tigerstyle_fixture_ndjson()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.fixture",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = TigerstyleRadarConfigFile {
+            repository_root: root.display().to_string(),
+            fixture_path: Some(fixture_path.display().to_string()),
+            command_args: None,
+            tool_version: None,
+            policy: Some(TigerstyleThresholdPolicy::smoke()),
+            bounds: Some(TigerstyleRadarBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "tigerstyle-radar",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--hermes-dry-run",
+        ]))?;
+        let report: TigerstyleRadarOrchestrationReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.output",
+                    reason: error.to_string(),
+                }
+            })?;
+
+        assert_eq!(report.mode, "reasoning-dry-run");
+        assert_eq!(report.stage_count, 6);
+        assert!(
+            state_dir
+                .join("tigerstyle-reasoning-requests.json")
+                .is_file()
+        );
+        assert!(state_dir.join("tigerstyle-reasoning-report.json").is_file());
+        let requests: ReasoningRequestsArtifact =
+            read_json_file(&state_dir.join("tigerstyle-reasoning-requests.json"))?;
+        let reasoning_report: ReasoningStageReport =
+            read_json_file(&state_dir.join("tigerstyle-reasoning-report.json"))?;
+        assert_eq!(requests.request_count, 2);
+        assert_eq!(reasoning_report.request_count, 2);
+        assert!(requests.requests.iter().all(|request| {
+            request.request.purpose == changebot_core::HermesPurpose::ClassifyTigerstyleFinding
+        }));
+        assert!(
+            reasoning_report
+                .reports
+                .iter()
+                .all(|report| report.status.contains("was not invoked"))
+        );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);

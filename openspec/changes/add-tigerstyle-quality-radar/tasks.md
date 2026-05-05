@@ -22,8 +22,8 @@
 
 ## Phase 5: Optional reasoning seam
 
-- [ ] Add bounded reasoning request/response models for classifying high-value Tiger Style findings, with typed validation and dry-run artifact support.
-- [ ] Add tests for valid classification responses, malformed responses, oversized response fields, and disabled reasoning behavior.
+- [x] Add bounded reasoning request/response models for classifying high-value Tiger Style findings, with typed validation and dry-run artifact support. ✅ 0h 21m (started: 2026-05-05T09:42:49Z → completed: 2026-05-05T10:03:49Z)
+- [x] Add tests for valid classification responses, malformed responses, oversized response fields, and disabled reasoning behavior. ✅ 0h 21m (started: 2026-05-05T09:42:49Z → completed: 2026-05-05T10:03:49Z)
 
 ## Phase 6: Operator docs and verification
 

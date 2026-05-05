@@ -34,6 +34,7 @@ pub enum HermesPurpose {
     ExplainCheckFailure,
     SuggestPatch,
     ClassifyExtractionCandidate,
+    ClassifyTigerstyleFinding,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

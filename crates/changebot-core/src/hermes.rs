@@ -58,6 +58,24 @@ pub struct ExtractionClassificationResponse {
     pub requires_human: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TigerstyleFindingClassification {
+    FixNow,
+    QueueRefactor,
+    DocumentException,
+    HumanReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TigerstyleFindingClassificationResponse {
+    pub finding_id: String,
+    pub classification: TigerstyleFindingClassification,
+    pub confidence_ppm: u32,
+    pub summary: String,
+    pub evidence: Vec<String>,
+    pub requires_human: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesResponse {
     RiskAssessment(RiskAssessmentResponse),
@@ -67,6 +85,7 @@ pub enum HermesResponse {
     SuggestedPatch(SuggestedPatchResponse),
     ChangeRequestDescription(ChangeRequestDescriptionResponse),
     ExtractionClassification(ExtractionClassificationResponse),
+    TigerstyleFindingClassification(TigerstyleFindingClassificationResponse),
 }
 
 pub fn validate_hermes_response(
@@ -100,6 +119,10 @@ pub fn validate_hermes_response(
             HermesPurpose::ClassifyExtractionCandidate,
             HermesResponse::ExtractionClassification(response),
         ) => validate_extraction_classification_response(response, bounds),
+        (
+            HermesPurpose::ClassifyTigerstyleFinding,
+            HermesResponse::TigerstyleFindingClassification(response),
+        ) => validate_tigerstyle_finding_classification_response(response, bounds),
         _ => Err(Error::InvalidPolicy {
             field: "hermes_response.purpose",
             reason: String::from("response variant does not match Hermes request purpose"),
@@ -269,6 +292,34 @@ pub fn validate_extraction_classification_response(
         bounds.max_update_batch_size,
     )?;
     validate_strings_non_empty("hermes_response.extraction.evidence", &response.evidence)?;
+    Ok(())
+}
+
+pub fn validate_tigerstyle_finding_classification_response(
+    response: &TigerstyleFindingClassificationResponse,
+    bounds: RunBounds,
+) -> Result<()> {
+    validate_non_empty(
+        "hermes_response.tigerstyle.finding_id",
+        &response.finding_id,
+    )?;
+    validate_non_empty("hermes_response.tigerstyle.summary", &response.summary)?;
+    validate_text_bytes(
+        "hermes_response.tigerstyle.summary_bytes",
+        &response.summary,
+        bounds.max_release_note_context_bytes,
+    )?;
+    validate_limit(
+        "hermes_response.tigerstyle.confidence_ppm",
+        response.confidence_ppm,
+        1_000_000,
+    )?;
+    validate_string_count(
+        "hermes_response.tigerstyle.evidence",
+        &response.evidence,
+        bounds.max_update_batch_size,
+    )?;
+    validate_strings_non_empty("hermes_response.tigerstyle.evidence", &response.evidence)?;
     Ok(())
 }
 
@@ -485,6 +536,57 @@ mod tests {
                 field: "hermes_response.extraction.confidence_ppm",
                 actual: 1_000_001,
                 max: 1_000_000,
+            })
+        ));
+    }
+
+    #[test]
+    fn validates_tigerstyle_classification_for_matching_purpose() {
+        let response = HermesResponse::TigerstyleFindingClassification(
+            TigerstyleFindingClassificationResponse {
+                finding_id: String::from("src/lib.rs:7:tigerstyle-function-length"),
+                classification: TigerstyleFindingClassification::FixNow,
+                confidence_ppm: 875_000,
+                summary: String::from("shorten the oversized function first"),
+                evidence: vec![String::from("error severity and machine applicable")],
+                requires_human: false,
+            },
+        );
+
+        let result = validate_hermes_response(
+            HermesPurpose::ClassifyTigerstyleFinding,
+            &response,
+            RunBounds::conservative_default(),
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_tigerstyle_classification_oversized_summary() {
+        let response = TigerstyleFindingClassificationResponse {
+            finding_id: String::from("src/lib.rs:7:tigerstyle-function-length"),
+            classification: TigerstyleFindingClassification::HumanReview,
+            confidence_ppm: 500_000,
+            summary: String::from("abcdef"),
+            evidence: vec![String::from("needs review")],
+            requires_human: true,
+        };
+
+        let result = validate_tigerstyle_finding_classification_response(
+            &response,
+            RunBounds {
+                max_release_note_context_bytes: 5,
+                ..RunBounds::conservative_default()
+            },
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "hermes_response.tigerstyle.summary_bytes",
+                actual: 6,
+                max: 5,
             })
         ));
     }

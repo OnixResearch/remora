@@ -358,6 +358,7 @@ fn summarize_typed_response(response: &TypedHermesResponse) -> String {
         TypedHermesResponse::SuggestedPatch(response) => response.rationale.clone(),
         TypedHermesResponse::ChangeRequestDescription(response) => response.risk_summary.clone(),
         TypedHermesResponse::ExtractionClassification(response) => response.summary.clone(),
+        TypedHermesResponse::TigerstyleFindingClassification(response) => response.summary.clone(),
     }
 }
 
