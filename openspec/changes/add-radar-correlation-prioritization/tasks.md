@@ -10,9 +10,9 @@
 
 ## Phase 3: Shell artifact adapter and fixtures
 
-- [ ] Add `changebot-std` artifact adapters that consume existing extraction and Tiger Style radar artifacts, validate schema versions/bounds, and lower them into core correlation inputs.
-- [ ] Add fixtures for valid correlated findings, no-overlap findings, missing/stale artifacts, malformed JSON, unsupported schema versions, oversized artifacts, and path/repository mismatches.
-- [ ] Prove the adapter does not re-run scanners, inspect raw source files, preserve credentials, or mutate scanned repositories.
+- [x] Add `changebot-std` artifact adapters that consume existing extraction and Tiger Style radar artifacts, validate schema versions/bounds, and lower them into core correlation inputs. ✅ 0h 09m (started: 2026-05-05T12:47:20Z → completed: 2026-05-05T12:56:20Z)
+- [x] Add fixtures for valid correlated findings, no-overlap findings, missing/stale artifacts, malformed JSON, unsupported schema versions, oversized artifacts, and path/repository mismatches. ✅ 0h 09m (started: 2026-05-05T12:47:20Z → completed: 2026-05-05T12:56:20Z)
+- [x] Prove the adapter does not re-run scanners, inspect raw source files, preserve credentials, or mutate scanned repositories. ✅ 0h 09m (started: 2026-05-05T12:47:20Z → completed: 2026-05-05T12:56:20Z)
 
 ## Phase 4: CLI and fixed artifacts
 
