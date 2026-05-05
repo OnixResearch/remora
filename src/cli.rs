@@ -391,6 +391,14 @@ struct RadarDemoReport {
     config_paths: Vec<String>,
     state_dirs: Vec<String>,
     run_commands: Vec<String>,
+    run_reports: Vec<RadarDemoRunReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarDemoRunReport {
+    command: String,
+    state_dir: String,
+    report_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2329,9 +2337,26 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
         &radar_demo_readme(&run_commands),
     )?;
 
+    let run_reports = if options.has_flag("--run") {
+        run_radar_demo_pipeline(
+            &extraction_config_path,
+            &tigerstyle_config_path,
+            &external_config_path,
+            &radar_config_path,
+            &state_dir,
+        )?
+    } else {
+        Vec::new()
+    };
+    let mode = if run_reports.is_empty() {
+        "write"
+    } else {
+        "run"
+    };
+
     let report = RadarDemoReport {
         command: "radar-demo".to_owned(),
-        mode: "write".to_owned(),
+        mode: mode.to_owned(),
         output_dir: output_dir.display().to_string(),
         fixture_paths: vec![
             repo_file.display().to_string(),
@@ -2353,8 +2378,89 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
             state_dir.join("radar").display().to_string(),
         ],
         run_commands,
+        run_reports,
     };
     to_json(&report)
+}
+
+fn run_radar_demo_pipeline(
+    extraction_config_path: &Path,
+    tigerstyle_config_path: &Path,
+    external_config_path: &Path,
+    radar_config_path: &Path,
+    state_dir: &Path,
+) -> Result<Vec<RadarDemoRunReport>> {
+    let extraction_state = state_dir.join("extraction");
+    let tigerstyle_state = state_dir.join("tigerstyle");
+    let external_state = state_dir.join("external");
+    let radar_state = state_dir.join("radar");
+
+    let _extraction = run_cli(&[
+        "extraction-radar".to_owned(),
+        "--config".to_owned(),
+        extraction_config_path.display().to_string(),
+        "--state-dir".to_owned(),
+        extraction_state.display().to_string(),
+        "--hermes-dry-run".to_owned(),
+    ])?;
+    let _tigerstyle = run_cli(&[
+        "tigerstyle-radar".to_owned(),
+        "--config".to_owned(),
+        tigerstyle_config_path.display().to_string(),
+        "--state-dir".to_owned(),
+        tigerstyle_state.display().to_string(),
+        "--hermes-dry-run".to_owned(),
+    ])?;
+    let _external = run_cli(&[
+        "external-analysis".to_owned(),
+        "--config".to_owned(),
+        external_config_path.display().to_string(),
+        "--state-dir".to_owned(),
+        external_state.display().to_string(),
+    ])?;
+    let _radar = run_cli(&[
+        "radar-correlate".to_owned(),
+        "--config".to_owned(),
+        radar_config_path.display().to_string(),
+        "--state-dir".to_owned(),
+        radar_state.display().to_string(),
+        "--hermes-dry-run".to_owned(),
+    ])?;
+
+    Ok(vec![
+        RadarDemoRunReport {
+            command: "extraction-radar".to_owned(),
+            state_dir: extraction_state.display().to_string(),
+            report_path: extraction_state
+                .join("extraction-report.json")
+                .display()
+                .to_string(),
+        },
+        RadarDemoRunReport {
+            command: "tigerstyle-radar".to_owned(),
+            state_dir: tigerstyle_state.display().to_string(),
+            report_path: tigerstyle_state
+                .join("tigerstyle-report.json")
+                .display()
+                .to_string(),
+        },
+        RadarDemoRunReport {
+            command: "external-analysis".to_owned(),
+            state_dir: external_state.display().to_string(),
+            report_path: external_state
+                .join("external-analysis-report.json")
+                .display()
+                .to_string(),
+        },
+        RadarDemoRunReport {
+            command: "radar-correlate".to_owned(),
+            state_dir: radar_state.display().to_string(),
+            report_path: radar_state
+                .join("radar-correlation-report.json")
+                .display()
+                .to_string(),
+        },
+    ])
 }
 
 fn radar_demo_run_commands(
@@ -6184,7 +6290,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir>\n  pipeline sample --output-dir <dir>\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -7117,7 +7223,9 @@ mod tests {
             }
         })?;
         assert_eq!(report.command, "radar-demo");
+        assert_eq!(report.mode, "write");
         assert_eq!(report.config_paths.len(), 5);
+        assert!(report.run_reports.is_empty());
         assert!(root.join("README.md").exists());
         assert!(root.join("fixtures/repo-a/src/lib.rs").exists());
 
@@ -7169,6 +7277,62 @@ mod tests {
                 .get("dashboard")
                 .ok_or_else(|| changebot_core::Error::InvalidPolicy {
                     field: "test.radar_demo_dashboard",
+                    reason: "missing dashboard".to_owned(),
+                })?;
+        assert_eq!(
+            dashboard
+                .get("overlap_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            correlation
+                .get("external_correlations")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn radar_demo_run_executes_end_to_end_pipeline() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-radar-demo-run-fixture");
+        let _ = fs::remove_dir_all(&root);
+        let output = run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+            "--run",
+        ]))?;
+        let report: RadarDemoReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.radar_demo_run_report",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(report.mode, "run");
+        assert_eq!(report.run_reports.len(), 4);
+        assert!(
+            root.join("state/extraction/extraction-report.json")
+                .is_file()
+        );
+        assert!(
+            root.join("state/tigerstyle/tigerstyle-report.json")
+                .is_file()
+        );
+        assert!(
+            root.join("state/external/external-analysis-report.json")
+                .is_file()
+        );
+
+        let correlation: serde_json::Value =
+            read_json_file(&root.join("state/radar/radar-correlation-report.json"))?;
+        let dashboard =
+            correlation
+                .get("dashboard")
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.radar_demo_run_dashboard",
                     reason: "missing dashboard".to_owned(),
                 })?;
         assert_eq!(
