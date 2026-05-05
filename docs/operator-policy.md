@@ -61,8 +61,41 @@ changebot radar-correlate \
   --state-dir <per-run-state-dir> \
   --hermes-dry-run
 
+changebot operator-stint \
+  --input <operator-stint.json> \
+  --state-dir <per-run-state-dir> \
+  --dry-run
+
+changebot review-schedule status \
+  --state-dir <schedule-state-dir> \
+  --operator-state-dir <per-run-state-dir> \
+  --fail-on missing_receipts,unverified_delegated_work,dirty_after_mutation,budget_exceeded_mutation_attempt
+
 changebot report --plan <plan.json>
 ```
+
+Use `changebot operator-stint` at autonomous-run boundaries to persist a bounded
+resume packet and receipts under an explicit state directory. The input is a
+validated `OperatorStint` JSON object produced by the shell/operator wrapper; the
+command writes `operator-stint.json`, `repo-resume.json`,
+`verification-receipts.json`, `delegation-receipts.json`, and
+`post-run-review.json`. These artifacts carry active OpenSpec queue summaries,
+worktree dirty state, budget decisions, side-effect/verification/delegation
+receipts, verified commit/push evidence, and exactly one post-run next step.
+They must not include provider tokens, raw provider payloads, raw stdout/stderr,
+environment variables, or unbounded source snippets. `--dry-run` and `--execute`
+are mutually exclusive; both modes validate and write only the state-dir artifact
+set, with execution reserved for future wrappers that have already materialized
+the input packet.
+
+Use `review-schedule status --operator-state-dir <dir>` to join the latest
+schedule rollup with the most recent operator-stint resume packet. The JSON and
+text status include active OpenSpec queue, dirty state, verification status,
+commit/push status, receipt-health booleans, and one next-step recommendation.
+Cron gates can route on stable selectors: `missing_receipts`,
+`unverified_delegated_work`, `dirty_after_mutation`, and
+`budget_exceeded_mutation_attempt`, in addition to existing schedule selectors
+such as `failed`, `pre_run_failure`, and `failure_code:<code>`.
 
 For Hermes cron, prefer `orchestrate` when a run should persist deterministic
 stage artifacts. It writes `plan.json`, `apply-report.json`, optional

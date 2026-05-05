@@ -4,14 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
-    BranchName, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan, Effect,
-    ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
-    ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode,
-    RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
-    RadarCorrelationReport, RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide,
-    ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds, TigerstyleAlertStatus,
-    TigerstyleFinding, TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleThresholdPolicy,
-    UpdateCandidate, UpdatePolicy, plan_code_review_run, plan_update_run,
+    BranchName, BudgetDecision, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan,
+    DelegationReceipt, DirtyState, Effect, ExtractionCandidate, ExtractionExclusionReason,
+    ExtractionRadarBounds, ExtractionRadarReport, ForgeCapabilities, ForgeKind, HermesRequest,
+    OperatorBounds, OperatorStint, ParentVerificationStatus, PlanningInput, PostRunReviewSummary,
+    PublicationMode, RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
+    RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
+    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    SideEffectKind, SideEffectReceipt, StintOutcome, TigerstyleAlertStatus, TigerstyleFinding,
+    TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleThresholdPolicy, UpdateCandidate,
+    UpdatePolicy, VerifiedCommitReceipt, plan_code_review_run, plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -38,6 +40,11 @@ const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
 const MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS: usize = 8;
 const REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE: &str = "review-schedule-pre-run-failure.json";
 const REVIEW_SCHEDULE_LAST_STATUS_FILE: &str = "review-schedule-last-status.json";
+const OPERATOR_STINT_FILE: &str = "operator-stint.json";
+const REPO_RESUME_FILE: &str = "repo-resume.json";
+const VERIFICATION_RECEIPTS_FILE: &str = "verification-receipts.json";
+const DELEGATION_RECEIPTS_FILE: &str = "delegation-receipts.json";
+const POST_RUN_REVIEW_FILE: &str = "post-run-review.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -466,6 +473,7 @@ struct ReviewScheduleStatusReport {
     finding_count: u32,
     posted_comment_count: u32,
     total_anchor_count: u32,
+    operator_status: OperatorStatusSummary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -485,6 +493,7 @@ struct ReviewScheduleLastStatusReport {
     failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
     latest_schedule_report_path: String,
     latest_rollup_report_path: String,
+    operator_status: OperatorStatusSummary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -495,6 +504,47 @@ struct ReviewSchedulePreRunFailureReport {
     state_dir: String,
     failure_code: ReviewScheduleFailureCode,
     error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorStintArtifactsReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    operator_stint_path: String,
+    repo_resume_path: String,
+    verification_receipts_path: String,
+    delegation_receipts_path: String,
+    post_run_review_path: String,
+    receipt_count: u32,
+    delegation_receipt_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct VerificationReceiptsArtifact {
+    schema_version: String,
+    receipts: Vec<SideEffectReceipt>,
+    verified_commit: Option<VerifiedCommitReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DelegationReceiptsArtifact {
+    schema_version: String,
+    delegation_receipts: Vec<DelegationReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorStatusSummary {
+    active_openspec_queue: Vec<String>,
+    dirty_state: String,
+    verification_status: String,
+    commit_status: String,
+    push_status: String,
+    missing_receipts: bool,
+    unverified_delegated_work: bool,
+    dirty_after_mutation: bool,
+    budget_exceeded_mutation_attempt: bool,
+    next_step: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -511,6 +561,10 @@ enum ReviewScheduleFailureCode {
 enum ReviewScheduleFailOnSelector {
     Failed,
     PreRunFailure,
+    MissingReceipts,
+    UnverifiedDelegatedWork,
+    DirtyAfterMutation,
+    BudgetExceededMutationAttempt,
     FailureCode(ReviewScheduleFailureCode),
 }
 
@@ -778,6 +832,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "tigerstyle-radar" => run_tigerstyle_radar(rest_args(args)?),
         "radar-correlate" => run_radar_correlate(rest_args(args)?),
         "review-schedule" => run_review_schedule(rest_args(args)?),
+        "operator-stint" => run_operator_stint(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
         "config" => run_config(rest_args(args)?),
@@ -2022,6 +2077,105 @@ fn radar_correlation_overlaps_artifact(
     })
 }
 
+fn run_operator_stint(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "operator_stint.mode",
+            "operator-stint requires exactly one of --dry-run or --execute",
+        );
+    }
+    let input_path = require_path(&options, "--input")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let stint: OperatorStint = read_json_file(&input_path)?;
+    let bounds = OperatorBounds::conservative_default();
+    stint.validate(bounds)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "operator_stint.state_dir",
+        reason: error.to_string(),
+    })?;
+    let operator_stint_path = state_dir.join(OPERATOR_STINT_FILE);
+    let repo_resume_path = state_dir.join(REPO_RESUME_FILE);
+    let verification_receipts_path = state_dir.join(VERIFICATION_RECEIPTS_FILE);
+    let delegation_receipts_path = state_dir.join(DELEGATION_RECEIPTS_FILE);
+    let post_run_review_path = state_dir.join(POST_RUN_REVIEW_FILE);
+    write_json_file(&operator_stint_path, &stint)?;
+    write_json_file(&repo_resume_path, &stint.repository)?;
+    write_json_file(
+        &verification_receipts_path,
+        &VerificationReceiptsArtifact {
+            schema_version: "changebot.verification-receipts.v1".to_owned(),
+            receipts: stint.receipts.clone(),
+            verified_commit: stint.verified_commit.clone(),
+        },
+    )?;
+    write_json_file(
+        &delegation_receipts_path,
+        &DelegationReceiptsArtifact {
+            schema_version: "changebot.delegation-receipts.v1".to_owned(),
+            delegation_receipts: stint.delegation_receipts.clone(),
+        },
+    )?;
+    let post_run_review = stint
+        .post_run_review
+        .clone()
+        .unwrap_or_else(|| default_post_run_review_from_stint(&stint));
+    post_run_review.validate(bounds)?;
+    write_json_file(&post_run_review_path, &post_run_review)?;
+    let report = OperatorStintArtifactsReport {
+        command: "operator-stint".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        operator_stint_path: operator_stint_path.display().to_string(),
+        repo_resume_path: repo_resume_path.display().to_string(),
+        verification_receipts_path: verification_receipts_path.display().to_string(),
+        delegation_receipts_path: delegation_receipts_path.display().to_string(),
+        post_run_review_path: post_run_review_path.display().to_string(),
+        receipt_count: bounded_u32(stint.receipts.len())?,
+        delegation_receipt_count: bounded_u32(stint.delegation_receipts.len())?,
+    };
+    to_json(&report)
+}
+
+fn default_post_run_review_from_stint(stint: &OperatorStint) -> PostRunReviewSummary {
+    let verification_success = stint.receipts.iter().any(|receipt| {
+        receipt.kind == SideEffectKind::Verification && receipt.status == ReceiptStatus::Success
+    });
+    PostRunReviewSummary {
+        outcome: if verification_success {
+            StintOutcome::Completed
+        } else {
+            StintOutcome::Checkpointed
+        },
+        changed_summary: "operator stint artifacts persisted".to_owned(),
+        verification_summary: if verification_success {
+            "at least one successful verification receipt was present".to_owned()
+        } else {
+            "no successful verification receipt was present".to_owned()
+        },
+        dirty_state: stint.repository.dirty_state,
+        commit_status: stint
+            .verified_commit
+            .as_ref()
+            .map_or(ReceiptStatus::Pending, |receipt| receipt.status),
+        push_status: if stint
+            .verified_commit
+            .as_ref()
+            .is_some_and(|receipt| receipt.pushed_remote.is_some() && receipt.pushed_ref.is_some())
+        {
+            ReceiptStatus::Success
+        } else {
+            ReceiptStatus::Pending
+        },
+        next_step: "inspect operator status because persisted receipts are now available"
+            .to_owned(),
+        reason_code: None,
+        policy_suggestions: Vec::new(),
+    }
+}
+
 fn run_review_schedule(args: &[String]) -> Result<String> {
     if args.first().is_some_and(|arg| arg == "summarize") {
         let summarize_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
@@ -2225,12 +2379,20 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
     let state_dir = require_path(&options, "--state-dir")?;
     let format = options.string_value("--format").unwrap_or("json");
     let fail_on_selectors = review_schedule_fail_on_selectors_for_summary(&options)?;
+    let operator_state_dir = options
+        .path_value("--operator-state-dir")?
+        .unwrap_or_else(|| state_dir.clone());
+    let operator_status = operator_status_summary(&operator_state_dir)?;
     let status = match review_schedule_summary_report(&state_dir) {
-        Ok(summary) => review_schedule_status_report(&summary, &fail_on_selectors)?,
-        Err(summary_error) => {
-            review_schedule_pre_run_failure_status_report(&state_dir, &fail_on_selectors)
-                .map_err(|_pre_run_error| summary_error)?
+        Ok(summary) => {
+            review_schedule_status_report(&summary, &fail_on_selectors, operator_status.clone())?
         }
+        Err(summary_error) => review_schedule_pre_run_failure_status_report(
+            &state_dir,
+            &fail_on_selectors,
+            operator_status.clone(),
+        )
+        .map_err(|_pre_run_error| summary_error)?,
     };
     let last_status = review_schedule_last_status_report(&status, &fail_on_selectors)?;
     let last_status_path = state_dir.join(REVIEW_SCHEDULE_LAST_STATUS_FILE);
@@ -2268,6 +2430,7 @@ fn review_schedule_last_status_report(
         failure_code_counts: status.failure_code_counts.clone(),
         latest_schedule_report_path: status.latest_schedule_report_path.clone(),
         latest_rollup_report_path: status.latest_rollup_report_path.clone(),
+        operator_status: status.operator_status.clone(),
     })
 }
 
@@ -2298,6 +2461,16 @@ fn review_schedule_status_selector_matches(
     match selector {
         ReviewScheduleFailOnSelector::Failed => status.failed_count > 0,
         ReviewScheduleFailOnSelector::PreRunFailure => status.pre_run_failure_count > 0,
+        ReviewScheduleFailOnSelector::MissingReceipts => status.operator_status.missing_receipts,
+        ReviewScheduleFailOnSelector::UnverifiedDelegatedWork => {
+            status.operator_status.unverified_delegated_work
+        }
+        ReviewScheduleFailOnSelector::DirtyAfterMutation => {
+            status.operator_status.dirty_after_mutation
+        }
+        ReviewScheduleFailOnSelector::BudgetExceededMutationAttempt => {
+            status.operator_status.budget_exceeded_mutation_attempt
+        }
         ReviewScheduleFailOnSelector::FailureCode(failure_code) => status
             .failure_code_counts
             .iter()
@@ -2321,14 +2494,13 @@ fn enforce_review_schedule_status_fail_on(
 fn review_schedule_status_report(
     summary: &ReviewScheduleSummaryReport,
     fail_on_selectors: &[ReviewScheduleFailOnSelector],
+    operator_status: OperatorStatusSummary,
 ) -> Result<ReviewScheduleStatusReport> {
-    let alerting = review_schedule_fail_on_selectors_match(summary, fail_on_selectors);
-    let health = review_schedule_status_health(summary, alerting);
-    Ok(ReviewScheduleStatusReport {
+    let mut status = ReviewScheduleStatusReport {
         command: "review-schedule status".to_owned(),
         state_dir: summary.state_dir.clone(),
-        health,
-        alerting,
+        health: String::new(),
+        alerting: false,
         fail_on_selector_count: bounded_u32(fail_on_selectors.len())?,
         latest_schedule_report_path: summary.latest_schedule_report_path.clone(),
         latest_rollup_report_path: summary.latest_rollup_report_path.clone(),
@@ -2344,7 +2516,13 @@ fn review_schedule_status_report(
         finding_count: summary.finding_count,
         posted_comment_count: summary.posted_comment_count,
         total_anchor_count: summary.total_anchor_count,
-    })
+        operator_status,
+    };
+    status.alerting = fail_on_selectors
+        .iter()
+        .any(|selector| review_schedule_status_selector_matches(&status, *selector));
+    status.health = review_schedule_status_health(summary, status.alerting);
+    Ok(status)
 }
 
 fn review_schedule_status_health(summary: &ReviewScheduleSummaryReport, alerting: bool) -> String {
@@ -2360,6 +2538,7 @@ fn review_schedule_status_health(summary: &ReviewScheduleSummaryReport, alerting
 fn review_schedule_pre_run_failure_status_report(
     state_dir: &Path,
     fail_on_selectors: &[ReviewScheduleFailOnSelector],
+    operator_status: OperatorStatusSummary,
 ) -> Result<ReviewScheduleStatusReport> {
     let path = state_dir.join(REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE);
     let failure: ReviewSchedulePreRunFailureReport = read_json_file(&path)?;
@@ -2368,8 +2547,11 @@ fn review_schedule_pre_run_failure_status_report(
         count: 1,
     }];
     let is_selected = fail_on_selectors.iter().any(|selector| match selector {
-        ReviewScheduleFailOnSelector::Failed => true,
-        ReviewScheduleFailOnSelector::PreRunFailure => true,
+        ReviewScheduleFailOnSelector::Failed | ReviewScheduleFailOnSelector::PreRunFailure => true,
+        ReviewScheduleFailOnSelector::MissingReceipts
+        | ReviewScheduleFailOnSelector::UnverifiedDelegatedWork
+        | ReviewScheduleFailOnSelector::DirtyAfterMutation
+        | ReviewScheduleFailOnSelector::BudgetExceededMutationAttempt => false,
         ReviewScheduleFailOnSelector::FailureCode(code) => *code == failure.failure_code,
     });
     Ok(ReviewScheduleStatusReport {
@@ -2392,12 +2574,13 @@ fn review_schedule_pre_run_failure_status_report(
         finding_count: 0,
         posted_comment_count: 0,
         total_anchor_count: 0,
+        operator_status,
     })
 }
 
 fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
     format!(
-        "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} pre_run_failures={pre_run_failures} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} latest_rollup={rollup}\n",
+        "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} pre_run_failures={pre_run_failures} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} dirty_state={dirty_state} verification={verification} commit={commit} push={push} next_step={next_step} latest_rollup={rollup}\n",
         health = status.health,
         alerting = status.alerting,
         runs = status.run_count,
@@ -2411,6 +2594,11 @@ fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
         findings = status.finding_count,
         comments = status.posted_comment_count,
         anchors = status.total_anchor_count,
+        dirty_state = status.operator_status.dirty_state,
+        verification = status.operator_status.verification_status,
+        commit = status.operator_status.commit_status,
+        push = status.operator_status.push_status,
+        next_step = status.operator_status.next_step,
         rollup = status.latest_rollup_report_path,
     )
 }
@@ -2481,6 +2669,124 @@ fn review_schedule_summary_text(summary: &ReviewScheduleSummaryReport) -> String
         anchors = summary.total_anchor_count,
         rollup = summary.latest_rollup_report_path,
     )
+}
+
+fn operator_status_summary(state_dir: &Path) -> Result<OperatorStatusSummary> {
+    let stint_path = state_dir.join(OPERATOR_STINT_FILE);
+    if !stint_path.exists() {
+        return Ok(OperatorStatusSummary {
+            active_openspec_queue: Vec::new(),
+            dirty_state: "unknown".to_owned(),
+            verification_status: "missing".to_owned(),
+            commit_status: "missing".to_owned(),
+            push_status: "missing".to_owned(),
+            missing_receipts: true,
+            unverified_delegated_work: false,
+            dirty_after_mutation: false,
+            budget_exceeded_mutation_attempt: false,
+            next_step:
+                "write operator stint receipts because status has no persisted operator-stint.json"
+                    .to_owned(),
+        });
+    }
+    let stint: OperatorStint = read_json_file(&stint_path)?;
+    stint.validate(OperatorBounds::conservative_default())?;
+    let active_openspec_queue = stint
+        .repository
+        .active_openspec_changes
+        .iter()
+        .map(|change| {
+            format!(
+                "{}:{}/{}",
+                change.name,
+                change.done_tasks,
+                change.total_tasks()
+            )
+        })
+        .collect();
+    let verification_success = stint.receipts.iter().any(|receipt| {
+        receipt.kind == SideEffectKind::Verification && receipt.status == ReceiptStatus::Success
+    });
+    let mut mutation_attempted = stint.receipts.iter().any(|receipt| {
+        matches!(
+            receipt.kind,
+            SideEffectKind::ArtifactWrite
+                | SideEffectKind::GitCommit
+                | SideEffectKind::GitPush
+                | SideEffectKind::ForgePublication
+        )
+    });
+    if stint.verified_commit.is_some() {
+        mutation_attempted = true;
+    }
+    let unverified_delegated_work = stint.delegation_receipts.iter().any(|receipt| {
+        receipt.declared_receipt.status == ReceiptStatus::Success
+            && receipt.parent_verification != ParentVerificationStatus::Verified
+    });
+    let budget_exceeded_mutation_attempt =
+        mutation_attempted && stint.budget.decision == BudgetDecision::Blocked;
+    let missing_receipts = stint.receipts.is_empty() && stint.delegation_receipts.is_empty();
+    let dirty_after_mutation =
+        mutation_attempted && stint.repository.dirty_state == DirtyState::Dirty;
+    let commit_status = stint
+        .verified_commit
+        .as_ref()
+        .map_or(ReceiptStatus::Pending, |receipt| receipt.status);
+    let push_status = if stint
+        .verified_commit
+        .as_ref()
+        .is_some_and(|receipt| receipt.pushed_remote.is_some() && receipt.pushed_ref.is_some())
+    {
+        ReceiptStatus::Success
+    } else {
+        ReceiptStatus::Pending
+    };
+    let next_step = if missing_receipts {
+        "write verification receipts because no side-effect receipts were persisted"
+    } else if unverified_delegated_work {
+        "verify delegated work in the parent run because worker success is not parent-checked"
+    } else if dirty_after_mutation {
+        "clean or commit the worktree because mutation left dirty state"
+    } else if budget_exceeded_mutation_attempt {
+        "checkpoint before more mutation because budget policy is blocked"
+    } else if !verification_success {
+        "run verification because no successful verification receipt exists"
+    } else {
+        "continue the active OpenSpec queue because operator receipts are healthy"
+    };
+    Ok(OperatorStatusSummary {
+        active_openspec_queue,
+        dirty_state: dirty_state_name(stint.repository.dirty_state).to_owned(),
+        verification_status: if verification_success {
+            "success"
+        } else {
+            "pending"
+        }
+        .to_owned(),
+        commit_status: receipt_status_name(commit_status).to_owned(),
+        push_status: receipt_status_name(push_status).to_owned(),
+        missing_receipts,
+        unverified_delegated_work,
+        dirty_after_mutation,
+        budget_exceeded_mutation_attempt,
+        next_step: next_step.to_owned(),
+    })
+}
+
+fn dirty_state_name(state: DirtyState) -> &'static str {
+    match state {
+        DirtyState::Clean => "clean",
+        DirtyState::Dirty => "dirty",
+        DirtyState::Unknown => "unknown",
+    }
+}
+
+fn receipt_status_name(status: ReceiptStatus) -> &'static str {
+    match status {
+        ReceiptStatus::Pending => "pending",
+        ReceiptStatus::Success => "success",
+        ReceiptStatus::Failed => "failed",
+    }
 }
 
 fn review_schedule_fail_on_selectors_for_summary(
@@ -2570,6 +2876,12 @@ fn parse_review_schedule_fail_on_selector(
     match raw_selector {
         "failed" => Ok(ReviewScheduleFailOnSelector::Failed),
         "pre_run_failure" => Ok(ReviewScheduleFailOnSelector::PreRunFailure),
+        "missing_receipts" => Ok(ReviewScheduleFailOnSelector::MissingReceipts),
+        "unverified_delegated_work" => Ok(ReviewScheduleFailOnSelector::UnverifiedDelegatedWork),
+        "dirty_after_mutation" => Ok(ReviewScheduleFailOnSelector::DirtyAfterMutation),
+        "budget_exceeded_mutation_attempt" | "budget_exceeded_mutation_attempts" => {
+            Ok(ReviewScheduleFailOnSelector::BudgetExceededMutationAttempt)
+        }
         "config_error" => Ok(ReviewScheduleFailOnSelector::FailureCode(
             ReviewScheduleFailureCode::ConfigError,
         )),
@@ -2610,22 +2922,17 @@ fn enforce_review_schedule_fail_on_selectors(
     Ok(())
 }
 
-fn review_schedule_fail_on_selectors_match(
-    summary: &ReviewScheduleSummaryReport,
-    selectors: &[ReviewScheduleFailOnSelector],
-) -> bool {
-    selectors
-        .iter()
-        .any(|selector| review_schedule_fail_on_selector_matches(summary, *selector))
-}
-
 fn review_schedule_fail_on_selector_matches(
     summary: &ReviewScheduleSummaryReport,
     selector: ReviewScheduleFailOnSelector,
 ) -> bool {
     match selector {
         ReviewScheduleFailOnSelector::Failed => summary.failed_count > 0,
-        ReviewScheduleFailOnSelector::PreRunFailure => false,
+        ReviewScheduleFailOnSelector::PreRunFailure
+        | ReviewScheduleFailOnSelector::MissingReceipts
+        | ReviewScheduleFailOnSelector::UnverifiedDelegatedWork
+        | ReviewScheduleFailOnSelector::DirtyAfterMutation
+        | ReviewScheduleFailOnSelector::BudgetExceededMutationAttempt => false,
         ReviewScheduleFailOnSelector::FailureCode(failure_code) => summary
             .failure_code_counts
             .iter()
@@ -2637,6 +2944,12 @@ fn review_schedule_fail_on_selector_name(selector: ReviewScheduleFailOnSelector)
     match selector {
         ReviewScheduleFailOnSelector::Failed => "failed",
         ReviewScheduleFailOnSelector::PreRunFailure => "pre_run_failure",
+        ReviewScheduleFailOnSelector::MissingReceipts => "missing_receipts",
+        ReviewScheduleFailOnSelector::UnverifiedDelegatedWork => "unverified_delegated_work",
+        ReviewScheduleFailOnSelector::DirtyAfterMutation => "dirty_after_mutation",
+        ReviewScheduleFailOnSelector::BudgetExceededMutationAttempt => {
+            "budget_exceeded_mutation_attempt"
+        }
         ReviewScheduleFailOnSelector::FailureCode(failure_code) => {
             review_schedule_failure_code_name(failure_code)
         }
@@ -5058,6 +5371,80 @@ mod tests {
         }
     }
 
+    fn sample_operator_stint(
+        dirty_state: DirtyState,
+        budget_decision: BudgetDecision,
+    ) -> OperatorStint {
+        let verification_receipt = SideEffectReceipt {
+            id: "verify-core".to_owned(),
+            kind: SideEffectKind::Verification,
+            status: ReceiptStatus::Success,
+            evidence: vec![changebot_core::ReceiptEvidence::CommandStatus {
+                command_summary: "cargo test -p changebot-core".to_owned(),
+                exit_code: 0,
+            }],
+            artifacts: Vec::new(),
+            reason_code: None,
+        };
+        let commit_receipt = SideEffectReceipt {
+            id: "commit".to_owned(),
+            kind: SideEffectKind::GitCommit,
+            status: ReceiptStatus::Success,
+            evidence: vec![changebot_core::ReceiptEvidence::CommitHash {
+                hash: "abc123".to_owned(),
+            }],
+            artifacts: Vec::new(),
+            reason_code: None,
+        };
+        OperatorStint {
+            id: "stint-test".to_owned(),
+            objective: "persist operator stint artifacts".to_owned(),
+            workflow: changebot_core::WorkflowKind::CodeReview,
+            repository: changebot_core::RepoResumePacket {
+                repository: default_repository(),
+                branch: "main".to_owned(),
+                head_ref: Some("abc123".to_owned()),
+                dirty_state,
+                active_openspec_changes: vec![changebot_core::OpenSpecChangeSummary {
+                    name: "add-operator-stint-operability".to_owned(),
+                    done_tasks: 4,
+                    todo_tasks: 6,
+                    in_progress_tasks: 0,
+                }],
+                latest_dashboard_artifacts: Vec::new(),
+            },
+            budget: changebot_core::BudgetState {
+                tool_calls_used: 4,
+                max_tool_calls: 64,
+                context_bytes_used: 1024,
+                max_context_bytes: 65_536,
+                decision: budget_decision,
+                reason_code: None,
+            },
+            receipts: vec![verification_receipt.clone(), commit_receipt],
+            delegation_receipts: Vec::new(),
+            verified_commit: Some(VerifiedCommitReceipt {
+                status: ReceiptStatus::Success,
+                commit_hash: Some("abc123".to_owned()),
+                pushed_remote: None,
+                pushed_ref: None,
+                verification_receipts: vec![verification_receipt],
+            }),
+            post_run_review: Some(PostRunReviewSummary {
+                outcome: StintOutcome::Completed,
+                changed_summary: "wrote operator artifacts".to_owned(),
+                verification_summary: "tests passed".to_owned(),
+                dirty_state,
+                commit_status: ReceiptStatus::Success,
+                push_status: ReceiptStatus::Pending,
+                next_step: "continue artifact status integration because receipts are persisted"
+                    .to_owned(),
+                reason_code: None,
+                policy_suggestions: Vec::new(),
+            }),
+        }
+    }
+
     fn sample_reasoning_request() -> HermesRequest {
         HermesRequest {
             purpose: changebot_core::HermesPurpose::AssessUpdateRisk,
@@ -6107,6 +6494,130 @@ mod tests {
         r#"{"version":1,"index":"F1","lint":"no_unwrap","group":"tigerstyle::safety","severity":"error","file":"src/lib.rs","line":1,"column":1,"message":"avoid unwrap","suggestion":"use ?","applicability":"MaybeIncorrect","principle":"Handle All Errors","crate_name":"changebot"}
 {"version":1,"index":"F2","lint":"compound_assertion","group":"tigerstyle::safety","severity":"warning","file":"src/lib.rs","line":2,"column":1,"message":"split assertion","suggestion":"assert!(a);","applicability":"MachineApplicable","principle":"Assertion Density","crate_name":"changebot"}
 "#
+    }
+
+    #[test]
+    fn operator_stint_dry_run_writes_bounded_artifacts_without_input_leak() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-cli-operator-stint-state");
+        let input_path =
+            std::env::temp_dir().join("changebot-cli-operator-stint-secret-token-input.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&input_path);
+        let stint = sample_operator_stint(DirtyState::Clean, BudgetDecision::Continue);
+        fs::write(&input_path, to_json(&stint)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.input",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "operator-stint",
+            "--input",
+            &input_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+
+        assert!(state_dir.join(OPERATOR_STINT_FILE).is_file());
+        assert!(state_dir.join(REPO_RESUME_FILE).is_file());
+        assert!(state_dir.join(VERIFICATION_RECEIPTS_FILE).is_file());
+        assert!(state_dir.join(DELEGATION_RECEIPTS_FILE).is_file());
+        assert!(state_dir.join(POST_RUN_REVIEW_FILE).is_file());
+        assert!(!output.contains("secret-token-input"));
+        let persisted =
+            fs::read_to_string(state_dir.join(OPERATOR_STINT_FILE)).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.persisted_stint",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert!(!persisted.contains("secret-token-input"));
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&input_path);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_status_reports_operator_summary_and_fail_on_selectors() -> Result<()> {
+        let schedule_state_dir =
+            std::env::temp_dir().join("changebot-cli-review-schedule-operator-status");
+        let operator_state_dir = std::env::temp_dir().join("changebot-cli-operator-status-source");
+        let input_path = std::env::temp_dir().join("changebot-cli-operator-status-input.json");
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        let _ = fs::remove_file(&input_path);
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-operator-status-config.json",
+            &sample_schedule_config(),
+        )?;
+        let dirty_stint = sample_operator_stint(DirtyState::Dirty, BudgetDecision::Continue);
+        fs::write(&input_path, to_json(&dirty_stint)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.operator_status_input",
+                reason: error.to_string(),
+            }
+        })?;
+        let _ = run_cli(&string_args(&[
+            "operator-stint",
+            "--input",
+            &input_path.display().to_string(),
+            "--state-dir",
+            &operator_state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let _ = run_cli(&string_args(&[
+            "review-schedule",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--dry-run",
+            "--observed-at-unix-ms",
+            "1",
+        ]))?;
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--operator-state-dir",
+            &operator_state_dir.display().to_string(),
+        ]))?;
+        let status: ReviewScheduleStatusReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.status_output",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(status.operator_status.dirty_state, "dirty");
+        assert_eq!(status.operator_status.commit_status, "success");
+        assert!(status.operator_status.dirty_after_mutation);
+        assert_eq!(status.operator_status.active_openspec_queue.len(), 1);
+        let fail_on = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--operator-state-dir",
+            &operator_state_dir.display().to_string(),
+            "--fail-on",
+            "dirty_after_mutation",
+        ]));
+        assert!(matches!(
+            fail_on,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.status.fail_on",
+                ..
+            })
+        ));
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        Ok(())
     }
 
     #[test]
