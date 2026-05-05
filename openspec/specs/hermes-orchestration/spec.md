@@ -286,6 +286,14 @@ Changebot MUST expose scheduler-friendly shell/CLI orchestration for importing c
 - AND it MUST accept only validated normalized artifacts from the tool output path before writing reports or passing observations to core workflows
 - AND malformed, oversized, missing, or schema-invalid tool output MUST fail closed with a structured diagnostic artifact
 
+#### Scenario: Radar correlation accepts import report handoff [r[hermes-orchestration.external-analysis-adapter-orchestration.scenario.radar-accepts-import-report-handoff]]
+
+- GIVEN an operator has run `changebot external-analysis` and has an `external-analysis-report.json` summary whose bounded input lists normalized `changebot.external-analysis.v1` artifact paths
+- WHEN the operator configures `radar-correlate` `external_analysis` with the summary report path
+- THEN Changebot MUST resolve the listed normalized artifact paths and validate those artifacts before correlation
+- AND direct normalized external-analysis artifact paths MUST continue to work
+- AND malformed summaries, missing referenced artifacts, oversized referenced artifacts, or unsupported referenced artifact schemas MUST fail closed without granting mutation, publication, or gate authority
+
 ### Requirement: External analysis correlation readiness [r[hermes-orchestration.external-analysis-correlation-readiness]]
 
 Changebot MUST make external analysis observations available to deterministic radar/report correlation through stable artifact ids, normalized spans, selected-text digests, repository refs, and bounded reason codes.

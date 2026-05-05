@@ -9,6 +9,8 @@ use changebot_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::ExternalAnalysisArtifactsReport;
+
 pub const EXTRACTION_CANDIDATES_ARTIFACT_SCHEMA: &str = "changebot.extraction-candidates.v1";
 pub const TIGERSTYLE_FINDINGS_ARTIFACT_SCHEMA: &str = "changebot.tigerstyle-findings.v1";
 const DEFAULT_MAX_ARTIFACT_BYTES: u32 = 1024 * 1024;
@@ -229,17 +231,121 @@ fn read_one_tigerstyle_source(
 fn read_external_analysis_sources(
     config: &RadarCorrelationArtifactsConfig,
 ) -> Result<Vec<ExternalAnalysisArtifact>> {
-    let mut artifacts = Vec::with_capacity(config.external_analysis.len());
+    let mut artifacts = Vec::new();
     for source in &config.external_analysis {
-        let artifact: ExternalAnalysisArtifact = read_json_artifact(
-            &source.path,
-            config.max_artifact_bytes,
-            "radar_correlation.artifacts.external_analysis",
-        )?;
-        artifact.validate(config.external_analysis_bounds)?;
-        artifacts.push(artifact);
+        read_external_analysis_source(source, config, &mut artifacts)?;
     }
     Ok(artifacts)
+}
+
+fn read_external_analysis_source(
+    source: &ExternalAnalysisArtifactSource,
+    config: &RadarCorrelationArtifactsConfig,
+    artifacts: &mut Vec<ExternalAnalysisArtifact>,
+) -> Result<()> {
+    match read_and_validate_external_analysis_artifact(&source.path, config) {
+        Ok(artifact) => {
+            artifacts.push(artifact);
+            Ok(())
+        }
+        Err(direct_error) => {
+            let loaded_before = artifacts.len();
+            let report: ExternalAnalysisArtifactsReport = read_json_artifact(
+                &source.path,
+                config.max_artifact_bytes,
+                "radar_correlation.artifacts.external_analysis_report",
+            )?;
+            validate_external_analysis_import_report(&report, config)?;
+            for artifact_path in &report.input.artifact_paths {
+                let resolved_path = resolve_report_artifact_path(&source.path, artifact_path)?;
+                let artifact = read_and_validate_external_analysis_artifact(&resolved_path, config)
+                    .map_err(|error| match error {
+                        Error::InvalidPolicy { field, reason } => Error::InvalidPolicy {
+                            field,
+                            reason: format!(
+                                "external-analysis import report referenced invalid artifact `{}`: {reason}",
+                                resolved_path.display()
+                            ),
+                        },
+                        other => other,
+                    })?;
+                artifacts.push(artifact);
+            }
+            if artifacts.len() == loaded_before {
+                return Err(direct_error);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn read_and_validate_external_analysis_artifact(
+    path: &Path,
+    config: &RadarCorrelationArtifactsConfig,
+) -> Result<ExternalAnalysisArtifact> {
+    let artifact: ExternalAnalysisArtifact = read_json_artifact(
+        path,
+        config.max_artifact_bytes,
+        "radar_correlation.artifacts.external_analysis",
+    )?;
+    artifact.validate(config.external_analysis_bounds)?;
+    Ok(artifact)
+}
+
+fn validate_external_analysis_import_report(
+    report: &ExternalAnalysisArtifactsReport,
+    config: &RadarCorrelationArtifactsConfig,
+) -> Result<()> {
+    if report.command != "external-analysis" {
+        return Err(invalid_artifact(
+            "radar_correlation.artifacts.external_analysis_report_command",
+            "expected external-analysis import report",
+        ));
+    }
+    report.input.bounds.validate()?;
+    if report.input.artifact_count != bounded_len(report.input.artifact_paths.len()) {
+        return Err(invalid_artifact(
+            "radar_correlation.artifacts.external_analysis_report_artifact_count",
+            "declared artifact count does not match report artifact paths",
+        ));
+    }
+    if report.input.artifact_paths.is_empty() {
+        return Err(invalid_artifact(
+            "radar_correlation.artifacts.external_analysis_report_artifact_paths",
+            "external-analysis import report lists no artifact paths",
+        ));
+    }
+    if report.input.artifact_paths.len() > config.external_analysis_bounds.max_artifacts as usize {
+        return Err(Error::BoundExceeded {
+            field: "radar_correlation.artifacts.external_analysis_report_artifact_paths",
+            actual: bounded_len(report.input.artifact_paths.len()),
+            max: config.external_analysis_bounds.max_artifacts,
+        });
+    }
+    if report.accepted_count != bounded_len(report.accepted_artifacts.len()) {
+        return Err(invalid_artifact(
+            "radar_correlation.artifacts.external_analysis_report_accepted_count",
+            "declared accepted count does not match report accepted artifacts",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_report_artifact_path(report_path: &Path, artifact_path: &str) -> Result<PathBuf> {
+    if artifact_path.trim() != artifact_path || artifact_path.is_empty() {
+        return Err(invalid_artifact(
+            "radar_correlation.artifacts.external_analysis_report_artifact_path",
+            "referenced artifact path must be non-empty without surrounding whitespace",
+        ));
+    }
+    let path = PathBuf::from(artifact_path);
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let Some(parent) = report_path.parent() else {
+        return Ok(path);
+    };
+    Ok(parent.join(path))
 }
 
 fn correlate_external_analysis(
@@ -654,6 +760,73 @@ mod tests {
 
         let report = build_radar_correlation_from_artifacts(&config)?;
 
+        assert_external_correlation_report(&report)?;
+        Ok(())
+    }
+
+    #[test]
+    fn external_analysis_import_report_input_resolves_referenced_artifacts()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root =
+            test_root("external_analysis_import_report_input_resolves_referenced_artifacts")?;
+        let extraction_path = root.join("extraction-candidates.json");
+        let tiger_path = root.join("tigerstyle-findings.json");
+        let external_path = root.join("external-analysis.json");
+        let import_report_path = root.join("external-analysis-report.json");
+        write_file(&extraction_path, &extraction_json(None))?;
+        write_file(&tiger_path, &tiger_json(None))?;
+        write_file(&external_path, &external_analysis_json("sha256:abc123"))?;
+        let import_report = crate::import_external_analysis_artifacts(
+            &crate::ExternalAnalysisArtifactsConfig::new(vec![external_path]),
+        )?;
+        write_file(
+            &import_report_path,
+            &serde_json::to_string_pretty(&import_report)?,
+        )?;
+        let mut config = config(&extraction_path, &tiger_path);
+        config.external_analysis = vec![ExternalAnalysisArtifactSource {
+            path: import_report_path,
+        }];
+
+        let report = build_radar_correlation_from_artifacts(&config)?;
+
+        assert_external_correlation_report(&report)?;
+        Ok(())
+    }
+
+    #[test]
+    fn external_analysis_import_report_missing_reference_fails_closed()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = test_root("external_analysis_import_report_missing_reference_fails_closed")?;
+        let extraction_path = root.join("extraction-candidates.json");
+        let tiger_path = root.join("tigerstyle-findings.json");
+        let external_path = root.join("external-analysis.json");
+        let import_report_path = root.join("external-analysis-report.json");
+        write_file(&extraction_path, &extraction_json(None))?;
+        write_file(&tiger_path, &tiger_json(None))?;
+        write_file(&external_path, &external_analysis_json("sha256:abc123"))?;
+        let mut import_report = crate::import_external_analysis_artifacts(
+            &crate::ExternalAnalysisArtifactsConfig::new(vec![external_path]),
+        )?;
+        import_report.input.artifact_paths = vec![path_string(&root.join("missing.json"))];
+        write_file(
+            &import_report_path,
+            &serde_json::to_string_pretty(&import_report)?,
+        )?;
+        let mut config = config(&extraction_path, &tiger_path);
+        config.external_analysis = vec![ExternalAnalysisArtifactSource {
+            path: import_report_path,
+        }];
+
+        let result = build_radar_correlation_from_artifacts(&config);
+
+        assert!(matches!(result, Err(Error::InvalidPolicy { .. })));
+        Ok(())
+    }
+
+    fn assert_external_correlation_report(
+        report: &RadarCorrelationArtifactsReport,
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert_eq!(report.input.external_observation_count, 1);
         assert_eq!(report.input.external_correlation_count, 1);
         let Some(correlation) = report.external_correlations.first() else {

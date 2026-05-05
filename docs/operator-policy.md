@@ -245,7 +245,7 @@ writes outside the explicit state directory. A typical config is:
   ],
   "external_analysis": [
     {
-      "path": "/var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json"
+      "path": "/var/lib/changebot/external/vericoder-trajectory/external-analysis-report.json"
     }
   ],
   "external_analysis_bounds": null,
@@ -269,11 +269,12 @@ writes outside the explicit state directory. A typical config is:
 repository IDs and their fixed `tigerstyle-findings.json` artifacts; repository
 IDs must match the extraction candidate repository references for overlap
 matching. `external_analysis` may list already captured
-`changebot.external-analysis.v1` artifacts from tools such as Vericoder; use the
-normalized tool artifact path itself, not the `changebot external-analysis`
-summary report. These observations are correlated as report-only evidence by
-normalized repository/file spans, selected-text digest, and source artifact IDs.
-External observations never add
+`changebot.external-analysis.v1` artifacts from tools such as Vericoder or the
+`external-analysis-report.json` summary emitted by `changebot external-analysis`;
+summary paths are expanded to their bounded normalized artifact paths before
+validation and correlation. These observations are correlated as report-only
+evidence by normalized repository/file spans, selected-text digest, and source
+artifact IDs. External observations never add
 source mutations, forge comments, branches, or gate authority to the radar
 result. The policy weights are additive deterministic score components:
 errors, warnings, repeated lint IDs, repeated groups, and cross-repository clone

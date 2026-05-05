@@ -172,7 +172,7 @@ cat > /tmp/radar-correlation-config.json <<'JSON'
   ],
   "external_analysis": [
     {
-      "path": "/var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json"
+      "path": "/var/lib/changebot/external/vericoder-trajectory/external-analysis-report.json"
     }
   ],
   "external_analysis_bounds": null,
@@ -200,11 +200,12 @@ changebot radar-correlate \
 `radar-correlate` reads existing source artifacts only: extraction candidates
 from `extraction-candidates.json`, Tiger Style findings from one or more
 `tigerstyle-findings.json` files, and optional bounded
-`changebot.external-analysis.v1` artifacts from tools such as Vericoder; pass the
-normalized external-analysis artifact itself, not the `external-analysis-report.json`
-summary emitted by the import command. It does
-not re-run clone scanners, run Tiger Style, invoke Vericoder, inspect raw source
-trees, rewrite files, publish forge comments, or mutate source radar artifacts.
+`changebot.external-analysis.v1` artifacts from tools such as Vericoder, or the
+`external-analysis-report.json` summary emitted by `changebot external-analysis`;
+when a summary is supplied, `radar-correlate` resolves and validates the bounded
+normalized artifact paths listed inside it. It does not re-run clone scanners,
+run Tiger Style, invoke Vericoder, inspect raw source trees, rewrite files,
+publish forge comments, or mutate source radar artifacts.
 The deterministic report ranks extraction candidates by clone evidence plus
 overlapping Tiger Style findings, with policy weights for
 error severity, warning severity, repeated lint IDs, repeated groups, and
