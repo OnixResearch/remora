@@ -5,8 +5,8 @@
 
 ## Phase 2: Core Models
 
-- [ ] Add bounded core DTOs for operator stints, repo resume packets, budget state, side-effect receipts, delegation receipts, verified-commit receipts, and post-run review summaries.
-- [ ] Add invalid-path tests for oversized receipts, missing verification evidence, unsupported side-effect kinds, and delegated success without parent verification.
+- [x] Add bounded core DTOs for operator stints, repo resume packets, budget state, side-effect receipts, delegation receipts, verified-commit receipts, and post-run review summaries.
+- [x] Add invalid-path tests for oversized receipts, missing verification evidence, unsupported side-effect kinds, and delegated success without parent verification.
 
 ## Phase 3: Shell Artifact Writers
 
