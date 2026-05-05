@@ -5,15 +5,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
     BranchName, BudgetDecision, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan,
-    DelegationReceipt, DirtyState, Effect, ExtractionCandidate, ExtractionExclusionReason,
-    ExtractionRadarBounds, ExtractionRadarReport, ForgeCapabilities, ForgeKind, HermesRequest,
-    OperatorBounds, OperatorStint, ParentVerificationStatus, PlanningInput, PostRunReviewSummary,
-    PublicationMode, RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
-    RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
-    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
-    SideEffectKind, SideEffectReceipt, StintOutcome, TigerstyleAlertStatus, TigerstyleFinding,
-    TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleThresholdPolicy, UpdateCandidate,
-    UpdatePolicy, VerifiedCommitReceipt, plan_code_review_run, plan_update_run,
+    DelegationReceipt, DirtyState, Effect, ExternalAnalysisBounds, ExtractionCandidate,
+    ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport, ForgeCapabilities,
+    ForgeKind, HermesRequest, OperatorBounds, OperatorStint, ParentVerificationStatus,
+    PlanningInput, PostRunReviewSummary, PublicationMode, RadarCorrelationBounds,
+    RadarCorrelationOverlap, RadarCorrelationPolicy, RadarCorrelationReport, ReceiptStatus,
+    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
+    ReviewSummaryDraft, RunBounds, SideEffectKind, SideEffectReceipt, StintOutcome,
+    TigerstyleAlertStatus, TigerstyleFinding, TigerstyleQualityReport, TigerstyleRadarBounds,
+    TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
+    plan_code_review_run, plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -21,7 +22,8 @@ use changebot_std::github::{
 };
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
-    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, ForgeClient,
+    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits,
+    ExternalAnalysisArtifactsConfig, ExternalAnalysisArtifactsReport, ForgeClient,
     ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
     GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
     RadarCorrelationArtifactsConfig, ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile,
@@ -29,8 +31,9 @@ use changebot_std::{
     StdReasoningCommandRunner, TigerstyleFindingsArtifactSource, TigerstyleScannerConfig,
     UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, build_radar_correlation_from_artifacts,
-    execute_command_execution_plan, publish_prepared_change_requests,
-    read_extraction_scanner_report, read_tigerstyle_fixture_report, run_tigerstyle_scanner,
+    execute_command_execution_plan, import_external_analysis_artifacts,
+    publish_prepared_change_requests, read_extraction_scanner_report,
+    read_tigerstyle_fixture_report, run_tigerstyle_scanner,
 };
 use serde::{Deserialize, Serialize};
 
@@ -314,6 +317,41 @@ struct RadarCorrelationOrchestrationReport {
     dashboard_artifact_path: String,
     reasoning_requests_path: Option<String>,
     reasoning_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisConfigFile {
+    artifact_paths: Vec<String>,
+    #[serde(default)]
+    bounds: Option<ExternalAnalysisBounds>,
+    #[serde(default)]
+    max_artifact_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisInputArtifact {
+    command: String,
+    artifact_paths: Vec<String>,
+    bounds: ExternalAnalysisBounds,
+    max_artifact_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    report_artifact_path: String,
+    accepted_count: u32,
+    rejected_count: u32,
+    truncated_count: u32,
+    unsupported_count: u32,
+    observation_count: u32,
+    diagnostic_count: u32,
+    source_artifact_count: u32,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -831,6 +869,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "extraction-radar" => run_extraction_radar(rest_args(args)?),
         "tigerstyle-radar" => run_tigerstyle_radar(rest_args(args)?),
         "radar-correlate" => run_radar_correlate(rest_args(args)?),
+        "external-analysis" => run_external_analysis(rest_args(args)?),
         "review-schedule" => run_review_schedule(rest_args(args)?),
         "operator-stint" => run_operator_stint(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
@@ -1933,6 +1972,88 @@ fn run_radar_correlate(args: &[String]) -> Result<String> {
         stages,
     };
     to_json(&report)
+}
+
+fn run_external_analysis(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: ExternalAnalysisConfigFile = read_json_file(&config_path)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "external_analysis.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let artifacts_config = external_analysis_artifacts_config(config)?;
+    let report = import_external_analysis_artifacts(&artifacts_config)?;
+    let input_path = state_dir.join("external-analysis-input.json");
+    let report_path = state_dir.join("external-analysis-report.json");
+    let mut stages = Vec::with_capacity(2);
+
+    let input = ExternalAnalysisInputArtifact {
+        command: "external-analysis".to_owned(),
+        artifact_paths: artifacts_config
+            .artifact_paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+        bounds: artifacts_config.bounds,
+        max_artifact_bytes: artifacts_config.max_artifact_bytes,
+    };
+    write_json_file(&input_path, &input)?;
+    stages.push(orchestration_stage("external-analysis-input", &input_path));
+    write_json_file(&report_path, &report)?;
+    stages.push(orchestration_stage(
+        "external-analysis-report",
+        &report_path,
+    ));
+
+    let orchestration =
+        external_analysis_orchestration_report(state_dir, input_path, report_path, report, stages)?;
+    to_json(&orchestration)
+}
+
+fn external_analysis_artifacts_config(
+    config: ExternalAnalysisConfigFile,
+) -> Result<ExternalAnalysisArtifactsConfig> {
+    let mut artifact_paths = Vec::with_capacity(config.artifact_paths.len());
+    for path in config.artifact_paths {
+        validate_non_empty_cli("external_analysis.artifact_path", &path)?;
+        artifact_paths.push(PathBuf::from(path));
+    }
+    let mut artifacts_config = ExternalAnalysisArtifactsConfig::new(artifact_paths);
+    artifacts_config.bounds = config
+        .bounds
+        .unwrap_or_else(ExternalAnalysisBounds::conservative_default);
+    if let Some(max_artifact_bytes) = config.max_artifact_bytes {
+        artifacts_config.max_artifact_bytes = max_artifact_bytes;
+    }
+    Ok(artifacts_config)
+}
+
+fn external_analysis_orchestration_report(
+    state_dir: PathBuf,
+    input_path: PathBuf,
+    report_path: PathBuf,
+    report: ExternalAnalysisArtifactsReport,
+    stages: Vec<OrchestrationStageReport>,
+) -> Result<ExternalAnalysisOrchestrationReport> {
+    Ok(ExternalAnalysisOrchestrationReport {
+        command: "external-analysis".to_owned(),
+        mode: "report-only".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        accepted_count: report.accepted_count,
+        rejected_count: report.rejected_count,
+        truncated_count: report.truncated_count,
+        unsupported_count: report.unsupported_count,
+        observation_count: report.observation_count,
+        diagnostic_count: report.diagnostic_count,
+        source_artifact_count: bounded_u32(report.source_artifact_refs.len())?,
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    })
 }
 
 fn radar_correlation_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
@@ -5505,7 +5626,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -5953,10 +6074,152 @@ mod tests {
         assert!(output.contains("extraction-radar --config"));
         assert!(output.contains("tigerstyle-radar --config"));
         assert!(output.contains("radar-correlate --config"));
+        assert!(output.contains("external-analysis --config"));
         assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
         Ok(())
+    }
+
+    #[test]
+    fn external_analysis_import_writes_report_only_artifacts() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-external-analysis-state");
+        let artifact_path = std::env::temp_dir().join("changebot-external-analysis-artifact.json");
+        let config_path = std::env::temp_dir().join("changebot-external-analysis-config.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let artifact = sample_external_analysis_artifact_json("VericoderMvp");
+        fs::write(&artifact_path, artifact.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_external_analysis_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = serde_json::json!({
+            "artifact_paths": [artifact_path.display().to_string()],
+            "max_artifact_bytes": 65536
+        });
+        fs::write(&config_path, config.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_external_analysis_config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "external-analysis",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+
+        let report_path = state_dir.join("external-analysis-report.json");
+        let input_path = state_dir.join("external-analysis-input.json");
+        let report: serde_json::Value = read_json_file(&report_path)?;
+        let _ = fs::remove_file(&artifact_path);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+        assert!(output.contains("\"command\": \"external-analysis\""));
+        assert!(output.contains("\"accepted_count\": 1"));
+        assert!(input_path.is_file() || output.contains("external-analysis-input.json"));
+        assert_eq!(report.get("accepted_count"), Some(&serde_json::json!(1)));
+        assert_eq!(report.get("observation_count"), Some(&serde_json::json!(1)));
+        assert_eq!(report.get("diagnostic_count"), Some(&serde_json::json!(1)));
+        assert_eq!(report.get("unsupported_count"), Some(&serde_json::json!(0)));
+        Ok(())
+    }
+
+    #[test]
+    fn external_analysis_import_rejects_unsupported_tool_kind() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-external-analysis-invalid-state");
+        let artifact_path =
+            std::env::temp_dir().join("changebot-external-analysis-invalid-artifact.json");
+        let config_path =
+            std::env::temp_dir().join("changebot-external-analysis-invalid-config.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let artifact = sample_external_analysis_artifact_json("Unsupported");
+        fs::write(&artifact_path, artifact.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_external_analysis_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = serde_json::json!({ "artifact_paths": [artifact_path.display().to_string()] });
+        fs::write(&config_path, config.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_external_analysis_config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let result = run_cli(&string_args(&[
+            "external-analysis",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]));
+
+        let _ = fs::remove_file(&artifact_path);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "external_analysis.provenance.tool_kind",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    fn sample_external_analysis_artifact_json(tool_kind: &str) -> serde_json::Value {
+        let source = serde_json::json!({
+            "artifact_id": "vericoder-trajectory",
+            "path": "artifacts/vericoder-trajectory.json",
+            "digest": "sha256:0123456789abcdef",
+            "schema_version": "vericoder.trajectory.v1"
+        });
+        serde_json::json!({
+            "schema_version": "changebot.external-analysis.v1",
+            "artifact_id": "external-analysis-1",
+            "provenance": {
+                "tool_kind": tool_kind,
+                "tool_version": "0.1.0",
+                "invocation_id": "invocation-1",
+                "backend_id": "vericoder-mvp",
+                "profile_id": "proof-trajectory-import",
+                "capabilities": ["ReadOnlyAnalysis", "ProofChecking"]
+            },
+            "source_artifacts": [source.clone()],
+            "observations": [{
+                "observation_id": "obs-1",
+                "kind": "ProofTrajectory",
+                "span": {
+                    "repository_id": "local/repository",
+                    "file_path": "src/lib.rs",
+                    "start_line": 3,
+                    "end_line": 5,
+                    "selected_text_digest": "sha256:0123456789abcdef"
+                },
+                "evidence_refs": [source.clone()],
+                "confidence_ppm": 900000,
+                "reason_code": "proof-accepted",
+                "summary": "Vericoder-style proof trajectory accepted for bounded span",
+                "bounded_snippet": null
+            }],
+            "diagnostics": [{
+                "severity": "Info",
+                "reason_code": "imported",
+                "message": "artifact imported",
+                "evidence_ref": source.clone()
+            }],
+            "no_mutation": {
+                "status": "Verified",
+                "evidence_refs": [source],
+                "reason_code": null
+            }
+        })
     }
 
     #[test]

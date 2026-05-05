@@ -58,8 +58,11 @@ changebot tigerstyle-radar \
 
 changebot radar-correlate \
   --config <radar-correlation-config.json> \
-  --state-dir <per-run-state-dir> \
-  --hermes-dry-run
+  --state-dir <per-run-state-dir>
+
+changebot external-analysis \
+  --config <external-analysis-config.json> \
+  --state-dir <per-run-state-dir>
 
 changebot operator-stint sample \
   --owner <owner> \
@@ -154,6 +157,31 @@ is selected. Treat `../vericoder-mvp` as a reference for normalized spans,
 selected-text digests, backend provenance, and no-mutation artifact validation;
 Changebot core keeps owned deterministic models and must not depend on Vericoder
 runtime crates without a future shared-boundary OpenSpec.
+
+Use `changebot external-analysis` when an operator has already captured a bounded
+`changebot.external-analysis.v1` artifact from a tool such as `../vericoder-mvp`.
+The command imports fixture/file artifacts only; it does not discover tools,
+invoke Vericoder, run scanners, inspect source trees, create branches, publish
+comments, or mutate repositories. A typical config is:
+
+```json
+{
+  "artifact_paths": [
+    "/var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json"
+  ],
+  "bounds": null,
+  "max_artifact_bytes": 65536
+}
+```
+
+Each artifact must carry explicit provenance, declared read-only capabilities,
+workspace-relative source artifact refs, normalized spans or selected-text
+digests, and no-mutation evidence. Invalid schema versions, unsupported tool
+kinds/capabilities, absolute source artifact paths, unbounded snippets, or
+missing no-mutation evidence fail closed. Successful imports write fixed,
+report-only artifacts under `--state-dir`: `external-analysis-input.json` and
+`external-analysis-report.json`, with accepted, rejected, truncated, unsupported,
+observation, diagnostic, and source-artifact counts for operator routing.
 
 Use `changebot tigerstyle-radar` when an operator wants a report-only Tiger Style
 quality-policy lane for an explicit repository. The command can consume saved

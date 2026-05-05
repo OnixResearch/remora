@@ -103,10 +103,14 @@ fixed artifacts under the explicit state directory:
 `--hermes-execute` is present, `extraction-reasoning-report.json`.
 Extraction radar never rewrites scanned repositories, creates branches, publishes
 forge comments, copies unbounded snippets, or stores provider credentials. Ideas
-from `../vericoder-mvp` are reused only as boundary-safe reference concepts such
-as normalized spans, selected-text digests, backend provenance, no-mutation
-evidence, and artifact validation; Changebot core keeps owned deterministic
-models rather than depending on Vericoder runtime crates.
+from `../vericoder-mvp` are also ingestible as bounded external-analysis
+artifacts when a separate tool has already captured `changebot.external-analysis.v1`
+JSON; the `external-analysis` command reads those files from explicit paths and
+writes only `external-analysis-input.json` / `external-analysis-report.json` under
+`--state-dir`. It reports accepted, rejected, truncated, unsupported,
+observation, diagnostic, and source-artifact counts, fails closed on unsupported
+schemas/tool kinds/mutation claims/unbounded snippets, and never invokes
+Vericoder or depends on Vericoder runtime crates.
 
 Tiger Style quality radar runs turn `cargo tigerstyle check --output-format json`
 (or fixture-compatible NDJSON) into bounded, report-only policy dashboards:

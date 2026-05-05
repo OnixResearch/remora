@@ -11,15 +11,15 @@
 
 ## Phase 3: Shell/CLI adapter slice
 
-- [ ] Add fixture/file ingestion for normalized `changebot.external-analysis.v1` artifacts under explicit input and state paths.
-- [ ] Add a Vericoder-style artifact adapter that lowers proof/trajectory/span evidence into bounded normalized observations without depending on Vericoder runtime crates.
-- [ ] Emit deterministic adapter reports listing accepted, rejected, truncated, unsupported, and diagnostic counts with source artifact references.
+- [x] Add fixture/file ingestion for normalized `changebot.external-analysis.v1` artifacts under explicit input and state paths.
+- [x] Add a Vericoder-style artifact adapter that lowers proof/trajectory/span evidence into bounded normalized observations without depending on Vericoder runtime crates.
+- [x] Emit deterministic adapter reports listing accepted, rejected, truncated, unsupported, and diagnostic counts with source artifact references.
 
 ## Phase 4: Correlation and operator visibility
 
 - [ ] Allow extraction-radar / Tiger Style / external-analysis artifacts to be correlated by normalized span, selected-text digest, repository ref, and source artifact id.
-- [ ] Update operator docs with safe examples for importing Vericoder MVP artifacts and other tool outputs.
-- [ ] Add live smoke fixtures proving valid imported artifacts can produce report-only dashboards and invalid artifacts fail closed.
+- [x] Update operator docs with safe examples for importing Vericoder MVP artifacts and other tool outputs.
+- [x] Add live smoke fixtures proving valid imported artifacts can produce report-only dashboards and invalid artifacts fail closed.
 
 ## Phase 5: Verification and archive
 
