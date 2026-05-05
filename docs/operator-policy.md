@@ -232,7 +232,22 @@ radar stages when operators want a quality-weighted extraction queue. The comman
 consumes existing radar artifacts and treats them as read-only inputs; it never
 re-runs clone scanners, invokes Tiger Style, scans raw source files, mutates
 source artifacts, creates branches, applies fixes, publishes forge comments, or
-writes outside the explicit state directory. A typical config is:
+writes outside the explicit state directory. Generate a conservative config from
+explicit artifact paths with:
+
+```bash
+changebot radar-correlate sample \
+  --extraction-candidates /var/lib/changebot/extraction-radar/project-set/extraction-candidates.json \
+  --tigerstyle-repository-id repo-a \
+  --tigerstyle-findings /var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json \
+  --external-analysis /var/lib/changebot/external/vericoder-trajectory/external-analysis-report.json \
+  --output /var/lib/changebot/radar-correlation/project-set/radar-correlation-config.json
+```
+
+The sample command does not read artifacts, discover repositories, invoke tools,
+mutate source files, or require credentials. Operators can tune the generated
+policy/bounds fields before running `changebot radar-correlate --config ...`, or
+write the same shape by hand:
 
 ```json
 {

@@ -161,7 +161,25 @@ Radar correlation runs after extraction radar and Tiger Style radar when operato
 want the extraction queue prioritized by repeated quality-policy evidence:
 
 ```bash
-cat > /tmp/radar-correlation-config.json <<'JSON'
+changebot radar-correlate sample \
+  --extraction-candidates /var/lib/changebot/extraction-radar/project-set/extraction-candidates.json \
+  --tigerstyle-repository-id repo-a \
+  --tigerstyle-findings /var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json \
+  --external-analysis /var/lib/changebot/external/vericoder-trajectory/external-analysis-report.json \
+  --output /tmp/radar-correlation-config.json
+
+changebot radar-correlate \
+  --config /tmp/radar-correlation-config.json \
+  --state-dir /var/lib/changebot/radar-correlation/project-set \
+  --hermes-dry-run
+```
+
+The sample command emits a conservative config from explicit paths only; it does
+not read artifacts, infer repositories, invoke tools, mutate source files, or
+require credentials. For fully custom policies, the same config shape can be
+written by hand:
+
+```json
 {
   "extraction_candidates_path": "/var/lib/changebot/extraction-radar/project-set/extraction-candidates.json",
   "tigerstyle_findings": [
@@ -189,12 +207,6 @@ cat > /tmp/radar-correlation-config.json <<'JSON'
   "max_artifact_bytes": 1048576,
   "max_dashboard_candidate_ids": 16
 }
-JSON
-
-changebot radar-correlate \
-  --config /tmp/radar-correlation-config.json \
-  --state-dir /var/lib/changebot/radar-correlation/project-set \
-  --hermes-dry-run
 ```
 
 `radar-correlate` reads existing source artifacts only: extraction candidates

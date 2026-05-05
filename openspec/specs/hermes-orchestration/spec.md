@@ -311,3 +311,14 @@ Changebot MUST make external analysis observations available to deterministic ra
 - WHEN Changebot writes prioritized reports or optional reasoning requests
 - THEN the report MAY include bounded external evidence summaries and source artifact references
 - AND deterministic ranking, gate status, publication, or mutation behavior MUST remain governed by explicit Changebot policy unless a later OpenSpec changes that authority
+
+### Requirement: Radar correlation sample config [r[hermes-orchestration.radar-correlation-sample-config]]
+
+Changebot MUST provide a scheduler-friendly `radar-correlate sample` command that emits a bounded example radar correlation config from explicit operator-supplied artifact paths.
+
+#### Scenario: Sample writes usable config [r[hermes-orchestration.radar-correlation-sample-config.scenario.usable-config]]
+
+- GIVEN an operator supplies an extraction candidates path, Tiger Style repository id/path, and optionally an external-analysis artifact or import report path
+- WHEN the operator runs `changebot radar-correlate sample` with stdout or `--output` mode
+- THEN Changebot MUST emit JSON accepted by `changebot radar-correlate --config`
+- AND the sample MUST NOT read artifacts, infer repository roots, invoke tools, mutate source files, or require credentials
