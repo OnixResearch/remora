@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
     BranchName, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan, Effect,
+    ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
     ForgeCapabilities, ForgeKind, HermesRequest, PlanningInput, PublicationMode, RepositoryRef,
     Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
     ReviewSummaryDraft, RunBounds, UpdateCandidate, UpdatePolicy, plan_code_review_run,
@@ -24,7 +25,7 @@ use changebot_std::{
     StdReasoningCommandRunner, UreqHttpTransport, build_command_execution_plan,
     build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, execute_command_execution_plan,
-    publish_prepared_change_requests,
+    publish_prepared_change_requests, read_extraction_scanner_report,
 };
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +138,59 @@ struct ReviewOrchestrationReport {
     hermes_requests_path: String,
     hermes_report_path: Option<String>,
     publish_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarConfigFile {
+    scanner_output_path: String,
+    bounds: Option<ExtractionRadarBounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarInputArtifact {
+    command: String,
+    scanner_output_path: String,
+    backend: String,
+    bounds: ExtractionRadarBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionCandidatesArtifact {
+    command: String,
+    candidate_count: u32,
+    excluded_count: u32,
+    candidates: Vec<ExtractionCandidate>,
+    excluded_candidates: Vec<ExtractionCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarDashboard {
+    command: String,
+    backend: String,
+    candidate_count: u32,
+    high_confidence_extraction_count: u32,
+    repo_spread: u32,
+    excluded_cluster_counts: Vec<ExtractionExclusionCount>,
+    source_artifact_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionExclusionCount {
+    reason: ExtractionExclusionReason,
+    count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    candidates_artifact_path: String,
+    report_artifact_path: String,
+    dashboard_artifact_path: String,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -604,6 +658,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
         "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
+        "extraction-radar" => run_extraction_radar(rest_args(args)?),
         "review-schedule" => run_review_schedule(rest_args(args)?),
         "review" => run_review(rest_args(args)?),
         "hermes" => run_hermes(rest_args(args)?),
@@ -1196,6 +1251,131 @@ fn run_review_orchestrate(args: &[String]) -> Result<String> {
     let orchestration_report_path = state_dir.join("review-orchestration-report.json");
     write_json_file(&orchestration_report_path, &orchestration_report)?;
     to_json(&orchestration_report)
+}
+
+fn run_extraction_radar(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: ExtractionRadarConfigFile = read_json_file(&config_path)?;
+    let bounds = config
+        .bounds
+        .unwrap_or_else(ExtractionRadarBounds::conservative_default);
+    bounds.validate()?;
+    validate_non_empty_cli(
+        "extraction_radar.scanner_output_path",
+        &config.scanner_output_path,
+    )?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "extraction_radar.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let scanner_output_path = PathBuf::from(&config.scanner_output_path);
+    let scanner_report = read_extraction_scanner_report(&scanner_output_path, bounds)?;
+    let mut stages = Vec::with_capacity(4);
+    let input_path = state_dir.join("extraction-radar-input.json");
+    let candidates_path = state_dir.join("extraction-candidates.json");
+    let report_path = state_dir.join("extraction-report.json");
+    let dashboard_path = state_dir.join("extraction-dashboard.json");
+
+    let input = ExtractionRadarInputArtifact {
+        command: "extraction-radar".to_owned(),
+        scanner_output_path: config.scanner_output_path,
+        backend: scanner_report.backend.clone(),
+        bounds,
+    };
+    let candidates = extraction_candidates_artifact(&scanner_report.report)?;
+    let dashboard = extraction_dashboard_report(
+        &scanner_report.backend,
+        &scanner_report.report,
+        &input_path,
+        &candidates_path,
+        &report_path,
+    )?;
+
+    write_json_file(&input_path, &input)?;
+    stages.push(orchestration_stage("extraction-radar-input", &input_path));
+    write_json_file(&candidates_path, &candidates)?;
+    stages.push(orchestration_stage(
+        "extraction-candidates",
+        &candidates_path,
+    ));
+    write_json_file(&report_path, &scanner_report.report)?;
+    stages.push(orchestration_stage("extraction-report", &report_path));
+    write_json_file(&dashboard_path, &dashboard)?;
+    stages.push(orchestration_stage("extraction-dashboard", &dashboard_path));
+
+    let report = ExtractionRadarOrchestrationReport {
+        command: "extraction-radar".to_owned(),
+        mode: "report-only".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        candidates_artifact_path: candidates_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        dashboard_artifact_path: dashboard_path.display().to_string(),
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    to_json(&report)
+}
+
+fn extraction_candidates_artifact(
+    report: &ExtractionRadarReport,
+) -> Result<ExtractionCandidatesArtifact> {
+    Ok(ExtractionCandidatesArtifact {
+        command: "extraction-radar".to_owned(),
+        candidate_count: bounded_u32(report.candidates.len())?,
+        excluded_count: bounded_u32(report.excluded_candidates.len())?,
+        candidates: report.candidates.clone(),
+        excluded_candidates: report.excluded_candidates.clone(),
+    })
+}
+
+fn extraction_dashboard_report(
+    backend: &str,
+    report: &ExtractionRadarReport,
+    input_path: &Path,
+    candidates_path: &Path,
+    report_path: &Path,
+) -> Result<ExtractionRadarDashboard> {
+    Ok(ExtractionRadarDashboard {
+        command: "extraction-radar".to_owned(),
+        backend: backend.to_owned(),
+        candidate_count: report.summary.candidate_count,
+        high_confidence_extraction_count: report.summary.high_confidence_count,
+        repo_spread: report.summary.repository_count,
+        excluded_cluster_counts: extraction_exclusion_counts(report)?,
+        source_artifact_paths: vec![
+            input_path.display().to_string(),
+            candidates_path.display().to_string(),
+            report_path.display().to_string(),
+        ],
+    })
+}
+
+fn extraction_exclusion_counts(
+    report: &ExtractionRadarReport,
+) -> Result<Vec<ExtractionExclusionCount>> {
+    let mut counts = Vec::new();
+    for candidate in &report.excluded_candidates {
+        if let Some(reason) = candidate.exclusion_reason {
+            add_extraction_exclusion_count(&mut counts, reason)?;
+        }
+    }
+    Ok(counts)
+}
+
+fn add_extraction_exclusion_count(
+    counts: &mut Vec<ExtractionExclusionCount>,
+    reason: ExtractionExclusionReason,
+) -> Result<()> {
+    if let Some(count) = counts.iter_mut().find(|count| count.reason == reason) {
+        count.count = checked_add_u32(count.count, 1)?;
+    } else {
+        counts.push(ExtractionExclusionCount { reason, count: 1 });
+    }
+    Ok(())
 }
 
 fn run_review_schedule(args: &[String]) -> Result<String> {
@@ -4147,7 +4327,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir>\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -4518,9 +4698,133 @@ mod tests {
         assert!(output.contains("orchestrate --plan-input"));
         assert!(output.contains("review-fetch --config"));
         assert!(output.contains("review-orchestrate --config"));
+        assert!(output.contains("extraction-radar --config"));
         assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
+        Ok(())
+    }
+
+    #[test]
+    fn extraction_radar_writes_fixed_report_only_artifacts() -> Result<()> {
+        let state_dir = std::env::temp_dir().join("changebot-extraction-radar-artifacts");
+        let scanner_path = std::env::temp_dir().join("changebot-extraction-scanner.json");
+        let config_path = std::env::temp_dir().join("changebot-extraction-radar-config.json");
+        let _ = fs::remove_dir_all(&state_dir);
+        let scanner_output = serde_json::json!({
+            "schema_version": "changebot.extraction-scanner.v1",
+            "backend": "fixture-scanner",
+            "clusters": [
+                {
+                    "cluster_id": "shared-helper",
+                    "duplicated_lines": 24,
+                    "duplicated_tokens": 160,
+                    "similarity_ppm": 940000,
+                    "regions": [
+                        {
+                            "repository_id": "repo-a",
+                            "file_path": "src/lib.rs",
+                            "language": "rust",
+                            "start_line": 10,
+                            "end_line": 33,
+                            "line_count": 24,
+                            "token_count": 80,
+                            "selected_text_digest": "sha256:a"
+                        },
+                        {
+                            "repository_id": "repo-b",
+                            "file_path": "src/util.rs",
+                            "language": "rust",
+                            "start_line": 4,
+                            "end_line": 27,
+                            "line_count": 24,
+                            "token_count": 80,
+                            "selected_text_digest": "sha256:b"
+                        }
+                    ]
+                },
+                {
+                    "cluster_id": "generated-helper",
+                    "duplicated_lines": 30,
+                    "duplicated_tokens": 180,
+                    "similarity_ppm": 980000,
+                    "regions": [
+                        {
+                            "repository_id": "repo-a",
+                            "file_path": "src/generated/bindings.rs",
+                            "language": "rust",
+                            "start_line": 1,
+                            "end_line": 30,
+                            "line_count": 30,
+                            "token_count": 90,
+                            "selected_text_digest": "sha256:c"
+                        },
+                        {
+                            "repository_id": "repo-b",
+                            "file_path": "src/generated/bindings.rs",
+                            "language": "rust",
+                            "start_line": 1,
+                            "end_line": 30,
+                            "line_count": 30,
+                            "token_count": 90,
+                            "selected_text_digest": "sha256:d"
+                        }
+                    ]
+                }
+            ]
+        });
+        fs::write(&scanner_path, scanner_output.to_string()).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.scanner_output",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = ExtractionRadarConfigFile {
+            scanner_output_path: scanner_path.display().to_string(),
+            bounds: Some(ExtractionRadarBounds::conservative_default()),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "extraction-radar",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let report: ExtractionRadarOrchestrationReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.output",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(report.stage_count, 4);
+        assert!(state_dir.join("extraction-radar-input.json").is_file());
+        assert!(state_dir.join("extraction-candidates.json").is_file());
+        assert!(state_dir.join("extraction-report.json").is_file());
+        assert!(state_dir.join("extraction-dashboard.json").is_file());
+
+        let dashboard_path = state_dir.join("extraction-dashboard.json");
+        let dashboard: ExtractionRadarDashboard = read_json_file(&dashboard_path)?;
+        assert_eq!(dashboard.candidate_count, 1);
+        assert_eq!(dashboard.high_confidence_extraction_count, 1);
+        assert_eq!(dashboard.repo_spread, 2);
+        assert_eq!(dashboard.source_artifact_paths.len(), 3);
+        let generated_count = dashboard
+            .excluded_cluster_counts
+            .iter()
+            .find(|count| count.reason == ExtractionExclusionReason::Generated)
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.dashboard.exclusions",
+                reason: "missing generated exclusion count".to_owned(),
+            })?;
+        assert_eq!(generated_count.count, 1);
         Ok(())
     }
 
