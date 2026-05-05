@@ -256,9 +256,13 @@ priority counts. Fixed artifacts are written only under `--state-dir`:
 `--hermes-execute` is selected. The dashboard is intended for cron routing and
 summarizes accepted source artifacts, extraction candidates, Tiger Style findings,
 overlaps, correlated candidates, unmatched findings, diagnostics by reason code,
-top candidate IDs, and high-priority counts without raw scanner payloads,
-stdout/stderr, credentials, environment variables, or unbounded source snippets.
-`radar-correlation-report.json` includes bounded report-only external
+top candidate IDs, high-priority counts, and report-only external-analysis
+summary fields (`external_observation_count`, `external_correlation_count`,
+`external_correlated_candidate_count`, `external_top_candidate_ids`,
+`external_counts_by_tool_kind`, and `external_counts_by_match_reason`) without
+raw scanner payloads, stdout/stderr, credentials, environment variables, or
+unbounded source snippets. `radar-correlation-report.json` includes bounded
+report-only external
 correlations by normalized repository/file span, selected-text digest, and source
 artifact IDs; those imported observations do not create branches/comments,
 mutate repositories, or override gate status. For captured external-tool dogfood,

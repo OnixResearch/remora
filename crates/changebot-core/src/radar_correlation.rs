@@ -169,6 +169,12 @@ pub struct RadarCorrelationDashboard {
     pub unmatched_finding_count: u32,
     pub top_candidate_ids: Vec<String>,
     pub diagnostic_counts: Vec<RadarCorrelationDiagnostic>,
+    pub external_observation_count: u32,
+    pub external_correlation_count: u32,
+    pub external_correlated_candidate_count: u32,
+    pub external_top_candidate_ids: Vec<String>,
+    pub external_counts_by_tool_kind: Vec<RadarCorrelationCount>,
+    pub external_counts_by_match_reason: Vec<RadarCorrelationCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +257,12 @@ pub fn build_radar_correlation_dashboard(
         unmatched_finding_count: report.summary.unmatched_finding_count,
         top_candidate_ids,
         diagnostic_counts: report.diagnostics.clone(),
+        external_observation_count: 0,
+        external_correlation_count: 0,
+        external_correlated_candidate_count: 0,
+        external_top_candidate_ids: Vec::new(),
+        external_counts_by_tool_kind: Vec::new(),
+        external_counts_by_match_reason: Vec::new(),
     }
 }
 

@@ -8083,6 +8083,38 @@ mod tests {
             })?;
         assert!(reasons.iter().any(|reason| reason == "SpanOverlap"));
         assert!(reasons.iter().any(|reason| reason == "SelectedTextDigest"));
+
+        let dashboard: serde_json::Value =
+            read_json_file(&root.join("state/radar/radar-correlation-dashboard.json"))?;
+        assert_eq!(
+            dashboard
+                .get("external_observation_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            dashboard
+                .get("external_correlation_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            dashboard
+                .get("external_correlated_candidate_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        let external_tool_counts = dashboard
+            .get("external_counts_by_tool_kind")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.radar_demo_external_tool_counts",
+                reason: "missing external tool counts".to_owned(),
+            })?;
+        assert!(external_tool_counts.iter().any(|entry| {
+            entry.get("key").and_then(serde_json::Value::as_str) == Some("VericoderMvp")
+                && entry.get("count").and_then(serde_json::Value::as_u64) == Some(1)
+        }));
         Ok(())
     }
 

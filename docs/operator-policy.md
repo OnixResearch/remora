@@ -355,9 +355,12 @@ Vericoder trajectory or other tool output as a source artifact. For Vericoder
 trajectory records, prefer `changebot external-analysis wrap-vericoder` to create
 the normalized envelope and reference it from `source_artifacts` and
 `evidence_refs`; for other tools, wrap them in `changebot.external-analysis.v1`,
-lint the config with `changebot config lint --kind external-analysis`, and then inspect
-`radar-correlation-report.json` fields such as `input.external_correlation_count`
-and `external_correlations[].match_reasons`. These observations are correlated as
+lint the config with `changebot config lint --kind external-analysis`, and then
+inspect `radar-correlation-dashboard.json` fields such as
+`external_correlation_count`, `external_counts_by_tool_kind`, and
+`external_counts_by_match_reason`, or the detailed `radar-correlation-report.json`
+fields `input.external_correlation_count` and
+`external_correlations[].match_reasons`. These observations are correlated as
 report-only evidence by normalized repository/file spans, selected-text digest,
 and source artifact IDs. External observations never add
 source mutations, forge comments, branches, or gate authority to the radar
@@ -375,8 +378,11 @@ The command writes fixed artifacts only under `--state-dir`:
 `radar-correlation-reasoning-report.json` when reasoning is explicitly requested.
 `radar-correlation-dashboard.json` summarizes source artifact acceptance,
 extraction candidates, Tiger Style findings, overlaps, correlated candidates,
-high-priority candidates, unmatched findings, top candidate IDs, and diagnostics
-by reason code for cron/operator routing. `radar-correlation-report.json` also
+high-priority candidates, unmatched findings, top candidate IDs, diagnostics by
+reason code, and bounded external-analysis summary fields for cron/operator
+routing. Those external fields include observation/correlation counts, distinct
+external correlated candidates, top external candidate IDs, counts by tool kind,
+and counts by match reason. `radar-correlation-report.json` also
 includes bounded `external_correlations` plus input counts for accepted external
 analysis observations and candidate links; this evidence is advisory/report-only
 and does not affect deterministic gate status unless a future OpenSpec adds an

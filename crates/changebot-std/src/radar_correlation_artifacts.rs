@@ -1,9 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use changebot_core::{
     Error, ExternalAnalysisArtifact, ExternalAnalysisBounds, ExternalAnalysisObservation,
-    ExtractionCandidate, RadarCorrelationBounds, RadarCorrelationDashboard,
+    ExtractionCandidate, RadarCorrelationBounds, RadarCorrelationCount, RadarCorrelationDashboard,
     RadarCorrelationFinding, RadarCorrelationPolicy, RadarCorrelationReport, Result,
     TigerstyleFinding, build_radar_correlation_dashboard, build_radar_correlation_report,
 };
@@ -137,7 +138,14 @@ pub fn build_radar_correlation_from_artifacts(
     let external_observation_count = count_external_observations(&external_artifacts)?;
     let report =
         build_radar_correlation_report(candidates, findings, config.policy, config.bounds)?;
-    let dashboard = build_radar_correlation_dashboard(&report, config.max_dashboard_candidate_ids);
+    let mut dashboard =
+        build_radar_correlation_dashboard(&report, config.max_dashboard_candidate_ids);
+    enrich_dashboard_with_external_summary(
+        &mut dashboard,
+        external_observation_count,
+        &external_correlations,
+        config,
+    )?;
     let input = RadarCorrelationArtifactsInput {
         extraction_candidates_path: path_string(&config.extraction_candidates_path),
         tigerstyle_findings_paths: source_paths(&config.tigerstyle_findings),
@@ -156,6 +164,103 @@ pub fn build_radar_correlation_from_artifacts(
         dashboard,
         external_correlations,
     })
+}
+
+fn enrich_dashboard_with_external_summary(
+    dashboard: &mut RadarCorrelationDashboard,
+    external_observation_count: u32,
+    external_correlations: &[ExternalAnalysisCorrelation],
+    config: &RadarCorrelationArtifactsConfig,
+) -> Result<()> {
+    dashboard.external_observation_count = external_observation_count;
+    dashboard.external_correlation_count = bounded_len(external_correlations.len());
+    dashboard.external_correlated_candidate_count =
+        bounded_len(unique_external_candidate_ids(external_correlations).len());
+    dashboard.external_top_candidate_ids =
+        external_top_candidate_ids(external_correlations, config.max_dashboard_candidate_ids);
+    dashboard.external_counts_by_tool_kind =
+        external_counts_from(external_correlations, config.bounds, |correlation| {
+            correlation.tool_kind.as_str()
+        })?;
+    dashboard.external_counts_by_match_reason =
+        external_reason_counts(external_correlations, config.bounds)?;
+    Ok(())
+}
+
+fn unique_external_candidate_ids(
+    external_correlations: &[ExternalAnalysisCorrelation],
+) -> BTreeSet<String> {
+    external_correlations
+        .iter()
+        .map(|correlation| correlation.candidate_id.clone())
+        .collect()
+}
+
+fn external_top_candidate_ids(
+    external_correlations: &[ExternalAnalysisCorrelation],
+    max_top_candidate_ids: u32,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for correlation in external_correlations {
+        if ids.len() >= max_top_candidate_ids as usize {
+            break;
+        }
+        push_unique(&mut ids, &correlation.candidate_id);
+    }
+    ids
+}
+
+fn external_reason_counts(
+    external_correlations: &[ExternalAnalysisCorrelation],
+    bounds: RadarCorrelationBounds,
+) -> Result<Vec<RadarCorrelationCount>> {
+    let mut counts = BTreeMap::new();
+    for correlation in external_correlations {
+        for reason in &correlation.match_reasons {
+            let entry = counts.entry(format!("{reason:?}")).or_insert(0u32);
+            *entry = entry.saturating_add(1);
+        }
+    }
+    counts_to_vec(
+        counts,
+        bounds,
+        "radar_correlation.external_match_reason_counts",
+    )
+}
+
+fn external_counts_from(
+    external_correlations: &[ExternalAnalysisCorrelation],
+    bounds: RadarCorrelationBounds,
+    key: impl Fn(&ExternalAnalysisCorrelation) -> &str,
+) -> Result<Vec<RadarCorrelationCount>> {
+    let mut counts = BTreeMap::new();
+    for correlation in external_correlations {
+        let entry = counts.entry(String::from(key(correlation))).or_insert(0u32);
+        *entry = entry.saturating_add(1);
+    }
+    counts_to_vec(
+        counts,
+        bounds,
+        "radar_correlation.external_tool_kind_counts",
+    )
+}
+
+fn counts_to_vec(
+    counts: BTreeMap<String, u32>,
+    bounds: RadarCorrelationBounds,
+    field: &'static str,
+) -> Result<Vec<RadarCorrelationCount>> {
+    if counts.len() > bounds.max_aggregates as usize {
+        return Err(Error::BoundExceeded {
+            field,
+            actual: bounded_len(counts.len()),
+            max: bounds.max_aggregates,
+        });
+    }
+    Ok(counts
+        .into_iter()
+        .map(|(key, count)| RadarCorrelationCount { key, count })
+        .collect())
 }
 
 fn validate_config(config: &RadarCorrelationArtifactsConfig) -> Result<()> {
@@ -829,6 +934,41 @@ mod tests {
     ) -> std::result::Result<(), Box<dyn std::error::Error>> {
         assert_eq!(report.input.external_observation_count, 1);
         assert_eq!(report.input.external_correlation_count, 1);
+        assert_eq!(report.dashboard.external_observation_count, 1);
+        assert_eq!(report.dashboard.external_correlation_count, 1);
+        assert_eq!(report.dashboard.external_correlated_candidate_count, 1);
+        assert_eq!(
+            report.dashboard.external_top_candidate_ids,
+            vec![String::from("cluster-a")]
+        );
+        assert!(
+            report
+                .dashboard
+                .external_counts_by_tool_kind
+                .iter()
+                .any(|entry| { entry.key == "VericoderMvp" && entry.count == 1 })
+        );
+        assert!(
+            report
+                .dashboard
+                .external_counts_by_match_reason
+                .iter()
+                .any(|entry| { entry.key == "SpanOverlap" && entry.count == 1 })
+        );
+        assert!(
+            report
+                .dashboard
+                .external_counts_by_match_reason
+                .iter()
+                .any(|entry| { entry.key == "SelectedTextDigest" && entry.count == 1 })
+        );
+        assert!(
+            report
+                .dashboard
+                .external_counts_by_match_reason
+                .iter()
+                .any(|entry| { entry.key == "SourceArtifactId" && entry.count == 1 })
+        );
         let Some(correlation) = report.external_correlations.first() else {
             return Err("missing external correlation".into());
         };
@@ -874,6 +1014,12 @@ mod tests {
         };
         assert_eq!(report.report.summary.overlap_count, 0);
         assert_eq!(report.report.summary.unmatched_finding_count, 1);
+        assert_eq!(report.dashboard.external_observation_count, 0);
+        assert_eq!(report.dashboard.external_correlation_count, 0);
+        assert_eq!(report.dashboard.external_correlated_candidate_count, 0);
+        assert!(report.dashboard.external_top_candidate_ids.is_empty());
+        assert!(report.dashboard.external_counts_by_tool_kind.is_empty());
+        assert!(report.dashboard.external_counts_by_match_reason.is_empty());
         Ok(())
     }
 
@@ -969,6 +1115,12 @@ mod tests {
         };
         assert_eq!(report.report.summary.overlap_count, 0);
         assert_eq!(report.report.summary.unmatched_finding_count, 1);
+        assert_eq!(report.dashboard.external_observation_count, 0);
+        assert_eq!(report.dashboard.external_correlation_count, 0);
+        assert_eq!(report.dashboard.external_correlated_candidate_count, 0);
+        assert!(report.dashboard.external_top_candidate_ids.is_empty());
+        assert!(report.dashboard.external_counts_by_tool_kind.is_empty());
+        assert!(report.dashboard.external_counts_by_match_reason.is_empty());
         Ok(())
     }
 
