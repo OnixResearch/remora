@@ -1,0 +1,32 @@
+## Phase 1: OpenSpec foundation
+
+- [x] Write proposal, design, delta specs, and implementation tasks for Tiger Style quality radar ✅ 0h 10m (started: 2026-05-05T01:16:23Z → completed: 2026-05-05T01:26:23Z)
+
+## Phase 2: Core quality model
+
+- [ ] Add bounded Tiger Style finding, runner metadata, report, dashboard, and validation models in `changebot-core`.
+- [ ] Add deterministic aggregation/ranking helpers for counts by lint, group, severity, crate, file, fixability, and rollout threshold.
+- [ ] Add invalid-path and bound-exhaustion tests for malformed findings, oversized strings, too many findings, unknown severities, and truncation markers.
+
+## Phase 3: Shell adapter and fixtures
+
+- [ ] Add a `changebot-std` Tiger Style adapter that consumes fixture NDJSON and optionally invokes configured `cargo tigerstyle check --output-format json` tooling.
+- [ ] Validate runner metadata, command status, stdout/stderr bounds, parsed finding counts, and backend-unavailable outcomes without leaking raw environment or secrets.
+- [ ] Add fixtures for valid findings, malformed JSON, unknown lint/group values, nonzero tool status, oversized output, and unavailable binary/toolchain.
+
+## Phase 4: CLI and artifacts
+
+- [ ] Add a scheduler-friendly CLI entrypoint for report-only Tiger Style radar with explicit repository root, output directory, profile, bounds, and dry-run/fixture options.
+- [ ] Write bounded `tigerstyle-radar-input.json`, `tigerstyle-findings.json`, `tigerstyle-report.json`, and `tigerstyle-dashboard.json` artifacts.
+- [ ] Add no-mutation tests showing source files are unchanged and output writes stay inside the explicit state/output directory.
+
+## Phase 5: Optional reasoning seam
+
+- [ ] Add bounded reasoning request/response models for classifying high-value Tiger Style findings, with typed validation and dry-run artifact support.
+- [ ] Add tests for valid classification responses, malformed responses, oversized response fields, and disabled reasoning behavior.
+
+## Phase 6: Operator docs and verification
+
+- [ ] Document how operators wire `../tigerstyle/` or an installed cargo subcommand, choose rollout profiles, and interpret report/dashboard artifacts.
+- [ ] Run focused package tests, workspace check, clippy, nextest where applicable, strict OpenSpec validation, and `git diff --check`.
+- [ ] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence.
