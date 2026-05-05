@@ -8,6 +8,7 @@ use crate::effect::{ChangeRequestDraft, HermesPurpose, ReviewPatchDraft};
 use crate::error::{Error, Result};
 use crate::extraction::ExtractionClassification;
 use crate::planning::RunBounds;
+use crate::radar_correlation::RadarCorrelationDiagnosticReason;
 use crate::review::{HermesReviewResponse, ReviewFinding};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,25 @@ pub struct TigerstyleFindingClassificationResponse {
     pub requires_human: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RadarCorrelationAdvisoryClassification {
+    ExtractNow,
+    QueueRefactor,
+    KeepSeparate,
+    HumanReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RadarCorrelationClassificationResponse {
+    pub candidate_id: String,
+    pub classification: RadarCorrelationAdvisoryClassification,
+    pub confidence_ppm: u32,
+    pub priority_reason: String,
+    pub evidence: Vec<String>,
+    pub diagnostic_reasons: Vec<RadarCorrelationDiagnosticReason>,
+    pub requires_human: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HermesResponse {
     RiskAssessment(RiskAssessmentResponse),
@@ -86,6 +106,7 @@ pub enum HermesResponse {
     ChangeRequestDescription(ChangeRequestDescriptionResponse),
     ExtractionClassification(ExtractionClassificationResponse),
     TigerstyleFindingClassification(TigerstyleFindingClassificationResponse),
+    RadarCorrelationClassification(RadarCorrelationClassificationResponse),
 }
 
 pub fn validate_hermes_response(
@@ -123,6 +144,10 @@ pub fn validate_hermes_response(
             HermesPurpose::ClassifyTigerstyleFinding,
             HermesResponse::TigerstyleFindingClassification(response),
         ) => validate_tigerstyle_finding_classification_response(response, bounds),
+        (
+            HermesPurpose::ClassifyRadarCorrelationCandidate,
+            HermesResponse::RadarCorrelationClassification(response),
+        ) => validate_radar_correlation_classification_response(response, bounds),
         _ => Err(Error::InvalidPolicy {
             field: "hermes_response.purpose",
             reason: String::from("response variant does not match Hermes request purpose"),
@@ -320,6 +345,45 @@ pub fn validate_tigerstyle_finding_classification_response(
         bounds.max_update_batch_size,
     )?;
     validate_strings_non_empty("hermes_response.tigerstyle.evidence", &response.evidence)?;
+    Ok(())
+}
+
+pub fn validate_radar_correlation_classification_response(
+    response: &RadarCorrelationClassificationResponse,
+    bounds: RunBounds,
+) -> Result<()> {
+    validate_non_empty(
+        "hermes_response.radar_correlation.candidate_id",
+        &response.candidate_id,
+    )?;
+    validate_non_empty(
+        "hermes_response.radar_correlation.priority_reason",
+        &response.priority_reason,
+    )?;
+    validate_text_bytes(
+        "hermes_response.radar_correlation.priority_reason_bytes",
+        &response.priority_reason,
+        bounds.max_release_note_context_bytes,
+    )?;
+    validate_limit(
+        "hermes_response.radar_correlation.confidence_ppm",
+        response.confidence_ppm,
+        1_000_000,
+    )?;
+    validate_string_count(
+        "hermes_response.radar_correlation.evidence",
+        &response.evidence,
+        bounds.max_update_batch_size,
+    )?;
+    validate_strings_non_empty(
+        "hermes_response.radar_correlation.evidence",
+        &response.evidence,
+    )?;
+    validate_count(
+        "hermes_response.radar_correlation.diagnostic_reasons",
+        response.diagnostic_reasons.len(),
+        bounds.max_update_batch_size,
+    )?;
     Ok(())
 }
 
@@ -585,6 +649,59 @@ mod tests {
             result,
             Err(Error::BoundExceeded {
                 field: "hermes_response.tigerstyle.summary_bytes",
+                actual: 6,
+                max: 5,
+            })
+        ));
+    }
+
+    #[test]
+    fn validates_radar_correlation_classification_for_matching_purpose() {
+        let response = HermesResponse::RadarCorrelationClassification(
+            RadarCorrelationClassificationResponse {
+                candidate_id: String::from("cluster-a"),
+                classification: RadarCorrelationAdvisoryClassification::ExtractNow,
+                confidence_ppm: 910_000,
+                priority_reason: String::from("shared unsafe helper has repeated findings"),
+                evidence: vec![String::from("candidate overlaps no_unwrap errors")],
+                diagnostic_reasons: vec![RadarCorrelationDiagnosticReason::SpanMismatch],
+                requires_human: false,
+            },
+        );
+
+        let result = validate_hermes_response(
+            HermesPurpose::ClassifyRadarCorrelationCandidate,
+            &response,
+            RunBounds::conservative_default(),
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_radar_correlation_classification_oversized_reason() {
+        let response = RadarCorrelationClassificationResponse {
+            candidate_id: String::from("cluster-a"),
+            classification: RadarCorrelationAdvisoryClassification::HumanReview,
+            confidence_ppm: 500_000,
+            priority_reason: String::from("abcdef"),
+            evidence: vec![String::from("needs review")],
+            diagnostic_reasons: vec![],
+            requires_human: true,
+        };
+
+        let result = validate_radar_correlation_classification_response(
+            &response,
+            RunBounds {
+                max_release_note_context_bytes: 5,
+                ..RunBounds::conservative_default()
+            },
+        );
+
+        assert!(matches!(
+            result,
+            Err(Error::BoundExceeded {
+                field: "hermes_response.radar_correlation.priority_reason_bytes",
                 actual: 6,
                 max: 5,
             })

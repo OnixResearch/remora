@@ -276,6 +276,8 @@ struct RadarCorrelateConfigFile {
     #[serde(default)]
     bounds: Option<RadarCorrelationBounds>,
     #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
+    #[serde(default)]
     max_artifact_bytes: Option<u32>,
     #[serde(default)]
     max_dashboard_candidate_ids: Option<u32>,
@@ -303,6 +305,8 @@ struct RadarCorrelationOrchestrationReport {
     overlaps_artifact_path: String,
     report_artifact_path: String,
     dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
@@ -1802,14 +1806,21 @@ fn run_radar_correlate(args: &[String]) -> Result<String> {
         reason: error.to_string(),
     })?;
 
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
     let artifacts_config = radar_correlation_artifacts_config(config)?;
     let artifacts = build_radar_correlation_from_artifacts(&artifacts_config)?;
     let input_path = state_dir.join("radar-correlation-input.json");
     let overlaps_path = state_dir.join("radar-correlation-overlaps.json");
     let report_path = state_dir.join("radar-correlation-report.json");
     let dashboard_path = state_dir.join("radar-correlation-dashboard.json");
+    let reasoning_requests_path = state_dir.join("radar-correlation-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("radar-correlation-reasoning-report.json");
     let overlaps = radar_correlation_overlaps_artifact(&artifacts.report)?;
-    let mut stages = Vec::with_capacity(4);
+    let mut stages = Vec::with_capacity(6);
 
     write_json_file(&input_path, &artifacts.input)?;
     stages.push(orchestration_stage("radar-correlation-input", &input_path));
@@ -1829,18 +1840,131 @@ fn run_radar_correlate(args: &[String]) -> Result<String> {
         &dashboard_path,
     ));
 
+    let reasoning_requests = radar_correlation_reasoning_requests(
+        "radar-correlate",
+        &artifacts.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "radar-correlation-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "radar-correlation-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
     let report = RadarCorrelationOrchestrationReport {
         command: "radar-correlate".to_owned(),
-        mode: "report-only".to_owned(),
+        mode: radar_correlation_mode(reasoning_mode).to_owned(),
         state_dir: state_dir.display().to_string(),
         input_artifact_path: input_path.display().to_string(),
         overlaps_artifact_path: overlaps_path.display().to_string(),
         report_artifact_path: report_path.display().to_string(),
         dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
         stage_count: bounded_u32(stages.len())?,
         stages,
     };
     to_json(&report)
+}
+
+fn radar_correlation_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
+    match reasoning_mode {
+        Some(ReasoningStageMode::DryRun) => "reasoning-dry-run",
+        Some(ReasoningStageMode::Execute) => "reasoning-execute",
+        None => "report-only",
+    }
+}
+
+fn radar_correlation_reasoning_requests(
+    command: &str,
+    report: &RadarCorrelationReport,
+    bounds: RunBounds,
+) -> Result<ReasoningRequestsArtifact> {
+    let mut requests = Vec::new();
+    let max_requests = bounds.max_update_batch_size as usize;
+    for (index, candidate) in report
+        .correlated_candidates
+        .iter()
+        .take(max_requests)
+        .enumerate()
+    {
+        requests.push(ReasoningRequestArtifact {
+            effect_index: bounded_u32(index)?,
+            request: radar_correlation_reasoning_request(candidate, report, bounds)?,
+        });
+    }
+    Ok(ReasoningRequestsArtifact {
+        command: command.to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn radar_correlation_reasoning_request(
+    candidate: &changebot_core::RadarCorrelatedCandidate,
+    report: &RadarCorrelationReport,
+    bounds: RunBounds,
+) -> Result<HermesRequest> {
+    let context = radar_correlation_reasoning_context(candidate, report)?;
+    Ok(HermesRequest {
+        purpose: changebot_core::HermesPurpose::ClassifyRadarCorrelationCandidate,
+        prompt: radar_correlation_reasoning_prompt(candidate),
+        context,
+        response_schema: radar_correlation_reasoning_response_schema(),
+        max_context_bytes: bounds.max_release_note_context_bytes,
+        max_attempts: bounds.max_retry_attempts,
+    })
+}
+
+fn radar_correlation_reasoning_context(
+    candidate: &changebot_core::RadarCorrelatedCandidate,
+    report: &RadarCorrelationReport,
+) -> Result<String> {
+    #[derive(Serialize)]
+    struct Context<'a> {
+        candidate: &'a changebot_core::RadarCorrelatedCandidate,
+        diagnostics: &'a [changebot_core::RadarCorrelationDiagnostic],
+        counts_by_lint: &'a [changebot_core::RadarCorrelationCount],
+        counts_by_group: &'a [changebot_core::RadarCorrelationCount],
+        counts_by_severity: &'a [changebot_core::RadarCorrelationCount],
+    }
+    serde_json::to_string(&Context {
+        candidate,
+        diagnostics: &report.diagnostics,
+        counts_by_lint: &report.counts_by_lint,
+        counts_by_group: &report.counts_by_group,
+        counts_by_severity: &report.counts_by_severity,
+    })
+    .map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "radar_correlation.reasoning_context",
+        reason: error.to_string(),
+    })
+}
+
+fn radar_correlation_reasoning_prompt(
+    candidate: &changebot_core::RadarCorrelatedCandidate,
+) -> String {
+    format!(
+        "Classify correlated extraction candidate `{}`. Decide whether quality-weighted duplicate evidence should be extracted now, queued as refactor work, kept separate, or escalated for human review. Use only the bounded JSON context and return the required typed JSON response.",
+        candidate.candidate.cluster_id
+    )
+}
+
+fn radar_correlation_reasoning_response_schema() -> String {
+    "HermesResponse::RadarCorrelationClassification({candidate_id,classification,confidence_ppm,priority_reason,evidence,diagnostic_reasons,requires_human})".to_owned()
 }
 
 fn radar_correlation_artifacts_config(
@@ -5693,6 +5817,7 @@ mod tests {
             }],
             policy: Some(RadarCorrelationPolicy::conservative_default()),
             bounds: Some(RadarCorrelationBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
             max_artifact_bytes: Some(1024 * 1024),
             max_dashboard_candidate_ids: Some(8),
         };
@@ -5720,11 +5845,21 @@ mod tests {
 
         assert_eq!(report.command, "radar-correlate");
         assert_eq!(report.mode, "report-only");
-        assert_eq!(report.stage_count, 4);
+        assert_eq!(report.stage_count, 5);
         assert!(state_dir.join("radar-correlation-input.json").is_file());
         assert!(state_dir.join("radar-correlation-overlaps.json").is_file());
         assert!(state_dir.join("radar-correlation-report.json").is_file());
         assert!(state_dir.join("radar-correlation-dashboard.json").is_file());
+        assert!(
+            state_dir
+                .join("radar-correlation-reasoning-requests.json")
+                .is_file()
+        );
+        assert!(
+            !state_dir
+                .join("radar-correlation-reasoning-report.json")
+                .exists()
+        );
         assert_eq!(
             before_source,
             fs::read_to_string(&source_path).unwrap_or_default()
@@ -5745,6 +5880,163 @@ mod tests {
         assert_eq!(dashboard.overlap_count, 1);
         assert_eq!(dashboard.top_candidate_ids, vec!["cluster-a".to_owned()]);
         assert!(!root.join("radar-correlation-report.json").exists());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    #[test]
+    fn radar_correlate_writes_reasoning_dry_run_artifacts() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-radar-correlate-reasoning-root");
+        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-reasoning-state");
+        let config_path = std::env::temp_dir().join("changebot-radar-correlate-reasoning.json");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.root",
+            reason: error.to_string(),
+        })?;
+        let extraction_path = root.join("extraction-candidates.json");
+        let tiger_path = root.join("tigerstyle-findings.json");
+        fs::write(&extraction_path, to_json(&radar_extraction_artifact())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.extraction_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&tiger_path, to_json(&radar_tigerstyle_artifact())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.tigerstyle_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = RadarCorrelateConfigFile {
+            extraction_candidates_path: extraction_path.display().to_string(),
+            tigerstyle_findings: vec![RadarCorrelateTigerstyleSourceConfig {
+                repository_id: "repo-a".to_owned(),
+                path: tiger_path.display().to_string(),
+            }],
+            policy: Some(RadarCorrelationPolicy::conservative_default()),
+            bounds: Some(RadarCorrelationBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
+            max_artifact_bytes: Some(1024 * 1024),
+            max_dashboard_candidate_ids: Some(8),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let output = run_cli(&string_args(&[
+            "radar-correlate",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--hermes-dry-run",
+        ]))?;
+        let report: RadarCorrelationOrchestrationReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.output",
+                    reason: error.to_string(),
+                }
+            })?;
+
+        assert_eq!(report.mode, "reasoning-dry-run");
+        assert_eq!(report.stage_count, 6);
+        let requests: ReasoningRequestsArtifact =
+            read_json_file(&state_dir.join("radar-correlation-reasoning-requests.json"))?;
+        let reasoning_report: ReasoningStageReport =
+            read_json_file(&state_dir.join("radar-correlation-reasoning-report.json"))?;
+        assert_eq!(requests.request_count, 1);
+        assert_eq!(reasoning_report.request_count, 1);
+        assert!(requests.requests.iter().all(|request| {
+            request.request.purpose
+                == changebot_core::HermesPurpose::ClassifyRadarCorrelationCandidate
+        }));
+        assert!(reasoning_report.reports.iter().all(|report| {
+            report.status.contains("was not invoked") && report.typed_response.is_none()
+        }));
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    #[test]
+    fn radar_correlate_provider_failure_preserves_deterministic_artifacts() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-radar-correlate-failure-root");
+        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-failure-state");
+        let config_path = std::env::temp_dir().join("changebot-radar-correlate-failure.json");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&state_dir);
+        let _ = fs::remove_file(&config_path);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.root",
+            reason: error.to_string(),
+        })?;
+        let extraction_path = root.join("extraction-candidates.json");
+        let tiger_path = root.join("tigerstyle-findings.json");
+        fs::write(&extraction_path, to_json(&radar_extraction_artifact())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.extraction_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(&tiger_path, to_json(&radar_tigerstyle_artifact())?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.tigerstyle_artifact",
+                reason: error.to_string(),
+            }
+        })?;
+        let config = RadarCorrelateConfigFile {
+            extraction_candidates_path: extraction_path.display().to_string(),
+            tigerstyle_findings: vec![RadarCorrelateTigerstyleSourceConfig {
+                repository_id: "repo-a".to_owned(),
+                path: tiger_path.display().to_string(),
+            }],
+            policy: Some(RadarCorrelationPolicy::conservative_default()),
+            bounds: Some(RadarCorrelationBounds::conservative_default()),
+            reasoning_bounds: Some(RunBounds::conservative_default()),
+            max_artifact_bytes: Some(1024 * 1024),
+            max_dashboard_candidate_ids: Some(8),
+        };
+        fs::write(&config_path, to_json(&config)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let result = run_cli(&string_args(&[
+            "radar-correlate",
+            "--config",
+            &config_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+            "--hermes-execute",
+            "--binary",
+            "/definitely/missing/changebot-hermes",
+        ]));
+
+        assert!(result.is_err());
+        assert!(state_dir.join("radar-correlation-report.json").is_file());
+        assert!(state_dir.join("radar-correlation-dashboard.json").is_file());
+        assert!(
+            state_dir
+                .join("radar-correlation-reasoning-requests.json")
+                .is_file()
+        );
+        assert!(
+            !state_dir
+                .join("radar-correlation-reasoning-report.json")
+                .exists()
+        );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);

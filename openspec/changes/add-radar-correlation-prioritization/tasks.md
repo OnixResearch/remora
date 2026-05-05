@@ -22,8 +22,8 @@
 
 ## Phase 5: Optional reasoning seam
 
-- [ ] Add bounded reasoning request/response models for classifying top correlated extraction candidates, with typed validation and dry-run artifact support.
-- [ ] Add tests for valid advisory classifications, malformed responses, oversized response fields, disabled reasoning, and provider failure preserving deterministic reports.
+- [x] Add bounded reasoning request/response models for classifying top correlated extraction candidates, with typed validation and dry-run artifact support. ✅ 0h 12m (started: 2026-05-05T13:08:28Z → completed: 2026-05-05T13:20:28Z)
+- [x] Add tests for valid advisory classifications, malformed responses, oversized response fields, disabled reasoning, and provider failure preserving deterministic reports. ✅ 0h 12m (started: 2026-05-05T13:08:28Z → completed: 2026-05-05T13:20:28Z)
 
 ## Phase 6: Operator docs and verification
 

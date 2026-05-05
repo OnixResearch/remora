@@ -359,6 +359,9 @@ fn summarize_typed_response(response: &TypedHermesResponse) -> String {
         TypedHermesResponse::ChangeRequestDescription(response) => response.risk_summary.clone(),
         TypedHermesResponse::ExtractionClassification(response) => response.summary.clone(),
         TypedHermesResponse::TigerstyleFindingClassification(response) => response.summary.clone(),
+        TypedHermesResponse::RadarCorrelationClassification(response) => {
+            response.priority_reason.clone()
+        }
     }
 }
 
