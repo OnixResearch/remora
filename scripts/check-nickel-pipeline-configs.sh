@@ -30,6 +30,21 @@ cargo run -p changebot --quiet -- tigerstyle-radar --config "$ROOT/configs/tiger
 cargo run -p changebot --quiet -- external-analysis --config "$ROOT/configs/external-analysis.json" --state-dir "$ROOT/state/external" >/dev/null
 cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate.json" --output "$ROOT/configs/radar-correlate-lint.json" >/dev/null
 
+echo "[lint] aggregate manifest lint"
+cargo run -p changebot --quiet -- pipeline lint --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-lint-report.json" >/dev/null
+python - "$ROOT" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+report = json.loads((root / "configs" / "pipeline-lint-report.json").read_text())
+assert report["command"] == "pipeline lint", report
+assert report["status"] == "ok", report
+assert report["stage_count"] == 4, report
+assert report["diagnostic_count"] == 0, report
+assert [stage["kind"] for stage in report["stages"]] == [
+    "extraction-radar", "tigerstyle-radar", "external-analysis", "radar-correlate"
+], report
+PY
+
 echo "[negative] contracts reject invalid fixtures"
 expect_nickel_failure() {
   local file=$1

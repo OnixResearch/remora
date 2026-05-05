@@ -474,6 +474,32 @@ struct ConfigLintDiagnostic {
     message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineLintReport {
+    command: String,
+    mode: String,
+    manifest_path: String,
+    status: String,
+    stage_count: u32,
+    diagnostic_count: u32,
+    stages: Vec<ConfigLintReport>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PipelineLintManifest {
+    schema_version: String,
+    config_exports: Vec<PipelineLintManifestExport>,
+    lint_order: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PipelineLintManifestExport {
+    kind: String,
+    field: String,
+    path: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfigLintKind {
     ExtractionRadar,
@@ -489,6 +515,15 @@ impl ConfigLintKind {
             Self::TigerstyleRadar => "tigerstyle-radar",
             Self::ExternalAnalysis => "external-analysis",
             Self::RadarCorrelate => "radar-correlate",
+        }
+    }
+
+    fn nickel_field(self) -> &'static str {
+        match self {
+            Self::ExtractionRadar => "configs.extraction_radar",
+            Self::TigerstyleRadar => "configs.tigerstyle_radar",
+            Self::ExternalAnalysis => "configs.external_analysis",
+            Self::RadarCorrelate => "configs.radar_correlate",
         }
     }
 }
@@ -2354,12 +2389,173 @@ fn radar_correlate_sample_from_options(
 fn run_pipeline(args: &[String]) -> Result<String> {
     match args.first().map(String::as_str) {
         Some("sample") => run_radar_demo(rest_args(args)?),
+        Some("lint") => run_pipeline_lint(rest_args(args)?),
         Some(unknown) => invalid_policy(
             "pipeline.command",
             format!("unsupported pipeline command `{unknown}`"),
         ),
         None => invalid_policy("pipeline.command", "missing pipeline command"),
     }
+}
+
+fn run_pipeline_lint(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let manifest_path = require_path(&options, "--manifest")?;
+    let output_path = options.path_value("--output")?;
+
+    match pipeline_lint_report_from_manifest(&manifest_path) {
+        Ok(report) => {
+            if let Some(path) = &output_path {
+                write_json_file(path, &report)?;
+            }
+            to_json(&report)
+        }
+        Err(boxed) => {
+            let (error, report) = *boxed;
+            if let (Some(path), Some(report)) = (&output_path, &report) {
+                write_json_file(path, report)?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn pipeline_lint_report_from_manifest(
+    manifest_path: &PathBuf,
+) -> std::result::Result<PipelineLintReport, Box<(changebot_core::Error, Option<PipelineLintReport>)>>
+{
+    let manifest: PipelineLintManifest =
+        read_json_file(manifest_path).map_err(|error| Box::new((error, None)))?;
+    let ordered_exports = validate_pipeline_lint_manifest(&manifest).map_err(|error| {
+        let diagnostic = config_lint_diagnostic_from_error(&error);
+        let report = pipeline_lint_report(manifest_path, "error", Vec::new(), vec![diagnostic]);
+        Box::new((error, Some(report)))
+    })?;
+
+    let mut stages = Vec::new();
+    for (kind, path) in ordered_exports {
+        match config_lint_report_for_file(kind, &path) {
+            Ok(stage_report) => stages.push(stage_report),
+            Err(boxed) => {
+                let (error, stage_report) = *boxed;
+                stages.push(stage_report);
+                let diagnostics = stages
+                    .iter()
+                    .flat_map(|stage| stage.diagnostics.iter().cloned())
+                    .collect();
+                let report = pipeline_lint_report(manifest_path, "error", stages, diagnostics);
+                return Err(Box::new((error, Some(report))));
+            }
+        }
+    }
+
+    Ok(pipeline_lint_report(
+        manifest_path,
+        "ok",
+        stages,
+        Vec::new(),
+    ))
+}
+
+fn pipeline_lint_report(
+    manifest_path: &Path,
+    status: &str,
+    stages: Vec<ConfigLintReport>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+) -> PipelineLintReport {
+    PipelineLintReport {
+        command: "pipeline lint".to_owned(),
+        mode: "read-only".to_owned(),
+        manifest_path: manifest_path.display().to_string(),
+        status: status.to_owned(),
+        stage_count: bounded_u32(stages.len()).unwrap_or(u32::MAX),
+        diagnostic_count: bounded_u32(diagnostics.len()).unwrap_or(u32::MAX),
+        stages,
+        diagnostics,
+    }
+}
+
+fn validate_pipeline_lint_manifest(
+    manifest: &PipelineLintManifest,
+) -> Result<Vec<(ConfigLintKind, PathBuf)>> {
+    if manifest.schema_version != "changebot.nickel-pipeline.v1" {
+        return invalid_policy(
+            "pipeline_lint.schema_version",
+            format!(
+                "unsupported pipeline manifest schema `{}`",
+                manifest.schema_version
+            ),
+        );
+    }
+    if manifest.lint_order.is_empty() {
+        return invalid_policy("pipeline_lint.lint_order", "lint order must not be empty");
+    }
+    if manifest.lint_order.len() > 8 {
+        return invalid_policy("pipeline_lint.lint_order", "lint order exceeds 8 stages");
+    }
+    if manifest.config_exports.len() > 8 {
+        return invalid_policy(
+            "pipeline_lint.config_exports",
+            "config exports exceed 8 stages",
+        );
+    }
+
+    let mut seen_exports = BTreeSet::new();
+    for export in &manifest.config_exports {
+        let kind = parse_config_lint_kind(&export.kind)?;
+        if !seen_exports.insert(export.kind.as_str()) {
+            return invalid_policy(
+                "pipeline_lint.config_exports.kind",
+                format!("duplicate pipeline export kind `{}`", export.kind),
+            );
+        }
+        if export.field != kind.nickel_field() {
+            return invalid_policy(
+                "pipeline_lint.config_exports.field",
+                format!(
+                    "pipeline export kind `{}` must use field `{}`",
+                    kind.as_str(),
+                    kind.nickel_field()
+                ),
+            );
+        }
+        if export.path.is_empty() {
+            return invalid_policy(
+                "pipeline_lint.config_exports.path",
+                format!("pipeline export kind `{}` has empty path", kind.as_str()),
+            );
+        }
+    }
+
+    let mut seen_order = BTreeSet::new();
+    let mut ordered = Vec::new();
+    for kind_name in &manifest.lint_order {
+        let kind = parse_config_lint_kind(kind_name)?;
+        if !seen_order.insert(kind_name.as_str()) {
+            return invalid_policy(
+                "pipeline_lint.lint_order.kind",
+                format!("duplicate pipeline lint order kind `{kind_name}`"),
+            );
+        }
+        let export = manifest
+            .config_exports
+            .iter()
+            .find(|export| export.kind == *kind_name)
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "pipeline_lint.lint_order",
+                reason: format!("missing pipeline export for ordered kind `{kind_name}`"),
+            })?;
+        ordered.push((kind, PathBuf::from(&export.path)));
+    }
+
+    if seen_exports != seen_order {
+        return invalid_policy(
+            "pipeline_lint.config_exports",
+            "pipeline config exports must match lint order kinds exactly",
+        );
+    }
+
+    Ok(ordered)
 }
 
 fn run_radar_demo(args: &[String]) -> Result<String> {
@@ -6258,21 +6454,33 @@ fn run_config_lint(args: &[String]) -> Result<String> {
     let input_path = require_path(&options, "--input")?;
     let output_path = options.path_value("--output")?;
     let kind = parse_config_lint_kind(require_string(&options, "--kind")?)?;
-    match lint_config_file(kind, &input_path) {
-        Ok(()) => {
-            let report = config_lint_report(kind, &input_path, "ok", Vec::new())?;
+    match config_lint_report_for_file(kind, &input_path) {
+        Ok(report) => {
             if let Some(path) = &output_path {
                 write_json_file(path, &report)?;
             }
             to_json(&report)
         }
-        Err(error) => {
-            let diagnostics = vec![config_lint_diagnostic_from_error(&error)];
-            let report = config_lint_report(kind, &input_path, "error", diagnostics)?;
+        Err(boxed) => {
+            let (error, report) = *boxed;
             if let Some(path) = &output_path {
                 write_json_file(path, &report)?;
             }
             Err(error)
+        }
+    }
+}
+
+fn config_lint_report_for_file(
+    kind: ConfigLintKind,
+    input_path: &PathBuf,
+) -> std::result::Result<ConfigLintReport, Box<(changebot_core::Error, ConfigLintReport)>> {
+    match lint_config_file(kind, input_path) {
+        Ok(()) => Ok(config_lint_report(kind, input_path, "ok", Vec::new())),
+        Err(error) => {
+            let diagnostics = vec![config_lint_diagnostic_from_error(&error)];
+            let report = config_lint_report(kind, input_path, "error", diagnostics);
+            Err(Box::new((error, report)))
         }
     }
 }
@@ -6282,16 +6490,16 @@ fn config_lint_report(
     input_path: &Path,
     status: &str,
     diagnostics: Vec<ConfigLintDiagnostic>,
-) -> Result<ConfigLintReport> {
-    Ok(ConfigLintReport {
+) -> ConfigLintReport {
+    ConfigLintReport {
         command: "config lint".to_owned(),
         mode: "read-only".to_owned(),
         input_path: input_path.display().to_string(),
         kind: kind.as_str().to_owned(),
         status: status.to_owned(),
-        diagnostic_count: bounded_u32(diagnostics.len())?,
+        diagnostic_count: bounded_u32(diagnostics.len()).unwrap_or(u32::MAX),
         diagnostics,
-    })
+    }
 }
 
 fn config_lint_diagnostic_from_error(error: &changebot_core::Error) -> ConfigLintDiagnostic {
@@ -7256,7 +7464,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -8480,6 +8688,234 @@ mod tests {
             assert!(report.diagnostics.is_empty());
         }
         Ok(())
+    }
+
+    #[test]
+    fn pipeline_lint_accepts_demo_manifest() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-lint-demo-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+            "--run",
+        ]))?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        let report_path = root.join("configs/pipeline-lint-report.json");
+
+        let output = run_cli(&string_args(&[
+            "pipeline",
+            "lint",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
+        ]))?;
+        let stdout_report: PipelineLintReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_lint_report",
+                reason: error.to_string(),
+            }
+        })?;
+        let file_report: PipelineLintReport = read_json_file(&report_path)?;
+        assert_eq!(stdout_report, file_report);
+        assert_eq!(stdout_report.command, "pipeline lint");
+        assert_eq!(stdout_report.status, "ok");
+        assert_eq!(stdout_report.stage_count, 4);
+        assert_eq!(stdout_report.diagnostic_count, 0);
+        assert!(stdout_report.diagnostics.is_empty());
+        assert!(
+            stdout_report
+                .stages
+                .iter()
+                .all(|stage| stage.status == "ok")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_lint_rejects_manifest_order_export_mismatch() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-lint-mismatch-manifest");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("configs")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_lint_manifest_dir",
+                reason: error.to_string(),
+            }
+        })?;
+        let manifest_path = root.join("configs/pipeline-manifest.json");
+        write_json_file(
+            &manifest_path,
+            &serde_json::json!({
+                "schema_version": "changebot.nickel-pipeline.v1",
+                "config_exports": [
+                    { "kind": "extraction-radar", "field": "configs.extraction_radar", "path": root.join("configs/extraction-radar.json") }
+                ],
+                "lint_order": ["extraction-radar", "radar-correlate"]
+            }),
+        )?;
+        let report_path = root.join("configs/pipeline-lint-report.json");
+        let lint_result = run_cli(&string_args(&[
+            "pipeline",
+            "lint",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
+        ]));
+        let Err(error) = lint_result else {
+            return invalid_policy(
+                "test.pipeline_lint_manifest_mismatch",
+                "manifest mismatch unexpectedly passed pipeline lint",
+            );
+        };
+        assert!(error.to_string().contains("missing pipeline export"));
+        let report: PipelineLintReport = read_json_file(&report_path)?;
+        assert_eq!(report.status, "error");
+        assert_eq!(report.stage_count, 0);
+        assert_eq!(report.diagnostic_count, 1);
+        let diagnostic =
+            report
+                .diagnostics
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_lint_manifest_diagnostic",
+                    reason: "expected manifest diagnostic".to_owned(),
+                })?;
+        assert_eq!(diagnostic.field, "pipeline_lint.lint_order");
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_lint_rejects_unsupported_manifest_schema() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-lint-unsupported-schema");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("configs")).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_lint_schema_dir",
+                reason: error.to_string(),
+            }
+        })?;
+        let manifest_path = root.join("configs/pipeline-manifest.json");
+        write_json_file(
+            &manifest_path,
+            &serde_json::json!({
+                "schema_version": "changebot.nickel-pipeline.v0",
+                "config_exports": [],
+                "lint_order": []
+            }),
+        )?;
+        let report_path = root.join("configs/pipeline-lint-report.json");
+        let lint_result = run_cli(&string_args(&[
+            "pipeline",
+            "lint",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
+        ]));
+        let Err(error) = lint_result else {
+            return invalid_policy(
+                "test.pipeline_lint_unsupported_schema",
+                "unsupported schema unexpectedly passed pipeline lint",
+            );
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("unsupported pipeline manifest schema")
+        );
+        let report: PipelineLintReport = read_json_file(&report_path)?;
+        assert_eq!(report.status, "error");
+        assert_eq!(report.stage_count, 0);
+        assert_eq!(report.diagnostic_count, 1);
+        let diagnostic =
+            report
+                .diagnostics
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_lint_schema_diagnostic",
+                    reason: "expected schema diagnostic".to_owned(),
+                })?;
+        assert_eq!(diagnostic.field, "pipeline_lint.schema_version");
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_lint_preserves_stage_diagnostics() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-lint-stage-diagnostic");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+            "--run",
+        ]))?;
+        let radar_config_path = root.join("configs/radar-correlate.json");
+        let mut config: RadarCorrelateConfigFile = read_json_file(&radar_config_path)?;
+        config.extraction_candidates_path = root
+            .join("state/tigerstyle/tigerstyle-findings.json")
+            .display()
+            .to_string();
+        write_json_file(&radar_config_path, &config)?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        let report_path = root.join("configs/pipeline-lint-stage-diagnostic.json");
+
+        let lint_result = run_cli(&string_args(&[
+            "pipeline",
+            "lint",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
+        ]));
+        let Err(error) = lint_result else {
+            return invalid_policy(
+                "test.pipeline_lint_stage_diagnostic",
+                "stage diagnostic unexpectedly passed pipeline lint",
+            );
+        };
+        assert!(error.to_string().contains("artifact kind mismatch"));
+        let report: PipelineLintReport = read_json_file(&report_path)?;
+        assert_eq!(report.status, "error");
+        assert_eq!(report.stage_count, 4);
+        assert_eq!(report.diagnostic_count, 1);
+        let diagnostic =
+            report
+                .diagnostics
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_lint_stage_diagnostic_report",
+                    reason: "expected stage diagnostic".to_owned(),
+                })?;
+        assert_eq!(diagnostic.code, "artifact_kind_mismatch");
+        assert_eq!(
+            diagnostic.field,
+            "radar_correlation.extraction_candidates_path"
+        );
+        assert_eq!(
+            diagnostic.artifact_role.as_deref(),
+            Some("extraction_candidates")
+        );
+        Ok(())
+    }
+
+    fn write_pipeline_lint_test_manifest(root: &Path) -> Result<PathBuf> {
+        let manifest_path = root.join("configs/pipeline-manifest.json");
+        write_json_file(
+            &manifest_path,
+            &serde_json::json!({
+                "schema_version": "changebot.nickel-pipeline.v1",
+                "config_exports": [
+                    { "kind": "extraction-radar", "field": "configs.extraction_radar", "path": root.join("configs/extraction-radar.json") },
+                    { "kind": "tigerstyle-radar", "field": "configs.tigerstyle_radar", "path": root.join("configs/tigerstyle-radar.json") },
+                    { "kind": "external-analysis", "field": "configs.external_analysis", "path": root.join("configs/external-analysis.json") },
+                    { "kind": "radar-correlate", "field": "configs.radar_correlate", "path": root.join("configs/radar-correlate.json") }
+                ],
+                "lint_order": ["extraction-radar", "tigerstyle-radar", "external-analysis", "radar-correlate"]
+            }),
+        )?;
+        Ok(manifest_path)
     }
 
     #[test]
