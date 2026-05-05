@@ -10,9 +10,9 @@
 
 ## Phase 3: Shell adapter and fixtures
 
-- [ ] Add a `changebot-std` Tiger Style adapter that consumes fixture NDJSON and optionally invokes configured `cargo tigerstyle check --output-format json` tooling.
-- [ ] Validate runner metadata, command status, stdout/stderr bounds, parsed finding counts, and backend-unavailable outcomes without leaking raw environment or secrets.
-- [ ] Add fixtures for valid findings, malformed JSON, unknown lint/group values, nonzero tool status, oversized output, and unavailable binary/toolchain.
+- [x] Add a `changebot-std` Tiger Style adapter that consumes fixture NDJSON and optionally invokes configured `cargo tigerstyle check --output-format json` tooling. ✅ 0h 10m (started: 2026-05-05T02:14:31Z → completed: 2026-05-05T02:24:08Z)
+- [x] Validate runner metadata, command status, stdout/stderr bounds, parsed finding counts, and backend-unavailable outcomes without leaking raw environment or secrets. ✅ 0h 10m (started: 2026-05-05T02:14:31Z → completed: 2026-05-05T02:24:08Z)
+- [x] Add fixtures for valid findings, malformed JSON, unknown lint/group values, nonzero tool status, oversized output, and unavailable binary/toolchain. ✅ 0h 10m (started: 2026-05-05T02:14:31Z → completed: 2026-05-05T02:24:08Z)
 
 ## Phase 4: CLI and artifacts
 

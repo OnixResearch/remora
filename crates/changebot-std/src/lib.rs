@@ -7,6 +7,7 @@ pub mod github;
 pub mod publication;
 pub mod reasoning;
 pub mod shell;
+pub mod tigerstyle_scanner;
 
 #[cfg(test)]
 mod test_support;
@@ -19,6 +20,7 @@ pub use forgejo::*;
 pub use publication::*;
 pub use reasoning::*;
 pub use shell::*;
+pub use tigerstyle_scanner::*;
 
 pub fn run() -> changebot_core::error::Result<String> {
     Ok(changebot_core::startup_message().to_owned())
