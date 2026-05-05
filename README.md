@@ -122,12 +122,10 @@ cat > /tmp/tigerstyle-radar-config.json <<'JSON'
   "command_args": ["cargo", "tigerstyle", "check", "--output-format", "json"],
   "tool_version": null,
   "policy": {
-    "profile": "boundary-first",
-    "fail_on_error_count": 1,
-    "fail_on_warning_count": 32,
-    "fail_on_tool_failure": true,
-    "max_repositories": 1,
-    "max_findings_per_repository": 256
+    "profile": "BoundaryFirst",
+    "max_error_findings": 1,
+    "max_warning_findings": 32,
+    "fail_on_tool_failure": true
   },
   "bounds": null,
   "reasoning_bounds": null
@@ -141,8 +139,8 @@ changebot tigerstyle-radar \
 ```
 
 Use `fixture_path` for saved NDJSON from `../tigerstyle/` experiments or tests;
-otherwise `command_args` runs from `repository_root`. Supported rollout profiles
-are `smoke`, `boundary-first`, `inventory-only`, and `hard-gate`; alert status
+otherwise `command_args` runs from `repository_root`. Supported rollout profile
+JSON values are `Smoke`, `BoundaryFirst`, `InventoryOnly`, and `HardGate`; alert status
 comes only from explicit threshold policy, not ambient tool defaults. The command
 writes fixed artifacts under `--state-dir`: `tigerstyle-radar-input.json`,
 `tigerstyle-findings.json`, `tigerstyle-report.json`,

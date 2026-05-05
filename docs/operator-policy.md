@@ -199,21 +199,19 @@ state. The config records an explicit rollout policy:
   "command_args": ["cargo", "tigerstyle", "check", "--output-format", "json"],
   "tool_version": null,
   "policy": {
-    "profile": "boundary-first",
-    "fail_on_error_count": 1,
-    "fail_on_warning_count": 32,
-    "fail_on_tool_failure": true,
-    "max_repositories": 1,
-    "max_findings_per_repository": 256
+    "profile": "BoundaryFirst",
+    "max_error_findings": 1,
+    "max_warning_findings": 32,
+    "fail_on_tool_failure": true
   },
   "bounds": null,
   "reasoning_bounds": null
 }
 ```
 
-Allowed profiles are `smoke`, `boundary-first`, `inventory-only`, and
-`hard-gate`. Treat `smoke` and `inventory-only` as discovery/reporting modes,
-`boundary-first` as the default hardening triage profile, and `hard-gate` only as
+Allowed profile JSON values are `Smoke`, `BoundaryFirst`, `InventoryOnly`, and
+`HardGate`. Treat `Smoke` and `InventoryOnly` as discovery/reporting modes,
+`BoundaryFirst` as the default hardening triage profile, and `HardGate` only as
 an explicit CI/operator gate after scanner stability is proven. The alert status
 in `tigerstyle-report.json` and `tigerstyle-dashboard.json` is derived from the
 explicit threshold policy plus runner status; cron should route on stable counts
