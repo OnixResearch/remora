@@ -2392,8 +2392,19 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
             &fail_on_selectors,
             operator_status.clone(),
         )
-        .map_err(|_pre_run_error| summary_error)?,
+        .or_else(|_pre_run_error| {
+            review_schedule_operator_only_status_report(
+                &state_dir,
+                &fail_on_selectors,
+                operator_status.clone(),
+            )
+        })
+        .map_err(|_operator_only_error| summary_error)?,
     };
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "review_schedule.status.state_dir",
+        reason: error.to_string(),
+    })?;
     let last_status = review_schedule_last_status_report(&status, &fail_on_selectors)?;
     let last_status_path = state_dir.join(REVIEW_SCHEDULE_LAST_STATUS_FILE);
     write_json_file(&last_status_path, &last_status)?;
@@ -2578,6 +2589,55 @@ fn review_schedule_pre_run_failure_status_report(
     })
 }
 
+fn review_schedule_operator_only_status_report(
+    state_dir: &Path,
+    fail_on_selectors: &[ReviewScheduleFailOnSelector],
+    operator_status: OperatorStatusSummary,
+) -> Result<ReviewScheduleStatusReport> {
+    let mut status = ReviewScheduleStatusReport {
+        command: "review-schedule status".to_owned(),
+        state_dir: state_dir.display().to_string(),
+        health: String::new(),
+        alerting: false,
+        fail_on_selector_count: bounded_u32(fail_on_selectors.len())?,
+        latest_schedule_report_path: String::new(),
+        latest_rollup_report_path: String::new(),
+        mode: "operator-only".to_owned(),
+        run_count: 0,
+        planned_count: 0,
+        ok_count: 0,
+        failed_count: 0,
+        skipped_count: 0,
+        pre_run_failure_count: 0,
+        failure_code_counts: Vec::new(),
+        dashboard_count: 0,
+        finding_count: 0,
+        posted_comment_count: 0,
+        total_anchor_count: 0,
+        operator_status,
+    };
+    status.alerting = fail_on_selectors
+        .iter()
+        .any(|selector| review_schedule_status_selector_matches(&status, *selector));
+    status.health = review_schedule_operator_only_status_health(&status);
+    Ok(status)
+}
+
+fn review_schedule_operator_only_status_health(status: &ReviewScheduleStatusReport) -> String {
+    if status.alerting {
+        return "alert".to_owned();
+    }
+    if status.operator_status.missing_receipts
+        || status.operator_status.unverified_delegated_work
+        || status.operator_status.dirty_after_mutation
+        || status.operator_status.budget_exceeded_mutation_attempt
+        || status.operator_status.verification_status != "success"
+    {
+        return "degraded".to_owned();
+    }
+    "ok".to_owned()
+}
+
 fn review_schedule_status_text(status: &ReviewScheduleStatusReport) -> String {
     format!(
         "review-schedule status: health={health} alerting={alerting} runs={runs} ok={ok} failed={failed} planned={planned} skipped={skipped} pre_run_failures={pre_run_failures} failure_codes={failure_codes} dashboards={dashboards} findings={findings} comments={comments} anchors={anchors} dirty_state={dirty_state} verification={verification} commit={commit} push={push} next_step={next_step} latest_rollup={rollup}\n",
@@ -2751,6 +2811,8 @@ fn operator_status_summary(state_dir: &Path) -> Result<OperatorStatusSummary> {
         "checkpoint before more mutation because budget policy is blocked"
     } else if !verification_success {
         "run verification because no successful verification receipt exists"
+    } else if stint.repository.active_openspec_changes.is_empty() {
+        "select the next OpenSpec change because operator receipts are healthy and no active queue exists"
     } else {
         "continue the active OpenSpec queue because operator receipts are healthy"
     };
@@ -6614,6 +6676,141 @@ mod tests {
             })
         ));
         let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_status_reports_operator_only_without_schedule_state() -> Result<()> {
+        let schedule_state_dir =
+            std::env::temp_dir().join("changebot-cli-review-schedule-operator-only-status");
+        let operator_state_dir = std::env::temp_dir().join("changebot-cli-operator-only-source");
+        let input_path = std::env::temp_dir().join("changebot-cli-operator-only-input.json");
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        let _ = fs::remove_file(&input_path);
+        let mut stint = sample_operator_stint(DirtyState::Clean, BudgetDecision::Continue);
+        stint.repository.active_openspec_changes.clear();
+        fs::write(&input_path, to_json(&stint)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.operator_only_input",
+                reason: error.to_string(),
+            }
+        })?;
+        let _ = run_cli(&string_args(&[
+            "operator-stint",
+            "--input",
+            &input_path.display().to_string(),
+            "--state-dir",
+            &operator_state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let output = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--operator-state-dir",
+            &operator_state_dir.display().to_string(),
+        ]))?;
+        let status: ReviewScheduleStatusReport =
+            serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.operator_only_status_output",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(status.mode, "operator-only");
+        assert_eq!(status.health, "ok");
+        assert_eq!(status.run_count, 0);
+        assert_eq!(status.operator_status.active_openspec_queue.len(), 0);
+        assert!(
+            status
+                .operator_status
+                .next_step
+                .contains("no active queue exists")
+        );
+        assert!(
+            schedule_state_dir
+                .join(REVIEW_SCHEDULE_LAST_STATUS_FILE)
+                .is_file()
+        );
+        let fail_on = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--operator-state-dir",
+            &operator_state_dir.display().to_string(),
+            "--fail-on",
+            "missing_receipts",
+        ]))?;
+        let fail_on_status: ReviewScheduleStatusReport =
+            serde_json::from_str(&fail_on).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.operator_only_fail_on_output",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert!(!fail_on_status.alerting);
+        let _ = fs::remove_file(&input_path);
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn review_schedule_status_operator_only_fail_on_missing_receipts() -> Result<()> {
+        let schedule_state_dir =
+            std::env::temp_dir().join("changebot-cli-review-schedule-operator-only-fail-on");
+        let operator_state_dir =
+            std::env::temp_dir().join("changebot-cli-operator-only-fail-on-source");
+        let input_path =
+            std::env::temp_dir().join("changebot-cli-operator-only-fail-on-input.json");
+        let _ = fs::remove_dir_all(&schedule_state_dir);
+        let _ = fs::remove_dir_all(&operator_state_dir);
+        let _ = fs::remove_file(&input_path);
+        let mut stint = sample_operator_stint(DirtyState::Clean, BudgetDecision::Continue);
+        stint.receipts.clear();
+        stint.verified_commit = None;
+        fs::write(&input_path, to_json(&stint)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.operator_only_missing_receipts_input",
+                reason: error.to_string(),
+            }
+        })?;
+        let _ = run_cli(&string_args(&[
+            "operator-stint",
+            "--input",
+            &input_path.display().to_string(),
+            "--state-dir",
+            &operator_state_dir.display().to_string(),
+            "--dry-run",
+        ]))?;
+        let fail_on = run_cli(&string_args(&[
+            "review-schedule",
+            "status",
+            "--state-dir",
+            &schedule_state_dir.display().to_string(),
+            "--operator-state-dir",
+            &operator_state_dir.display().to_string(),
+            "--fail-on",
+            "missing_receipts",
+        ]));
+        assert!(matches!(
+            fail_on,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "review_schedule.status.fail_on",
+                ..
+            })
+        ));
+        assert!(
+            schedule_state_dir
+                .join(REVIEW_SCHEDULE_LAST_STATUS_FILE)
+                .is_file()
+        );
         let _ = fs::remove_file(&input_path);
         let _ = fs::remove_dir_all(&schedule_state_dir);
         let _ = fs::remove_dir_all(&operator_state_dir);
