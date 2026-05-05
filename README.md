@@ -108,6 +108,51 @@ as normalized spans, selected-text digests, backend provenance, no-mutation
 evidence, and artifact validation; Changebot core keeps owned deterministic
 models rather than depending on Vericoder runtime crates.
 
+Tiger Style quality radar runs turn `cargo tigerstyle check --output-format json`
+(or fixture-compatible NDJSON) into bounded, report-only policy dashboards:
+```bash
+cat > /tmp/tigerstyle-radar-config.json <<'JSON'
+{
+  "repository_root": "/path/to/repo",
+  "fixture_path": null,
+  "command_args": ["cargo", "tigerstyle", "check", "--output-format", "json"],
+  "tool_version": null,
+  "policy": {
+    "profile": "boundary-first",
+    "fail_on_error_count": 1,
+    "fail_on_warning_count": 32,
+    "fail_on_tool_failure": true,
+    "max_repositories": 1,
+    "max_findings_per_repository": 256
+  },
+  "bounds": null,
+  "reasoning_bounds": null
+}
+JSON
+
+changebot tigerstyle-radar \
+  --config /tmp/tigerstyle-radar-config.json \
+  --state-dir /var/lib/changebot/tigerstyle-radar/project \
+  --hermes-dry-run
+```
+
+Use `fixture_path` for saved NDJSON from `../tigerstyle/` experiments or tests;
+otherwise `command_args` runs from `repository_root`. Supported rollout profiles
+are `smoke`, `boundary-first`, `inventory-only`, and `hard-gate`; alert status
+comes only from explicit threshold policy, not ambient tool defaults. The command
+writes fixed artifacts under `--state-dir`: `tigerstyle-radar-input.json`,
+`tigerstyle-findings.json`, `tigerstyle-report.json`,
+`tigerstyle-dashboard.json`, `tigerstyle-reasoning-requests.json`, and optional
+`tigerstyle-reasoning-report.json` when `--hermes-dry-run` or `--hermes-execute`
+is selected. The dashboard is intended for cron/operator routing and includes
+bounded counts by severity, lint, group, crate, file, fixability, rollout
+profile, runner status, and truncation state without raw stdout/stderr,
+provider payloads, environment variables, credentials, or unbounded snippets.
+Tiger Style radar is no-mutation: it does not apply fixes, edit source files,
+create suppressions, publish forge comments, or write outside the explicit state
+directory. Treat `../tigerstyle/` as a tool/reference checkout; Changebot core
+owns normalized deterministic models and does not depend on Tiger Style crates.
+
 Code-review runs can be fetched from Forgejo/Gitea or GitHub and then planned from the
 resulting bounded `CodeReviewInput` JSON file:
 

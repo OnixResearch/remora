@@ -51,6 +51,11 @@ changebot extraction-radar \
   --state-dir <per-run-state-dir> \
   --hermes-dry-run
 
+changebot tigerstyle-radar \
+  --config <tigerstyle-radar-config.json> \
+  --state-dir <per-run-state-dir> \
+  --hermes-dry-run
+
 changebot report --plan <plan.json>
 ```
 
@@ -104,6 +109,50 @@ is selected. Treat `../vericoder-mvp` as a reference for normalized spans,
 selected-text digests, backend provenance, and no-mutation artifact validation;
 Changebot core keeps owned deterministic models and must not depend on Vericoder
 runtime crates without a future shared-boundary OpenSpec.
+
+Use `changebot tigerstyle-radar` when an operator wants a report-only Tiger Style
+quality-policy lane for an explicit repository. The command can consume saved
+fixture-compatible NDJSON from `../tigerstyle/` experiments via `fixture_path`, or
+run an installed Cargo subcommand from `repository_root` with explicit
+`command_args` such as `["cargo", "tigerstyle", "check", "--output-format", "json"]`.
+If no command is supplied, operators should install/wire the Tiger Style cargo
+subcommand in the scheduler environment rather than relying on ambient checkout
+state. The config records an explicit rollout policy:
+
+```json
+{
+  "repository_root": "/path/to/repo",
+  "fixture_path": null,
+  "command_args": ["cargo", "tigerstyle", "check", "--output-format", "json"],
+  "tool_version": null,
+  "policy": {
+    "profile": "boundary-first",
+    "fail_on_error_count": 1,
+    "fail_on_warning_count": 32,
+    "fail_on_tool_failure": true,
+    "max_repositories": 1,
+    "max_findings_per_repository": 256
+  },
+  "bounds": null,
+  "reasoning_bounds": null
+}
+```
+
+Allowed profiles are `smoke`, `boundary-first`, `inventory-only`, and
+`hard-gate`. Treat `smoke` and `inventory-only` as discovery/reporting modes,
+`boundary-first` as the default hardening triage profile, and `hard-gate` only as
+an explicit CI/operator gate after scanner stability is proven. The alert status
+in `tigerstyle-report.json` and `tigerstyle-dashboard.json` is derived from the
+explicit threshold policy plus runner status; cron should route on stable counts
+and alert status rather than raw scanner text. Fixed artifacts are written only
+under `--state-dir`: `tigerstyle-radar-input.json`, `tigerstyle-findings.json`,
+`tigerstyle-report.json`, `tigerstyle-dashboard.json`,
+`tigerstyle-reasoning-requests.json`, and optional
+`tigerstyle-reasoning-report.json` when reasoning is explicitly requested.
+Reasoning receives bounded finding summaries only and remains advisory; it must
+not receive raw source, raw stdout/stderr, environment variables, credentials, or
+provider payloads. Tiger Style radar must not apply fixes, edit files, create
+suppressions, publish forge comments, or write outside the state directory.
 
 Use `changebot review-fetch` to retrieve Forgejo/Gitea or GitHub review inputs through the
 bounded shell before planning a review. It requires `--config`,

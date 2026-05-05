@@ -27,6 +27,6 @@
 
 ## Phase 6: Operator docs and verification
 
-- [ ] Document how operators wire `../tigerstyle/` or an installed cargo subcommand, choose rollout profiles, and interpret report/dashboard artifacts.
-- [ ] Run focused package tests, workspace check, clippy, nextest where applicable, strict OpenSpec validation, and `git diff --check`.
-- [ ] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence.
+- [x] Document how operators wire `../tigerstyle/` or an installed cargo subcommand, choose rollout profiles, and interpret report/dashboard artifacts. ✅ 0h 12m (started: 2026-05-05T11:58:46Z → completed: 2026-05-05T12:10:46Z)
+- [x] Run focused package tests, workspace check, clippy, nextest where applicable, strict OpenSpec validation, and `git diff --check`. ✅ 0h 12m (started: 2026-05-05T11:58:46Z → completed: 2026-05-05T12:10:46Z)
+- [x] Archive this change after implementation and verification, preserving canonical spec content and artifact evidence. ✅ 0h 12m (started: 2026-05-05T11:58:46Z → completed: 2026-05-05T12:10:46Z)
