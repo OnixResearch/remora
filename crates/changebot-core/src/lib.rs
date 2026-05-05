@@ -8,6 +8,7 @@ pub mod error;
 pub mod extraction;
 pub mod hermes;
 pub mod planning;
+pub mod radar_correlation;
 pub mod review;
 pub mod tigerstyle_quality;
 
@@ -17,6 +18,7 @@ pub use error::{Error, Result};
 pub use extraction::*;
 pub use hermes::*;
 pub use planning::*;
+pub use radar_correlation::*;
 pub use review::*;
 pub use tigerstyle_quality::*;
 

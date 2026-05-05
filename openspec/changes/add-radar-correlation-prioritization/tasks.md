@@ -4,9 +4,9 @@
 
 ## Phase 2: Core correlation model
 
-- [ ] Add bounded correlation input, overlap evidence, score-component, prioritized report, dashboard, and validation models in `changebot-core`.
-- [ ] Add deterministic span-overlap/ranking helpers with stable tie-breaking, severity/group weighting, quality score caps, and structured unmatched-artifact diagnostics.
-- [ ] Add invalid-path and bound-exhaustion tests for duplicate candidate IDs, oversized paths/messages, too many overlaps, schema mismatch markers, and empty/no-overlap runs.
+- [x] Add bounded correlation input, overlap evidence, score-component, prioritized report, dashboard, and validation models in `changebot-core`. ✅ 0h 20m (started: 2026-05-05T12:27:22Z → completed: 2026-05-05T12:47:22Z)
+- [x] Add deterministic span-overlap/ranking helpers with stable tie-breaking, severity/group weighting, quality score caps, and structured unmatched-artifact diagnostics. ✅ 0h 20m (started: 2026-05-05T12:27:22Z → completed: 2026-05-05T12:47:22Z)
+- [x] Add invalid-path and bound-exhaustion tests for duplicate candidate IDs, oversized paths/messages, too many overlaps, schema mismatch markers, and empty/no-overlap runs. ✅ 0h 20m (started: 2026-05-05T12:27:22Z → completed: 2026-05-05T12:47:22Z)
 
 ## Phase 3: Shell artifact adapter and fixtures
 
