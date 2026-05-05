@@ -5,16 +5,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
     BranchName, BudgetDecision, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan,
-    DelegationReceipt, DirtyState, Effect, ExternalAnalysisBounds, ExtractionCandidate,
-    ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport, ForgeCapabilities,
-    ForgeKind, HermesRequest, OperatorBounds, OperatorStint, ParentVerificationStatus,
-    PlanningInput, PostRunReviewSummary, PublicationMode, RadarCorrelationBounds,
-    RadarCorrelationOverlap, RadarCorrelationPolicy, RadarCorrelationReport, ReceiptStatus,
-    RepositoryRef, Result, ReviewCommentDraft, ReviewInlineSide, ReviewPatchDraft, ReviewPolicy,
-    ReviewSummaryDraft, RunBounds, SideEffectKind, SideEffectReceipt, StintOutcome,
-    TigerstyleAlertStatus, TigerstyleFinding, TigerstyleQualityReport, TigerstyleRadarBounds,
-    TigerstyleRolloutProfile, TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy,
-    VerifiedCommitReceipt, plan_code_review_run, plan_update_run,
+    DelegationReceipt, DirtyState, Effect, ExternalAnalysisArtifact, ExternalAnalysisBounds,
+    ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
+    ForgeCapabilities, ForgeKind, HermesRequest, OperatorBounds, OperatorStint,
+    ParentVerificationStatus, PlanningInput, PostRunReviewSummary, PublicationMode,
+    RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
+    RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
+    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    SideEffectKind, SideEffectReceipt, StintOutcome, TigerstyleAlertStatus, TigerstyleFinding,
+    TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleRolloutProfile,
+    TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
+    plan_code_review_run, plan_update_run,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -174,6 +175,7 @@ struct ExtractionRadarInputArtifact {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExtractionCandidatesArtifact {
+    schema_version: String,
     command: String,
     candidate_count: u32,
     excluded_count: u32,
@@ -244,6 +246,7 @@ struct TigerstyleRadarInputArtifact {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TigerstyleFindingsArtifact {
+    schema_version: String,
     command: String,
     finding_count: u32,
     findings: Vec<TigerstyleFinding>,
@@ -1814,6 +1817,7 @@ fn extraction_candidates_artifact(
     report: &ExtractionRadarReport,
 ) -> Result<ExtractionCandidatesArtifact> {
     Ok(ExtractionCandidatesArtifact {
+        schema_version: "changebot.extraction-candidates.v1".to_owned(),
         command: "extraction-radar".to_owned(),
         candidate_count: bounded_u32(report.candidates.len())?,
         excluded_count: bounded_u32(report.excluded_candidates.len())?,
@@ -2150,6 +2154,7 @@ fn tigerstyle_findings_artifact(
     report: &TigerstyleQualityReport,
 ) -> Result<TigerstyleFindingsArtifact> {
     Ok(TigerstyleFindingsArtifact {
+        schema_version: "changebot.tigerstyle-findings.v1".to_owned(),
         command: "tigerstyle-radar".to_owned(),
         finding_count: bounded_u32(report.findings.len())?,
         findings: report.findings.clone(),
@@ -6272,20 +6277,24 @@ fn lint_config_file(kind: ConfigLintKind, input_path: &PathBuf) -> Result<()> {
     match kind {
         ConfigLintKind::ExtractionRadar => {
             let config: ExtractionRadarConfigFile = read_json_file(input_path)?;
-            validate_extraction_radar_config(&config)
+            validate_extraction_radar_config(&config)?;
+            lint_extraction_radar_artifacts(&config)
         }
         ConfigLintKind::TigerstyleRadar => {
             validate_no_stale_tigerstyle_policy_keys(input_path)?;
             let config: TigerstyleRadarConfigFile = read_json_file(input_path)?;
-            validate_tigerstyle_radar_config(&config)
+            validate_tigerstyle_radar_config(&config)?;
+            lint_tigerstyle_radar_artifacts(&config)
         }
         ConfigLintKind::ExternalAnalysis => {
             let config: ExternalAnalysisConfigFile = read_json_file(input_path)?;
-            validate_external_analysis_config(config)
+            validate_external_analysis_config(config.clone())?;
+            lint_external_analysis_artifacts(config)
         }
         ConfigLintKind::RadarCorrelate => {
             let config: RadarCorrelateConfigFile = read_json_file(input_path)?;
-            validate_radar_correlate_config(config)
+            validate_radar_correlate_config(config.clone())?;
+            lint_radar_correlate_artifacts(config)
         }
     }
 }
@@ -6343,6 +6352,204 @@ fn validate_radar_correlate_config(config: RadarCorrelateConfigFile) -> Result<(
         );
     }
     Ok(())
+}
+
+fn lint_extraction_radar_artifacts(config: &ExtractionRadarConfigFile) -> Result<()> {
+    let bounds = config
+        .bounds
+        .unwrap_or_else(ExtractionRadarBounds::conservative_default);
+    read_extraction_scanner_report(Path::new(&config.scanner_output_path), bounds)?;
+    Ok(())
+}
+
+fn lint_tigerstyle_radar_artifacts(config: &TigerstyleRadarConfigFile) -> Result<()> {
+    validate_existing_path(
+        Path::new(&config.repository_root),
+        u64::MAX,
+        "tigerstyle_radar.repository_root",
+    )?;
+    if let Some(fixture_path) = &config.fixture_path {
+        let bounds = config
+            .bounds
+            .unwrap_or_else(TigerstyleRadarBounds::conservative_default);
+        let policy = config
+            .policy
+            .clone()
+            .unwrap_or_else(TigerstyleThresholdPolicy::smoke);
+        read_tigerstyle_fixture_report(Path::new(fixture_path), policy, bounds)?;
+    }
+    Ok(())
+}
+
+fn lint_external_analysis_artifacts(config: ExternalAnalysisConfigFile) -> Result<()> {
+    let artifacts_config = external_analysis_artifacts_config(config)?;
+    import_external_analysis_artifacts(&artifacts_config)?;
+    Ok(())
+}
+
+fn lint_radar_correlate_artifacts(config: RadarCorrelateConfigFile) -> Result<()> {
+    let artifacts_config = radar_correlation_artifacts_config(config)?;
+    validate_artifact_envelope(
+        &artifacts_config.extraction_candidates_path,
+        artifacts_config.max_artifact_bytes,
+        "radar_correlation.extraction_candidates_path",
+        Some("changebot.extraction-candidates.v1"),
+        Some("extraction-radar"),
+    )?;
+    for source in &artifacts_config.tigerstyle_findings {
+        validate_artifact_envelope(
+            &source.path,
+            artifacts_config.max_artifact_bytes,
+            "radar_correlation.tigerstyle.path",
+            Some("changebot.tigerstyle-findings.v1"),
+            Some("tigerstyle-radar"),
+        )?;
+    }
+    for source in &artifacts_config.external_analysis {
+        lint_radar_external_analysis_source(&source.path, &artifacts_config)?;
+    }
+    Ok(())
+}
+
+fn lint_radar_external_analysis_source(
+    path: &Path,
+    config: &RadarCorrelationArtifactsConfig,
+) -> Result<()> {
+    match lint_one_external_analysis_artifact(
+        path,
+        config.max_artifact_bytes,
+        config.external_analysis_bounds,
+        "radar_correlation.external_analysis.path",
+    ) {
+        Ok(()) => Ok(()),
+        Err(direct_error) => {
+            let report_path = PathBuf::from(path);
+            let report: ExternalAnalysisArtifactsReport = read_json_file(&report_path)?;
+            if report.command != "external-analysis" {
+                return Err(direct_error);
+            }
+            report.input.bounds.validate()?;
+            if report.input.artifact_paths.is_empty() {
+                return invalid_policy(
+                    "radar_correlation.external_analysis.report_artifact_paths",
+                    "external-analysis import report lists no artifact paths",
+                );
+            }
+            if report.input.artifact_count != bounded_u32(report.input.artifact_paths.len())? {
+                return invalid_policy(
+                    "radar_correlation.external_analysis.report_artifact_count",
+                    "declared artifact count does not match artifact paths",
+                );
+            }
+            for artifact_path in &report.input.artifact_paths {
+                let resolved = resolve_report_artifact_path(path, artifact_path);
+                lint_one_external_analysis_artifact(
+                    &resolved,
+                    config.max_artifact_bytes,
+                    config.external_analysis_bounds,
+                    "radar_correlation.external_analysis.report_artifact_path",
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn lint_one_external_analysis_artifact(
+    path: &Path,
+    max_bytes: u32,
+    bounds: ExternalAnalysisBounds,
+    field: &'static str,
+) -> Result<()> {
+    validate_artifact_envelope(
+        path,
+        max_bytes,
+        field,
+        Some("changebot.external-analysis.v1"),
+        None,
+    )?;
+    let artifact: ExternalAnalysisArtifact = read_json_file(&PathBuf::from(path))?;
+    artifact.validate(bounds)?;
+    Ok(())
+}
+
+fn validate_artifact_envelope(
+    path: &Path,
+    max_bytes: u32,
+    field: &'static str,
+    expected_schema: Option<&str>,
+    expected_command: Option<&str>,
+) -> Result<()> {
+    validate_existing_file(path, u64::from(max_bytes), field)?;
+    let value: serde_json::Value = read_json_file(&PathBuf::from(path))?;
+    if let Some(schema) = expected_schema {
+        let actual = value
+            .get("schema_version")
+            .and_then(serde_json::Value::as_str);
+        if actual != Some(schema) {
+            return invalid_policy(
+                field,
+                format!(
+                    "artifact kind mismatch at `{}`: expected schema `{schema}`",
+                    path.display()
+                ),
+            );
+        }
+    }
+    if let Some(command) = expected_command {
+        let actual = value.get("command").and_then(serde_json::Value::as_str);
+        if actual != Some(command) {
+            return invalid_policy(
+                field,
+                format!(
+                    "artifact kind mismatch at `{}`: expected command `{command}`",
+                    path.display()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn validate_existing_path(path: &Path, max_bytes: u64, field: &'static str) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return invalid_policy(field, "path is empty");
+    }
+    let metadata = fs::metadata(path).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field,
+        reason: format!("path unavailable `{}`: {error}", path.display()),
+    })?;
+    if metadata.is_file() && metadata.len() > max_bytes {
+        return Err(changebot_core::Error::BoundExceeded {
+            field,
+            actual: u32::MAX,
+            max: u32::try_from(max_bytes).unwrap_or(u32::MAX),
+        });
+    }
+    Ok(())
+}
+
+fn validate_existing_file(path: &Path, max_bytes: u64, field: &'static str) -> Result<()> {
+    validate_existing_path(path, max_bytes, field)?;
+    let metadata = fs::metadata(path).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field,
+        reason: format!("path unavailable `{}`: {error}", path.display()),
+    })?;
+    if !metadata.is_file() {
+        return invalid_policy(field, format!("expected file `{}`", path.display()));
+    }
+    Ok(())
+}
+
+fn resolve_report_artifact_path(report_path: &Path, artifact_path: &str) -> PathBuf {
+    let path = PathBuf::from(artifact_path);
+    if path.is_absolute() {
+        return path;
+    }
+    report_path
+        .parent()
+        .map(|parent| parent.join(&path))
+        .unwrap_or(path)
 }
 
 fn validate_no_stale_tigerstyle_policy_keys(input_path: &PathBuf) -> Result<()> {
@@ -8126,6 +8333,7 @@ mod tests {
             "radar-demo",
             "--output-dir",
             &root.display().to_string(),
+            "--run",
         ]))?;
 
         for (kind, path) in [
@@ -8203,6 +8411,45 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("stale Tiger Style policy field"));
         assert!(message.contains("max_error_findings"));
+        Ok(())
+    }
+
+    #[test]
+    fn config_lint_rejects_radar_artifact_kind_mismatch() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-config-lint-mismatch-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+            "--run",
+        ]))?;
+
+        let radar_config_path = root.join("configs/radar-correlate.json");
+        let mut config: RadarCorrelateConfigFile = read_json_file(&radar_config_path)?;
+        config.extraction_candidates_path = root
+            .join("state/tigerstyle/tigerstyle-findings.json")
+            .display()
+            .to_string();
+        write_json_file(&radar_config_path, &config)?;
+
+        let lint_result = run_cli(&string_args(&[
+            "config",
+            "lint",
+            "--kind",
+            "radar-correlate",
+            "--input",
+            &radar_config_path.display().to_string(),
+        ]));
+        let Err(error) = lint_result else {
+            return invalid_policy(
+                "test.config_lint_artifact_kind_mismatch",
+                "mismatched radar artifact unexpectedly passed lint",
+            );
+        };
+        let message = error.to_string();
+        assert!(message.contains("artifact kind mismatch"));
+        assert!(message.contains("changebot.extraction-candidates.v1"));
         Ok(())
     }
 

@@ -305,12 +305,17 @@ changebot config lint --kind radar-correlate --input /var/lib/changebot/radar-co
 ```
 
 Linting is read-only: it uses the same typed Rust deserialization, bounds, and
-policy validators as the runtime paths, returns bounded JSON on success, and
-fails closed on stale Tiger Style keys such as `fail_on_error_count` /
-`fail_on_warning_count` without running scanners, tools, reasoning backends, or
-correlation. Operators can then tune the generated policy/bounds fields before
-running `changebot radar-correlate --config ...`, or write the same shape by
-hand:
+policy validators as the runtime paths, then reads only artifact paths explicitly
+named by the selected config to catch missing files and handoff-kind mismatches.
+`radar-correlate` lint requires `changebot.extraction-candidates.v1` extraction
+artifacts, `changebot.tigerstyle-findings.v1` Tiger Style artifacts, and either
+validated `changebot.external-analysis.v1` artifacts or valid
+`external-analysis-report.json` summaries whose listed normalized artifacts also
+validate. It returns bounded JSON on success and fails closed on stale Tiger
+Style keys such as `fail_on_error_count` / `fail_on_warning_count` without
+running scanners, tools, reasoning backends, or correlation. Operators can then
+tune the generated policy/bounds fields before running `changebot radar-correlate
+--config ...`, or write the same shape by hand:
 
 ```json
 {
