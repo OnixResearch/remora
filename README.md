@@ -170,6 +170,12 @@ cat > /tmp/radar-correlation-config.json <<'JSON'
       "path": "/var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json"
     }
   ],
+  "external_analysis": [
+    {
+      "path": "/var/lib/changebot/external/vericoder-trajectory/changebot-external-analysis.json"
+    }
+  ],
+  "external_analysis_bounds": null,
   "policy": {
     "severity_error_weight": 900,
     "severity_warning_weight": 300,
@@ -192,11 +198,13 @@ changebot radar-correlate \
 ```
 
 `radar-correlate` reads existing source artifacts only: extraction candidates
-from `extraction-candidates.json` and Tiger Style findings from one or more
-`tigerstyle-findings.json` files. It does not re-run clone scanners, run Tiger
-Style, inspect raw source trees, rewrite files, publish forge comments, or mutate
-source radar artifacts. The deterministic report ranks extraction candidates by
-clone evidence plus overlapping Tiger Style findings, with policy weights for
+from `extraction-candidates.json`, Tiger Style findings from one or more
+`tigerstyle-findings.json` files, and optional bounded
+`changebot.external-analysis.v1` artifacts from tools such as Vericoder. It does
+not re-run clone scanners, run Tiger Style, invoke Vericoder, inspect raw source
+trees, rewrite files, publish forge comments, or mutate source radar artifacts.
+The deterministic report ranks extraction candidates by clone evidence plus
+overlapping Tiger Style findings, with policy weights for
 error severity, warning severity, repeated lint IDs, repeated groups, and
 cross-repository evidence; `high_priority_threshold` controls dashboard high-
 priority counts. Fixed artifacts are written only under `--state-dir`:
@@ -209,7 +217,10 @@ summarizes accepted source artifacts, extraction candidates, Tiger Style finding
 overlaps, correlated candidates, unmatched findings, diagnostics by reason code,
 top candidate IDs, and high-priority counts without raw scanner payloads,
 stdout/stderr, credentials, environment variables, or unbounded source snippets.
-Advisory reasoning classifies top correlated candidates only after deterministic
+`radar-correlation-report.json` includes bounded report-only external
+correlations by normalized repository/file span, selected-text digest, and source
+artifact IDs; those imported observations do not create branches/comments,
+mutate repositories, or override gate status. Advisory reasoning classifies top correlated candidates only after deterministic
 ranking; provider failures preserve deterministic artifacts and never change the
 ranked report.
 

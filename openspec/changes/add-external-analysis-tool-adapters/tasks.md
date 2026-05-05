@@ -17,11 +17,11 @@
 
 ## Phase 4: Correlation and operator visibility
 
-- [ ] Allow extraction-radar / Tiger Style / external-analysis artifacts to be correlated by normalized span, selected-text digest, repository ref, and source artifact id.
+- [x] Allow extraction-radar / Tiger Style / external-analysis artifacts to be correlated by normalized span, selected-text digest, repository ref, and source artifact id.
 - [x] Update operator docs with safe examples for importing Vericoder MVP artifacts and other tool outputs.
 - [x] Add live smoke fixtures proving valid imported artifacts can produce report-only dashboards and invalid artifacts fail closed.
 
 ## Phase 5: Verification and archive
 
-- [ ] Run focused tests, workspace checks, OpenSpec validation, `git diff --check`, and `nix flake check -L`.
+- [x] Run focused tests, workspace checks, OpenSpec validation, `git diff --check`, and `nix flake check -L`.
 - [ ] Archive the OpenSpec change after implementation tasks are complete and verify canonical specs preserve existing scenarios.

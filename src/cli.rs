@@ -23,11 +23,12 @@ use changebot_std::github::{
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits,
-    ExternalAnalysisArtifactsConfig, ExternalAnalysisArtifactsReport, ForgeClient,
-    ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
-    GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
-    RadarCorrelationArtifactsConfig, ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile,
-    ReasoningClient, ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
+    ExternalAnalysisArtifactSource, ExternalAnalysisArtifactsConfig,
+    ExternalAnalysisArtifactsReport, ForgeClient, ForgejoAdapterConfig, ForgejoForgeClient,
+    ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest, InMemoryForgeClient,
+    PatchSeriesResult, PreparedPublicationReport, RadarCorrelationArtifactsConfig,
+    ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
+    ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
     StdReasoningCommandRunner, TigerstyleFindingsArtifactSource, TigerstyleScannerConfig,
     UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, build_radar_correlation_from_artifacts,
@@ -282,6 +283,10 @@ struct RadarCorrelateConfigFile {
     extraction_candidates_path: String,
     tigerstyle_findings: Vec<RadarCorrelateTigerstyleSourceConfig>,
     #[serde(default)]
+    external_analysis: Vec<RadarCorrelateExternalAnalysisSourceConfig>,
+    #[serde(default)]
+    external_analysis_bounds: Option<ExternalAnalysisBounds>,
+    #[serde(default)]
     policy: Option<RadarCorrelationPolicy>,
     #[serde(default)]
     bounds: Option<RadarCorrelationBounds>,
@@ -296,6 +301,11 @@ struct RadarCorrelateConfigFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RadarCorrelateTigerstyleSourceConfig {
     repository_id: String,
+    path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelateExternalAnalysisSourceConfig {
     path: String,
 }
 
@@ -1923,7 +1933,7 @@ fn run_radar_correlate(args: &[String]) -> Result<String> {
         "radar-correlation-overlaps",
         &overlaps_path,
     ));
-    write_json_file(&report_path, &artifacts.report)?;
+    write_json_file(&report_path, &artifacts)?;
     stages.push(orchestration_stage(
         "radar-correlation-report",
         &report_path,
@@ -2151,10 +2161,15 @@ fn radar_correlation_artifacts_config(
         &config.extraction_candidates_path,
     )?;
     let tigerstyle_findings = radar_correlation_tigerstyle_sources(config.tigerstyle_findings)?;
+    let external_analysis = radar_correlation_external_analysis_sources(config.external_analysis)?;
     let mut artifacts_config = RadarCorrelationArtifactsConfig::new(
         PathBuf::from(config.extraction_candidates_path),
         tigerstyle_findings,
     );
+    artifacts_config.external_analysis = external_analysis;
+    artifacts_config.external_analysis_bounds = config
+        .external_analysis_bounds
+        .unwrap_or_else(ExternalAnalysisBounds::conservative_default);
     artifacts_config.policy = config
         .policy
         .unwrap_or_else(RadarCorrelationPolicy::conservative_default);
@@ -2182,6 +2197,19 @@ fn radar_correlation_tigerstyle_sources(
         validate_non_empty_cli("radar_correlation.tigerstyle.path", &source.path)?;
         result.push(TigerstyleFindingsArtifactSource {
             repository_id: source.repository_id,
+            path: PathBuf::from(source.path),
+        });
+    }
+    Ok(result)
+}
+
+fn radar_correlation_external_analysis_sources(
+    sources: Vec<RadarCorrelateExternalAnalysisSourceConfig>,
+) -> Result<Vec<ExternalAnalysisArtifactSource>> {
+    let mut result = Vec::with_capacity(sources.len());
+    for source in sources {
+        validate_non_empty_cli("radar_correlation.external_analysis.path", &source.path)?;
+        result.push(ExternalAnalysisArtifactSource {
             path: PathBuf::from(source.path),
         });
     }
@@ -6686,7 +6714,9 @@ mod tests {
                 repository_id: "repo-a".to_owned(),
                 path: tiger_path.display().to_string(),
             }],
-            policy: Some(RadarCorrelationPolicy::conservative_default()),
+            external_analysis: Vec::new(),
+            external_analysis_bounds: None,
+            policy: None,
             bounds: Some(RadarCorrelationBounds::conservative_default()),
             reasoning_bounds: Some(RunBounds::conservative_default()),
             max_artifact_bytes: Some(1024 * 1024),
@@ -6789,7 +6819,9 @@ mod tests {
                 repository_id: "repo-a".to_owned(),
                 path: tiger_path.display().to_string(),
             }],
-            policy: Some(RadarCorrelationPolicy::conservative_default()),
+            external_analysis: Vec::new(),
+            external_analysis_bounds: None,
+            policy: None,
             bounds: Some(RadarCorrelationBounds::conservative_default()),
             reasoning_bounds: Some(RunBounds::conservative_default()),
             max_artifact_bytes: Some(1024 * 1024),
@@ -6871,7 +6903,9 @@ mod tests {
                 repository_id: "repo-a".to_owned(),
                 path: tiger_path.display().to_string(),
             }],
-            policy: Some(RadarCorrelationPolicy::conservative_default()),
+            external_analysis: Vec::new(),
+            external_analysis_bounds: None,
+            policy: None,
             bounds: Some(RadarCorrelationBounds::conservative_default()),
             reasoning_bounds: Some(RunBounds::conservative_default()),
             max_artifact_bytes: Some(1024 * 1024),

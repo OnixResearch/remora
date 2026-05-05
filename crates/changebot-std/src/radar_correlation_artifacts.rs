@@ -2,7 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use changebot_core::{
-    Error, ExtractionCandidate, RadarCorrelationBounds, RadarCorrelationDashboard,
+    Error, ExternalAnalysisArtifact, ExternalAnalysisBounds, ExternalAnalysisObservation,
+    ExtractionCandidate, RadarCorrelationBounds, RadarCorrelationDashboard,
     RadarCorrelationFinding, RadarCorrelationPolicy, RadarCorrelationReport, Result,
     TigerstyleFinding, build_radar_correlation_dashboard, build_radar_correlation_report,
 };
@@ -16,6 +17,8 @@ const DEFAULT_MAX_ARTIFACT_BYTES: u32 = 1024 * 1024;
 pub struct RadarCorrelationArtifactsConfig {
     pub extraction_candidates_path: PathBuf,
     pub tigerstyle_findings: Vec<TigerstyleFindingsArtifactSource>,
+    pub external_analysis: Vec<ExternalAnalysisArtifactSource>,
+    pub external_analysis_bounds: ExternalAnalysisBounds,
     pub policy: RadarCorrelationPolicy,
     pub bounds: RadarCorrelationBounds,
     pub max_artifact_bytes: u32,
@@ -30,6 +33,8 @@ impl RadarCorrelationArtifactsConfig {
         Self {
             extraction_candidates_path,
             tigerstyle_findings,
+            external_analysis: Vec::new(),
+            external_analysis_bounds: ExternalAnalysisBounds::conservative_default(),
             policy: RadarCorrelationPolicy::conservative_default(),
             bounds: RadarCorrelationBounds::conservative_default(),
             max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
@@ -44,12 +49,20 @@ pub struct TigerstyleFindingsArtifactSource {
     pub path: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalAnalysisArtifactSource {
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadarCorrelationArtifactsInput {
     pub extraction_candidates_path: String,
     pub tigerstyle_findings_paths: Vec<RadarCorrelationTigerstyleSource>,
+    pub external_analysis_paths: Vec<String>,
     pub candidate_count: u32,
     pub finding_count: u32,
+    pub external_observation_count: u32,
+    pub external_correlation_count: u32,
     pub policy: RadarCorrelationPolicy,
     pub bounds: RadarCorrelationBounds,
     pub diagnostics: Vec<RadarCorrelationArtifactDiagnostic>,
@@ -80,6 +93,30 @@ pub struct RadarCorrelationArtifactsReport {
     pub input: RadarCorrelationArtifactsInput,
     pub report: RadarCorrelationReport,
     pub dashboard: RadarCorrelationDashboard,
+    pub external_correlations: Vec<ExternalAnalysisCorrelation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalAnalysisCorrelation {
+    pub candidate_id: String,
+    pub observation_id: String,
+    pub tool_kind: String,
+    pub repository_id: String,
+    pub file_path: String,
+    pub region_start_line: u32,
+    pub region_end_line: u32,
+    pub observation_start_line: u32,
+    pub observation_end_line: u32,
+    pub selected_text_digest: String,
+    pub source_artifact_ids: Vec<String>,
+    pub match_reasons: Vec<ExternalAnalysisCorrelationReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExternalAnalysisCorrelationReason {
+    SpanOverlap,
+    SelectedTextDigest,
+    SourceArtifactId,
 }
 
 pub fn build_radar_correlation_from_artifacts(
@@ -92,18 +129,21 @@ pub fn build_radar_correlation_from_artifacts(
     )?;
     let mut diagnostics = Vec::new();
     let findings = read_tigerstyle_sources(config, &mut diagnostics)?;
-    let report = build_radar_correlation_report(
-        extraction.candidates,
-        findings,
-        config.policy,
-        config.bounds,
-    )?;
+    let candidates = extraction.candidates;
+    let external_artifacts = read_external_analysis_sources(config)?;
+    let external_correlations = correlate_external_analysis(&candidates, &external_artifacts)?;
+    let external_observation_count = count_external_observations(&external_artifacts)?;
+    let report =
+        build_radar_correlation_report(candidates, findings, config.policy, config.bounds)?;
     let dashboard = build_radar_correlation_dashboard(&report, config.max_dashboard_candidate_ids);
     let input = RadarCorrelationArtifactsInput {
         extraction_candidates_path: path_string(&config.extraction_candidates_path),
         tigerstyle_findings_paths: source_paths(&config.tigerstyle_findings),
+        external_analysis_paths: external_source_paths(&config.external_analysis),
         candidate_count: report.summary.candidate_count,
         finding_count: report.summary.finding_count,
+        external_observation_count,
+        external_correlation_count: bounded_len(external_correlations.len()),
         policy: config.policy,
         bounds: config.bounds,
         diagnostics,
@@ -112,11 +152,13 @@ pub fn build_radar_correlation_from_artifacts(
         input,
         report,
         dashboard,
+        external_correlations,
     })
 }
 
 fn validate_config(config: &RadarCorrelationArtifactsConfig) -> Result<()> {
     config.bounds.validate()?;
+    config.external_analysis_bounds.validate()?;
     if config.extraction_candidates_path.as_os_str().is_empty() {
         return Err(invalid_artifact(
             "radar_correlation.artifacts.extraction_candidates_path",
@@ -182,6 +224,144 @@ fn read_one_tigerstyle_source(
         findings.push(convert_finding(&source.repository_id, finding));
     }
     Ok(())
+}
+
+fn read_external_analysis_sources(
+    config: &RadarCorrelationArtifactsConfig,
+) -> Result<Vec<ExternalAnalysisArtifact>> {
+    let mut artifacts = Vec::with_capacity(config.external_analysis.len());
+    for source in &config.external_analysis {
+        let artifact: ExternalAnalysisArtifact = read_json_artifact(
+            &source.path,
+            config.max_artifact_bytes,
+            "radar_correlation.artifacts.external_analysis",
+        )?;
+        artifact.validate(config.external_analysis_bounds)?;
+        artifacts.push(artifact);
+    }
+    Ok(artifacts)
+}
+
+fn correlate_external_analysis(
+    candidates: &[ExtractionCandidate],
+    artifacts: &[ExternalAnalysisArtifact],
+) -> Result<Vec<ExternalAnalysisCorrelation>> {
+    let mut correlations = Vec::new();
+    for artifact in artifacts {
+        for observation in &artifact.observations {
+            collect_external_observation_correlations(
+                candidates,
+                artifact,
+                observation,
+                &mut correlations,
+            )?;
+        }
+    }
+    Ok(correlations)
+}
+
+fn collect_external_observation_correlations(
+    candidates: &[ExtractionCandidate],
+    artifact: &ExternalAnalysisArtifact,
+    observation: &ExternalAnalysisObservation,
+    correlations: &mut Vec<ExternalAnalysisCorrelation>,
+) -> Result<()> {
+    let Some(span) = &observation.span else {
+        return Ok(());
+    };
+    for candidate in candidates {
+        for region in &candidate.regions {
+            let match_reasons = external_match_reasons(region, span, observation, artifact);
+            if match_reasons.is_empty() {
+                continue;
+            }
+            correlations.push(ExternalAnalysisCorrelation {
+                candidate_id: candidate.cluster_id.clone(),
+                observation_id: observation.observation_id.clone(),
+                tool_kind: format!("{:?}", artifact.provenance.tool_kind),
+                repository_id: span.repository_id.clone(),
+                file_path: span.file_path.clone(),
+                region_start_line: region.start_line,
+                region_end_line: region.end_line,
+                observation_start_line: span.start_line,
+                observation_end_line: span.end_line,
+                selected_text_digest: span.selected_text_digest.clone(),
+                source_artifact_ids: external_source_artifact_ids(observation, artifact),
+                match_reasons,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn external_match_reasons(
+    region: &changebot_core::ExtractionRegion,
+    span: &changebot_core::ExternalAnalysisSpan,
+    observation: &ExternalAnalysisObservation,
+    artifact: &ExternalAnalysisArtifact,
+) -> Vec<ExternalAnalysisCorrelationReason> {
+    let mut reasons = Vec::new();
+    if region.repository_id != span.repository_id || region.file_path != span.file_path {
+        return reasons;
+    }
+    if span.start_line <= region.end_line && span.end_line >= region.start_line {
+        reasons.push(ExternalAnalysisCorrelationReason::SpanOverlap);
+    }
+    if !span.selected_text_digest.is_empty()
+        && span.selected_text_digest == region.selected_text_digest
+    {
+        reasons.push(ExternalAnalysisCorrelationReason::SelectedTextDigest);
+    }
+    if has_shared_source_artifact_id(observation, artifact) {
+        reasons.push(ExternalAnalysisCorrelationReason::SourceArtifactId);
+    }
+    reasons
+}
+
+fn has_shared_source_artifact_id(
+    observation: &ExternalAnalysisObservation,
+    artifact: &ExternalAnalysisArtifact,
+) -> bool {
+    observation.evidence_refs.iter().any(|evidence| {
+        artifact
+            .source_artifacts
+            .iter()
+            .any(|source| source.artifact_id == evidence.artifact_id)
+    })
+}
+
+fn external_source_artifact_ids(
+    observation: &ExternalAnalysisObservation,
+    artifact: &ExternalAnalysisArtifact,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for evidence in &observation.evidence_refs {
+        push_unique(&mut ids, &evidence.artifact_id);
+    }
+    for source in &artifact.source_artifacts {
+        push_unique(&mut ids, &source.artifact_id);
+    }
+    ids
+}
+
+fn push_unique(values: &mut Vec<String>, value: &str) {
+    if !values.iter().any(|existing| existing == value) {
+        values.push(String::from(value));
+    }
+}
+
+fn count_external_observations(artifacts: &[ExternalAnalysisArtifact]) -> Result<u32> {
+    let mut count = 0u32;
+    for artifact in artifacts {
+        count = count
+            .checked_add(bounded_len(artifact.observations.len()))
+            .ok_or(Error::BoundExceeded {
+                field: "radar_correlation.artifacts.external_observations",
+                actual: u32::MAX,
+                max: count,
+            })?;
+    }
+    Ok(count)
 }
 
 fn read_extraction_candidates_artifact(
@@ -379,6 +559,13 @@ fn source_paths(
         .collect()
 }
 
+fn external_source_paths(sources: &[ExternalAnalysisArtifactSource]) -> Vec<String> {
+    sources
+        .iter()
+        .map(|source| path_string(&source.path))
+        .collect()
+}
+
 fn diagnostic(
     artifact_path: &str,
     reason: RadarCorrelationArtifactDiagnosticReason,
@@ -446,6 +633,54 @@ mod tests {
         assert_eq!(
             report.dashboard.top_candidate_ids,
             vec![String::from("cluster-a")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn external_analysis_artifacts_correlate_by_span_digest_and_source_id()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = test_root("external_analysis_artifacts_correlate_by_span_digest_and_source_id")?;
+        let extraction_path = root.join("extraction-candidates.json");
+        let tiger_path = root.join("tigerstyle-findings.json");
+        let external_path = root.join("external-analysis.json");
+        write_file(&extraction_path, &extraction_json(None))?;
+        write_file(&tiger_path, &tiger_json(None))?;
+        write_file(&external_path, &external_analysis_json("sha256:abc123"))?;
+        let mut config = config(&extraction_path, &tiger_path);
+        config.external_analysis = vec![ExternalAnalysisArtifactSource {
+            path: external_path,
+        }];
+
+        let report = build_radar_correlation_from_artifacts(&config)?;
+
+        assert_eq!(report.input.external_observation_count, 1);
+        assert_eq!(report.input.external_correlation_count, 1);
+        let Some(correlation) = report.external_correlations.first() else {
+            return Err("missing external correlation".into());
+        };
+        assert_eq!(correlation.candidate_id, "cluster-a");
+        assert_eq!(correlation.observation_id, "obs-1");
+        assert!(
+            correlation
+                .source_artifact_ids
+                .iter()
+                .any(|id| id == "vericoder-trajectory")
+        );
+        assert!(
+            correlation
+                .match_reasons
+                .contains(&ExternalAnalysisCorrelationReason::SpanOverlap)
+        );
+        assert!(
+            correlation
+                .match_reasons
+                .contains(&ExternalAnalysisCorrelationReason::SelectedTextDigest)
+        );
+        assert!(
+            correlation
+                .match_reasons
+                .contains(&ExternalAnalysisCorrelationReason::SourceArtifactId)
         );
         Ok(())
     }
@@ -640,6 +875,36 @@ mod tests {
             "{{{}\"command\":\"tigerstyle-radar\",\"finding_count\":1,\"findings\":[{}]}}",
             schema_field(schema),
             serde_json::to_string(&finding).unwrap_or_default()
+        )
+    }
+
+    fn external_analysis_json(digest: &str) -> String {
+        format!(
+            r#"{{
+  "schema_version":"changebot.external-analysis.v1",
+  "artifact_id":"external-artifact-1",
+  "provenance":{{
+    "tool_kind":"VericoderMvp",
+    "tool_version":"0.1.0",
+    "invocation_id":"external-run-1",
+    "backend_id":"fixture",
+    "profile_id":"proof",
+    "capabilities":["ReadOnlyAnalysis","ProofChecking"]
+  }},
+  "source_artifacts":[{{"artifact_id":"vericoder-trajectory","path":"artifacts/trajectory.json","digest":"sha256:source","schema_version":"vericoder.trajectory.v1"}}],
+  "observations":[{{
+    "observation_id":"obs-1",
+    "kind":"ProofTrajectory",
+    "span":{{"repository_id":"repo-a","file_path":"src/lib.rs","start_line":12,"end_line":12,"selected_text_digest":"{digest}"}},
+    "evidence_refs":[{{"artifact_id":"vericoder-trajectory","path":"artifacts/trajectory.json","digest":"sha256:source","schema_version":"vericoder.trajectory.v1"}}],
+    "confidence_ppm":900000,
+    "reason_code":"proof_trajectory",
+    "summary":"external proof evidence at same span",
+    "bounded_snippet":null
+  }}],
+  "diagnostics":[],
+  "no_mutation":{{"status":"Verified","evidence_refs":[{{"artifact_id":"vericoder-trajectory","path":"artifacts/trajectory.json","digest":"sha256:source","schema_version":"vericoder.trajectory.v1"}}],"reason_code":null}}
+}}"#
         )
     }
 

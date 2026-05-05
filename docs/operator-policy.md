@@ -243,6 +243,12 @@ writes outside the explicit state directory. A typical config is:
       "path": "/var/lib/changebot/tigerstyle-radar/repo-a/tigerstyle-findings.json"
     }
   ],
+  "external_analysis": [
+    {
+      "path": "/var/lib/changebot/external/vericoder-trajectory/external-analysis-report.json"
+    }
+  ],
+  "external_analysis_bounds": null,
   "policy": {
     "severity_error_weight": 900,
     "severity_warning_weight": 300,
@@ -262,7 +268,12 @@ writes outside the explicit state directory. A typical config is:
 `extraction-candidates.json` artifact. `tigerstyle_findings` lists explicit
 repository IDs and their fixed `tigerstyle-findings.json` artifacts; repository
 IDs must match the extraction candidate repository references for overlap
-matching. The policy weights are additive deterministic score components:
+matching. `external_analysis` may list already captured
+`changebot.external-analysis.v1` artifacts from tools such as Vericoder; these
+are correlated as report-only evidence by normalized repository/file spans,
+selected-text digest, and source artifact IDs. External observations never add
+source mutations, forge comments, branches, or gate authority to the radar
+result. The policy weights are additive deterministic score components:
 errors, warnings, repeated lint IDs, repeated groups, and cross-repository clone
 evidence raise extraction priority, while `high_priority_threshold` determines
 which candidates appear as high priority in dashboards. Operators should tune
@@ -277,7 +288,11 @@ The command writes fixed artifacts only under `--state-dir`:
 `radar-correlation-dashboard.json` summarizes source artifact acceptance,
 extraction candidates, Tiger Style findings, overlaps, correlated candidates,
 high-priority candidates, unmatched findings, top candidate IDs, and diagnostics
-by reason code for cron/operator routing. Missing, stale, malformed,
+by reason code for cron/operator routing. `radar-correlation-report.json` also
+includes bounded `external_correlations` plus input counts for accepted external
+analysis observations and candidate links; this evidence is advisory/report-only
+and does not affect deterministic gate status unless a future OpenSpec adds an
+explicit policy. Missing, stale, malformed,
 unsupported, oversized, repository-mismatched, path-mismatched, and span-mismatched
 inputs are reported as structured diagnostics instead of being silently ignored or
 recovered through ambient source analysis. Correlation artifacts must not include
