@@ -33,6 +33,7 @@ const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
 const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
 const MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS: usize = 8;
 const REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE: &str = "review-schedule-pre-run-failure.json";
+const REVIEW_SCHEDULE_LAST_STATUS_FILE: &str = "review-schedule-last-status.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -295,6 +296,25 @@ struct ReviewScheduleStatusReport {
     finding_count: u32,
     posted_comment_count: u32,
     total_anchor_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleLastStatusReport {
+    command: String,
+    state_dir: String,
+    health: String,
+    alerting: bool,
+    mode: String,
+    fail_on_selector_count: u32,
+    matched_selector_count: u32,
+    fail_on_selectors: Vec<String>,
+    matched_selectors: Vec<String>,
+    run_count: u32,
+    failed_count: u32,
+    pre_run_failure_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1388,6 +1408,9 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
                 .map_err(|_pre_run_error| summary_error)?
         }
     };
+    let last_status = review_schedule_last_status_report(&status, &fail_on_selectors)?;
+    let last_status_path = state_dir.join(REVIEW_SCHEDULE_LAST_STATUS_FILE);
+    write_json_file(&last_status_path, &last_status)?;
     enforce_review_schedule_status_fail_on(&status, &fail_on_selectors)?;
     match format {
         "json" => to_json(&status),
@@ -1396,6 +1419,65 @@ fn run_review_schedule_status(args: &[String]) -> Result<String> {
             "review_schedule.status.format",
             "format must be json or text",
         ),
+    }
+}
+
+fn review_schedule_last_status_report(
+    status: &ReviewScheduleStatusReport,
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> Result<ReviewScheduleLastStatusReport> {
+    let fail_on_selectors = review_schedule_fail_on_selector_names(selectors);
+    let matched_selectors = review_schedule_status_matched_selector_names(status, selectors);
+    Ok(ReviewScheduleLastStatusReport {
+        command: "review-schedule last-status".to_owned(),
+        state_dir: status.state_dir.clone(),
+        health: status.health.clone(),
+        alerting: status.alerting,
+        mode: status.mode.clone(),
+        fail_on_selector_count: bounded_u32(fail_on_selectors.len())?,
+        matched_selector_count: bounded_u32(matched_selectors.len())?,
+        fail_on_selectors,
+        matched_selectors,
+        run_count: status.run_count,
+        failed_count: status.failed_count,
+        pre_run_failure_count: status.pre_run_failure_count,
+        failure_code_counts: status.failure_code_counts.clone(),
+        latest_schedule_report_path: status.latest_schedule_report_path.clone(),
+        latest_rollup_report_path: status.latest_rollup_report_path.clone(),
+    })
+}
+
+fn review_schedule_fail_on_selector_names(
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> Vec<String> {
+    selectors
+        .iter()
+        .map(|selector| review_schedule_fail_on_selector_name(*selector).to_owned())
+        .collect()
+}
+
+fn review_schedule_status_matched_selector_names(
+    status: &ReviewScheduleStatusReport,
+    selectors: &[ReviewScheduleFailOnSelector],
+) -> Vec<String> {
+    selectors
+        .iter()
+        .filter(|selector| review_schedule_status_selector_matches(status, **selector))
+        .map(|selector| review_schedule_fail_on_selector_name(*selector).to_owned())
+        .collect()
+}
+
+fn review_schedule_status_selector_matches(
+    status: &ReviewScheduleStatusReport,
+    selector: ReviewScheduleFailOnSelector,
+) -> bool {
+    match selector {
+        ReviewScheduleFailOnSelector::Failed => status.failed_count > 0,
+        ReviewScheduleFailOnSelector::PreRunFailure => status.pre_run_failure_count > 0,
+        ReviewScheduleFailOnSelector::FailureCode(failure_code) => status
+            .failure_code_counts
+            .iter()
+            .any(|count| count.failure_code == failure_code && count.count > 0),
     }
 }
 
@@ -4698,6 +4780,19 @@ mod tests {
                 ..
             })
         ));
+        let last_status_path = state_dir.join(REVIEW_SCHEDULE_LAST_STATUS_FILE);
+        let last_status: ReviewScheduleLastStatusReport = read_json_file(&last_status_path)?;
+        assert_eq!(last_status.health, "alert");
+        assert_eq!(last_status.mode, "pre-run-failure");
+        assert_eq!(last_status.pre_run_failure_count, 1);
+        assert_eq!(last_status.fail_on_selector_count, 1);
+        assert_eq!(last_status.matched_selector_count, 1);
+        assert!(
+            last_status
+                .matched_selectors
+                .iter()
+                .any(|selector| selector == "pre_run_failure")
+        );
         let _ = fs::remove_file(&config_path);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())
@@ -5391,6 +5486,27 @@ mod tests {
                 ..
             })
         ));
+        let last_status_path = state_dir.join(REVIEW_SCHEDULE_LAST_STATUS_FILE);
+        let last_status: ReviewScheduleLastStatusReport = read_json_file(&last_status_path)?;
+        assert_eq!(last_status.command, "review-schedule last-status");
+        assert_eq!(last_status.health, "alert");
+        assert!(last_status.alerting);
+        assert_eq!(last_status.fail_on_selector_count, 1);
+        assert_eq!(last_status.matched_selector_count, 1);
+        assert_eq!(last_status.failed_count, 1);
+        assert_eq!(last_status.pre_run_failure_count, 0);
+        assert!(
+            last_status
+                .fail_on_selectors
+                .iter()
+                .any(|selector| selector == "child_review_failure")
+        );
+        assert!(
+            last_status
+                .matched_selectors
+                .iter()
+                .any(|selector| selector == "child_review_failure")
+        );
         let text_status_output = run_cli(&string_args(&[
             "review-schedule",
             "status",

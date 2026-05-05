@@ -37,6 +37,7 @@ Each successful schedule invocation writes these top-level artifacts under `STAT
 - `review-schedule-rollup.json` — bounded aggregate counts from successful child `review-dashboard.json` artifacts.
 - `review-schedule-index.json` — latest schedule/rollup pointers and bounded retained rollup entries.
 - `review-schedule-pre-run-failure.json` — best-effort bounded setup failure artifact when config, lock, queue, discovery, or other pre-run setup fails before normal artifacts are completed and `STATE_DIR` is known.
+- `review-schedule-last-status.json` — latest bounded `review-schedule status` invocation, including fail-on selectors, matched selectors, health, alerting, pre-run failure count, failure-code counts, and source artifact paths.
 
 Successful executed child reviews write bounded artifacts below `STATE_DIR/runs/<safe-repository-and-change-request-id>/`, including `review-dashboard.json`. Dashboard integrations should read `review-schedule-index.json`, `changebot review-schedule summarize`, or `changebot review-schedule status` output; they should not scan retained child run directories.
 

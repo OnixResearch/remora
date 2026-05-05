@@ -54,7 +54,6 @@ Review output MUST distinguish deterministic findings, Hermes-assisted findings,
 - THEN it MUST attach bounded right-side anchors for additions/context and bounded left-side anchors for deletions with head commit id, file path, one-based line, and side metadata
 - AND it MUST fail closed when anchor counts exceed configured review comment bounds
 
-
 ### Requirement: Review publication reports SHALL expose comment channel evidence [r[code-review.publication-channel-evidence]]
 
 Review publication reports SHALL include bounded per-comment details that identify whether each posted review comment used a true inline review-comment channel or an issue-thread fallback channel, plus a machine-readable neutral routing reason code for the selected route and bounded aggregate counts for those routing reason codes.
@@ -275,3 +274,16 @@ The system MUST provide a scheduler-friendly review iteration entrypoint that pr
 - GIVEN a configured retention count and old child run directories under the schedule runs directory
 - WHEN a scheduled review run completes
 - THEN the system MUST remove only excess oldest child run directories and MUST record removed paths in the schedule report
+
+### Requirement: Review schedule last status artifact [r[code-review.scheduled-review-iteration.last-status-artifact]]
+
+The system MUST write a bounded root `review-schedule-last-status.json` artifact for every successfully constructed `review-schedule status` report before fail-on exit enforcement returns a nonzero alert.
+
+#### Scenario: Status sidecar records matched selectors [r[code-review.scheduled-review-iteration.last-status-artifact.scenario.matched-selectors]]
+
+- GIVEN a schedule state directory whose latest root artifacts or pre-run failure sidecar produce a status report
+- WHEN an operator runs `review-schedule status --state-dir <dir>` with configured or explicit fail-on selectors
+- THEN the CLI MUST write `review-schedule-last-status.json` at the schedule state root
+- AND the artifact MUST include bounded stable selector names, matched selector names, status health, alerting state, mode, pre-run failure count, and latest source artifact paths
+- AND the artifact MUST be written before returning nonzero for matched fail-on selectors so cron dashboards can explain alerts without parsing stderr
+- AND the artifact MUST NOT scan child run directories or include raw provider payloads, raw diffs, provider positions, tokens, or secrets

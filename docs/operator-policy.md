@@ -173,7 +173,7 @@ artifact instead of requiring cron to parse stderr, with `pre_run_failure_count=
 and `--fail-on pre_run_failure` support. `--fail-on failed` and comma-separated stable failure-code selectors such as
 `--fail-on provider_failure,child_review_failure` make the summary or status command return
 nonzero when selected outcomes are present, while still emitting no raw provider
-payloads. When no explicit `--fail-on` is supplied, `review-schedule summarize --config <operator-config.json>` uses schedule-level `summary_fail_on` selectors plus per-repository `summary_fail_on` selectors from `schedule.repositories[]`; explicit CLI selectors override configured defaults. Schedule report, rollup, and summary artifacts include bounded
+payloads. Every successfully constructed status invocation writes bounded `review-schedule-last-status.json` at the schedule root before fail-on exit enforcement; it records stable fail-on selector names, matched selector names, health, alerting, mode, pre-run failure count, failure-code counts, and source artifact paths for dashboards. When no explicit `--fail-on` is supplied, `review-schedule summarize --config <operator-config.json>` uses schedule-level `summary_fail_on` selectors plus per-repository `summary_fail_on` selectors from `schedule.repositories[]`; explicit CLI selectors override configured defaults. Schedule report, rollup, summary, and last-status artifacts include bounded
 `failure_code_counts` using stable codes: `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`; cron notifications
 should route on those codes rather than parsing `error` strings. See
