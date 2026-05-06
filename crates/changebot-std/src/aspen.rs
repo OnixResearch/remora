@@ -1,4 +1,8 @@
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::thread::{JoinHandle, sleep, spawn};
+use std::time::{Duration, Instant};
 
 use changebot_core::{
     ChangeRequestDraft, Error, ForgeCapabilities, ProviderNativeObjectKind,
@@ -14,6 +18,9 @@ use crate::shell::{
 
 const DEFAULT_MAX_PATCH_HANDLE_BYTES: u32 = 512;
 const DEFAULT_MAX_DIAGNOSTIC_BYTES: u32 = 512;
+const DEFAULT_PATCH_COMMAND_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_PATCH_COMMAND_OUTPUT_BYTES: u32 = 4096;
+const POLL_INTERVAL_MS: u64 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AspenAdapterConfig {
@@ -271,6 +278,214 @@ impl AspenPatchPublisher for RecordingAspenPatchPublisher {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandAspenPatchPublisherConfig {
+    pub program: String,
+    pub args: Vec<String>,
+    pub timeout_secs: u64,
+    pub max_stdout_bytes: u32,
+    pub max_stderr_bytes: u32,
+}
+
+impl CommandAspenPatchPublisherConfig {
+    pub fn new(program: impl Into<String>) -> Self {
+        Self {
+            program: program.into(),
+            args: Vec::new(),
+            timeout_secs: DEFAULT_PATCH_COMMAND_TIMEOUT_SECS,
+            max_stdout_bytes: DEFAULT_PATCH_COMMAND_OUTPUT_BYTES,
+            max_stderr_bytes: DEFAULT_PATCH_COMMAND_OUTPUT_BYTES,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        validate_text("aspen.command.program", &self.program)?;
+        validate_positive_u64("aspen.command.timeout_secs", self.timeout_secs)?;
+        validate_positive("aspen.command.max_stdout_bytes", self.max_stdout_bytes)?;
+        validate_positive("aspen.command.max_stderr_bytes", self.max_stderr_bytes)?;
+        for arg in &self.args {
+            validate_bounded_text("aspen.command.arg", arg, 4096)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandAspenPatchPublisher {
+    config: CommandAspenPatchPublisherConfig,
+}
+
+impl CommandAspenPatchPublisher {
+    pub const fn new(config: CommandAspenPatchPublisherConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl AspenPatchPublisher for CommandAspenPatchPublisher {
+    fn create_patch(&self, request: &AspenPatchCreateRequest) -> Result<AspenPatchCreateResponse> {
+        self.config.validate()?;
+        let stdin = serde_json::to_string(request).map_err(|error| Error::InvalidPolicy {
+            field: "aspen.command.stdin_json",
+            reason: error.to_string(),
+        })?;
+        let output = run_aspen_command(&self.config, &stdin)?;
+        if output.timed_out {
+            return Err(Error::InvalidPolicy {
+                field: "aspen.command.timeout",
+                reason: "Aspen publisher command timed out".to_owned(),
+            });
+        }
+        if output.exit_code != 0 {
+            return Err(Error::InvalidPolicy {
+                field: "aspen.command.exit_code",
+                reason: format!(
+                    "Aspen publisher command exited with {}; stderr: {}",
+                    output.exit_code,
+                    output.stderr.trim()
+                ),
+            });
+        }
+        let response: AspenPatchCreateResponse = serde_json::from_str(output.stdout.trim())
+            .map_err(|error| Error::InvalidPolicy {
+                field: "aspen.command.stdout_json",
+                reason: format!("Aspen publisher output was not valid JSON: {error}"),
+            })?;
+        validate_text("aspen.command.patch_id", &response.patch_id)?;
+        validate_text("aspen.command.handle", &response.handle)?;
+        validate_text("aspen.command.diagnostic", &response.diagnostic)?;
+        Ok(response)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AspenCommandOutput {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+}
+
+fn run_aspen_command(
+    config: &CommandAspenPatchPublisherConfig,
+    stdin_payload: &str,
+) -> Result<AspenCommandOutput> {
+    let mut child = Command::new(&config.program)
+        .args(&config.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "aspen.command.spawn",
+            reason: format!("failed to spawn Aspen publisher command: {error}"),
+        })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "aspen.command.stdin",
+        reason: "failed to open publisher stdin".to_owned(),
+    })?;
+    stdin
+        .write_all(stdin_payload.as_bytes())
+        .and_then(|()| stdin.flush())
+        .map_err(|error| Error::InvalidPolicy {
+            field: "aspen.command.stdin",
+            reason: format!("failed to write publisher stdin: {error}"),
+        })?;
+    drop(stdin);
+
+    let stdout = child.stdout.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "aspen.command.stdout",
+        reason: "failed to open publisher stdout".to_owned(),
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "aspen.command.stderr",
+        reason: "failed to open publisher stderr".to_owned(),
+    })?;
+    let stdout_reader = spawn_bounded_reader(
+        "aspen.command.stdout_bytes",
+        stdout,
+        config.max_stdout_bytes,
+    );
+    let stderr_reader = spawn_bounded_reader(
+        "aspen.command.stderr_bytes",
+        stderr,
+        config.max_stderr_bytes,
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(config.timeout_secs);
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait().map_err(|error| Error::InvalidPolicy {
+            field: "aspen.command.wait",
+            reason: format!("failed to wait for Aspen publisher command: {error}"),
+        })? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().map_err(|error| Error::InvalidPolicy {
+                    field: "aspen.command.wait",
+                    reason: format!("failed to wait for killed Aspen publisher command: {error}"),
+                })?;
+            }
+            None => sleep(Duration::from_millis(POLL_INTERVAL_MS)),
+        }
+    };
+
+    Ok(AspenCommandOutput {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: join_reader("aspen.command.stdout_reader", stdout_reader)?,
+        stderr: join_reader("aspen.command.stderr_reader", stderr_reader)?,
+        timed_out,
+    })
+}
+
+fn spawn_bounded_reader<R>(
+    field: &'static str,
+    reader: R,
+    max_bytes: u32,
+) -> JoinHandle<Result<String>>
+where
+    R: Read + Send + 'static,
+{
+    spawn(move || read_bounded_stream(field, reader, max_bytes))
+}
+
+fn join_reader(field: &'static str, handle: JoinHandle<Result<String>>) -> Result<String> {
+    handle.join().map_err(|_| Error::InvalidPolicy {
+        field,
+        reason: "command output reader panicked".to_owned(),
+    })?
+}
+
+fn read_bounded_stream<R: Read>(
+    field: &'static str,
+    mut reader: R,
+    max_bytes: u32,
+) -> Result<String> {
+    let mut bytes = Vec::new();
+    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    reader
+        .by_ref()
+        .take((limit.saturating_add(1)) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Error::InvalidPolicy {
+            field,
+            reason: format!("failed to read command output: {error}"),
+        })?;
+    if bytes.len() > limit {
+        return Err(Error::BoundExceeded {
+            field,
+            actual: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+            max: max_bytes,
+        });
+    }
+    String::from_utf8(bytes).map_err(|error| Error::InvalidPolicy {
+        field,
+        reason: format!("command output was not UTF-8: {error}"),
+    })
+}
+
 fn require_mapping_source(
     field: &'static str,
     mapping: &ProviderObjectIdMappingEvidence,
@@ -319,6 +534,13 @@ fn validate_positive(field: &'static str, value: u32) -> Result<()> {
     Ok(())
 }
 
+fn validate_positive_u64(field: &'static str, value: u64) -> Result<()> {
+    if value == 0 {
+        return Err(Error::InvalidBound { field });
+    }
+    Ok(())
+}
+
 fn validate_hex_len(field: &'static str, value: &str, expected_len: usize) -> Result<()> {
     if value.len() != expected_len || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(Error::InvalidPolicy {
@@ -354,6 +576,56 @@ mod tests {
         assert_eq!(request.base_aspen_blake3, hex64('a'));
         assert_eq!(request.head_aspen_blake3, hex64('b'));
         Ok(())
+    }
+
+    #[test]
+    fn command_publisher_creates_aspen_patch_from_json_protocol() -> Result<()> {
+        let script = test_script(
+            "aspen-publisher-success",
+            r#"#!/usr/bin/env python3
+import json, sys
+request = json.load(sys.stdin)
+print(json.dumps({
+  "patch_id": "patch-123",
+  "handle": f"aspen://{request['repository_id']}/patches/patch-123",
+  "diagnostic": f"created {request['title']}"
+}))
+"#,
+        )?;
+        let publisher = CommandAspenPatchPublisher::new(CommandAspenPatchPublisherConfig::new(
+            script.display().to_string(),
+        ));
+        let client = AspenForgeClient::new(valid_config(), publisher);
+        let result = client.open_change_request(&repository(), &draft())?;
+        assert_eq!(result.id, "patch-123");
+        assert_eq!(result.url, "aspen://aspen-repo-1/patches/patch-123");
+        assert!(result.is_draft);
+        Ok(())
+    }
+
+    #[test]
+    fn command_publisher_rejects_nonzero_exit_without_success_result() {
+        let script = test_script(
+            "aspen-publisher-fail",
+            r#"#!/usr/bin/env python3
+import sys
+print("nope", file=sys.stderr)
+sys.exit(7)
+"#,
+        )
+        .expect("script should be written");
+        let publisher = CommandAspenPatchPublisher::new(CommandAspenPatchPublisherConfig::new(
+            script.display().to_string(),
+        ));
+        let client = AspenForgeClient::new(valid_config(), publisher);
+        let error = client.open_change_request(&repository(), &draft());
+        assert!(matches!(
+            error,
+            Err(Error::InvalidPolicy {
+                field: "aspen.command.exit_code",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -460,5 +732,33 @@ mod tests {
 
     fn hex64(ch: char) -> String {
         std::iter::repeat_n(ch, 64).collect()
+    }
+
+    fn test_script(name: &str, content: &str) -> Result<std::path::PathBuf> {
+        let path = std::env::temp_dir().join(format!(
+            "changebot-{name}-{}-{}.py",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        std::fs::write(&path, content).map_err(|error| Error::InvalidPolicy {
+            field: "test.script.write",
+            reason: error.to_string(),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&path)
+                .map_err(|error| Error::InvalidPolicy {
+                    field: "test.script.metadata",
+                    reason: error.to_string(),
+                })?
+                .permissions();
+            permissions.set_mode(0o700);
+            std::fs::set_permissions(&path, permissions).map_err(|error| Error::InvalidPolicy {
+                field: "test.script.chmod",
+                reason: error.to_string(),
+            })?;
+        }
+        Ok(path)
     }
 }

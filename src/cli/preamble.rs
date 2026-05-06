@@ -20,7 +20,8 @@ use changebot_core::{
     plan_code_review_run, plan_update_run,
 };
 use changebot_std::aspen::{
-    AspenAdapterConfig, AspenForgeClient, AspenPatchCreateRequest, RecordingAspenPatchPublisher,
+    AspenAdapterConfig, AspenForgeClient, AspenPatchCreateRequest,
+    CommandAspenPatchPublisher, CommandAspenPatchPublisherConfig, RecordingAspenPatchPublisher,
 };
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
@@ -1309,6 +1310,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
         "aspen-patch-dry-run" => run_aspen_patch_dry_run(rest_args(args)?),
+        "aspen-patch-execute" => run_aspen_patch_execute(rest_args(args)?),
         "disposable-forge-dogfood" => run_disposable_forge_dogfood(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
@@ -1582,7 +1584,62 @@ fn run_aspen_patch_dry_run(args: &[String]) -> Result<String> {
             reason: "dry-run publisher did not record a Patch request".to_owned(),
         })?;
 
-    fs::create_dir_all(&output_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+    write_aspen_patch_report("aspen-patch-dry-run", "dry-run", "ready", &output_dir, request, result)
+}
+
+fn run_aspen_patch_execute(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let publisher_command = options.string_value("--publisher-command").ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "--publisher-command",
+            reason: "Aspen Patch execute requires an explicit publisher command".to_owned(),
+        }
+    })?;
+    let output_dir = options
+        .path_value("--output-dir")?
+        .unwrap_or_else(|| PathBuf::from("aspen-patch-execute"));
+    let input: AspenPatchDryRunInput = read_json_file(&input_path)?;
+
+    let recorder = RecordingAspenPatchPublisher::default();
+    let dry_run_client = AspenForgeClient::new(input.config.clone(), recorder);
+    let _ = dry_run_client.open_change_request(&input.repository, &input.draft)?;
+    let request = dry_run_client
+        .publisher
+        .requests()?
+        .first()
+        .cloned()
+        .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+            field: "aspen_patch.request",
+            reason: "validation publisher did not record a Patch request".to_owned(),
+        })?;
+
+    let mut publisher_config = CommandAspenPatchPublisherConfig::new(publisher_command.to_owned());
+    if let Some(timeout_secs) = options.u64_value("--timeout-secs")? {
+        publisher_config.timeout_secs = timeout_secs;
+    }
+    if let Some(max_stdout_bytes) = options.u32_value("--max-stdout-bytes")? {
+        publisher_config.max_stdout_bytes = max_stdout_bytes;
+    }
+    if let Some(max_stderr_bytes) = options.u32_value("--max-stderr-bytes")? {
+        publisher_config.max_stderr_bytes = max_stderr_bytes;
+    }
+    let publisher = CommandAspenPatchPublisher::new(publisher_config);
+    let client = AspenForgeClient::new(input.config, publisher);
+    let result = client.open_change_request(&input.repository, &input.draft)?;
+
+    write_aspen_patch_report("aspen-patch-execute", "execute", "published", &output_dir, request, result)
+}
+
+fn write_aspen_patch_report(
+    command: &str,
+    mode: &str,
+    status: &str,
+    output_dir: &Path,
+    request: AspenPatchCreateRequest,
+    result: ChangeRequestResult,
+) -> Result<String> {
+    fs::create_dir_all(output_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
         field: "aspen_patch.output_dir",
         reason: error.to_string(),
     })?;
@@ -1592,9 +1649,9 @@ fn run_aspen_patch_dry_run(args: &[String]) -> Result<String> {
     write_json_file(&result_path, &result)?;
 
     to_json(&AspenPatchDryRunReport {
-        command: "aspen-patch-dry-run".to_owned(),
-        mode: "dry-run".to_owned(),
-        status: "ready".to_owned(),
+        command: command.to_owned(),
+        mode: mode.to_owned(),
+        status: status.to_owned(),
         request_path: request_path.display().to_string(),
         result_path: result_path.display().to_string(),
         request,

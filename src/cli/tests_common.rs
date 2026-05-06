@@ -473,6 +473,32 @@
         Ok(path)
     }
 
+    fn write_temp_script(name: &str, content: &str) -> Result<PathBuf> {
+        let path = test_temp_path(name);
+        fs::write(&path, content).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_script",
+            reason: error.to_string(),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&path)
+                .map_err(|error| changebot_core::Error::InvalidPolicy {
+                    field: "test_script_metadata",
+                    reason: error.to_string(),
+                })?
+                .permissions();
+            permissions.set_mode(0o700);
+            fs::set_permissions(&path, permissions).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test_script_chmod",
+                    reason: error.to_string(),
+                }
+            })?;
+        }
+        Ok(path)
+    }
+
     fn sample_aspen_mapping(
         repository_id: &str,
         source_object_id: &str,
@@ -581,6 +607,79 @@
         };
         assert!(error.contains("mapping"));
         assert!(!output_dir.join("aspen-patch-request.json").exists());
+        assert!(!output_dir.join("aspen-patch-result.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn aspen_patch_execute_invokes_publisher_command_and_writes_receipts() -> Result<()> {
+        let input_path = write_temp_json("aspen-patch-execute-input.json", &sample_aspen_patch_dry_run_input())?;
+        let output_dir = test_temp_path("aspen-patch-execute-output");
+        let script = write_temp_script(
+            "aspen-publisher.py",
+            r#"#!/usr/bin/env python3
+import json, sys
+request = json.load(sys.stdin)
+print(json.dumps({
+  "patch_id": "real-patch-1",
+  "handle": f"aspen://{request['repository_id']}/patches/real-patch-1",
+  "diagnostic": "created by command publisher"
+}))
+"#,
+        )?;
+        let output = run_cli(&string_args(&[
+            "aspen-patch-execute",
+            "--input",
+            &input_path.display().to_string(),
+            "--publisher-command",
+            &script.display().to_string(),
+            "--output-dir",
+            &output_dir.display().to_string(),
+        ]))?;
+        let report: AspenPatchDryRunReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.aspen_patch_execute_report",
+                reason: error.to_string(),
+            }
+        })?;
+
+        assert_eq!(report.command, "aspen-patch-execute");
+        assert_eq!(report.status, "published");
+        assert_eq!(report.result.id, "real-patch-1");
+        assert_eq!(report.request.head_aspen_blake3, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert!(output_dir.join("aspen-patch-request.json").exists());
+        assert!(output_dir.join("aspen-patch-result.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn aspen_patch_execute_rejects_failed_publisher_command() -> Result<()> {
+        let input_path = write_temp_json("aspen-patch-failed-execute-input.json", &sample_aspen_patch_dry_run_input())?;
+        let output_dir = test_temp_path("aspen-patch-failed-execute-output");
+        let script = write_temp_script(
+            "aspen-publisher-fail.py",
+            r#"#!/usr/bin/env python3
+import sys
+print("boom", file=sys.stderr)
+sys.exit(2)
+"#,
+        )?;
+        let result = run_cli(&string_args(&[
+            "aspen-patch-execute",
+            "--input",
+            &input_path.display().to_string(),
+            "--publisher-command",
+            &script.display().to_string(),
+            "--output-dir",
+            &output_dir.display().to_string(),
+        ]));
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "aspen.command.exit_code",
+                ..
+            })
+        ));
         assert!(!output_dir.join("aspen-patch-result.json").exists());
         Ok(())
     }
