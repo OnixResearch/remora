@@ -114,6 +114,14 @@
             mkdir -p $out
             cp -R "$OUT_DIR"/. $out/
           '';
+          aspen-cli-patch-publisher = pkgs.runCommand "changebot-aspen-cli-patch-publisher" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/aspen-cli-patch-publisher
+            bash ${self}/scripts/check-aspen-cli-patch-publisher.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

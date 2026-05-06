@@ -582,14 +582,9 @@ mod tests {
     fn command_publisher_creates_aspen_patch_from_json_protocol() -> Result<()> {
         let script = test_script(
             "aspen-publisher-success",
-            r#"#!/usr/bin/env python3
-import json, sys
-request = json.load(sys.stdin)
-print(json.dumps({
-  "patch_id": "patch-123",
-  "handle": f"aspen://{request['repository_id']}/patches/patch-123",
-  "diagnostic": f"created {request['title']}"
-}))
+            r#"#!/usr/bin/env sh
+cat >/dev/null
+printf '%s\n' '{"patch_id":"patch-123","handle":"aspen://aspen-repo-1/patches/patch-123","diagnostic":"created Update dependency"}'
 "#,
         )?;
         let publisher = CommandAspenPatchPublisher::new(CommandAspenPatchPublisherConfig::new(
@@ -607,10 +602,9 @@ print(json.dumps({
     fn command_publisher_rejects_nonzero_exit_without_success_result() {
         let script = test_script(
             "aspen-publisher-fail",
-            r#"#!/usr/bin/env python3
-import sys
-print("nope", file=sys.stderr)
-sys.exit(7)
+            r#"#!/usr/bin/env sh
+echo nope >&2
+exit 7
 "#,
         )
         .expect("script should be written");
@@ -740,6 +734,23 @@ sys.exit(7)
             std::process::id(),
             std::thread::current().name().unwrap_or("test")
         ));
+        let content = match content.strip_prefix("#!/usr/bin/env ") {
+            Some(rest) => {
+                let env_path = std::env::var_os("PATH")
+                    .and_then(|path| {
+                        std::env::split_paths(&path)
+                            .map(|entry| entry.join("env"))
+                            .find(|candidate| candidate.is_file())
+                    })
+                    .ok_or_else(|| Error::InvalidPolicy {
+                        field: "test.script.env",
+                        reason: "unable to resolve env from PATH for executable test fixture"
+                            .to_owned(),
+                    })?;
+                format!("#!{} {}", env_path.display(), rest)
+            }
+            None => content.to_owned(),
+        };
         std::fs::write(&path, content).map_err(|error| Error::InvalidPolicy {
             field: "test.script.write",
             reason: error.to_string(),

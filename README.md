@@ -70,9 +70,20 @@ changebot aspen-patch-dry-run \
 ```
 
 It records `aspen-patch-request.json` and `aspen-patch-result.json` through the
-bounded recording publisher seam; see
-[`docs/examples/aspen-patch-dry-run.md`](docs/examples/aspen-patch-dry-run.md)
-and `scripts/check-aspen-patch-dry-run.sh`. Add `--hermes-dry-run`
+bounded recording publisher seam. The guarded execute path can call Aspen's
+native Patch COB CLI through `scripts/aspen-cli-patch-publisher.py`:
+
+```bash
+changebot aspen-patch-execute \
+  --input docs/examples/aspen-patch-dry-run-input.json \
+  --publisher-command scripts/aspen-cli-patch-publisher.py \
+  --output-dir /tmp/changebot-aspen-patch-execute
+```
+
+See [`docs/examples/aspen-patch-dry-run.md`](docs/examples/aspen-patch-dry-run.md),
+[`docs/examples/aspen-patch-execute.md`](docs/examples/aspen-patch-execute.md),
+`scripts/check-aspen-patch-dry-run.sh`, and
+`scripts/check-aspen-cli-patch-publisher.sh`. Add `--hermes-dry-run`
 to validate extracted `AskHermes` requests during orchestration without invoking
 a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
 and persist validated typed responses before apply/publish artifacts. The

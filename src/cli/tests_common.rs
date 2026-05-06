@@ -475,6 +475,22 @@
 
     fn write_temp_script(name: &str, content: &str) -> Result<PathBuf> {
         let path = test_temp_path(name);
+        let content = match content.strip_prefix("#!/usr/bin/env ") {
+            Some(rest) => {
+                let env_path = std::env::var_os("PATH")
+                    .and_then(|path| {
+                        std::env::split_paths(&path)
+                            .map(|entry| entry.join("env"))
+                            .find(|candidate| candidate.is_file())
+                    })
+                    .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                        field: "test_script_env",
+                        reason: "unable to resolve env from PATH for executable test fixture".to_owned(),
+                    })?;
+                format!("#!{} {}", env_path.display(), rest)
+            }
+            None => content.to_owned(),
+        };
         fs::write(&path, content).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_script",
             reason: error.to_string(),
@@ -617,14 +633,9 @@
         let output_dir = test_temp_path("aspen-patch-execute-output");
         let script = write_temp_script(
             "aspen-publisher.py",
-            r#"#!/usr/bin/env python3
-import json, sys
-request = json.load(sys.stdin)
-print(json.dumps({
-  "patch_id": "real-patch-1",
-  "handle": f"aspen://{request['repository_id']}/patches/real-patch-1",
-  "diagnostic": "created by command publisher"
-}))
+            r#"#!/usr/bin/env sh
+cat >/dev/null
+printf '%s\n' '{"patch_id":"real-patch-1","handle":"aspen://aspen-repo-1/patches/real-patch-1","diagnostic":"created by command publisher"}'
 "#,
         )?;
         let output = run_cli(&string_args(&[
@@ -658,10 +669,9 @@ print(json.dumps({
         let output_dir = test_temp_path("aspen-patch-failed-execute-output");
         let script = write_temp_script(
             "aspen-publisher-fail.py",
-            r#"#!/usr/bin/env python3
-import sys
-print("boom", file=sys.stderr)
-sys.exit(2)
+            r#"#!/usr/bin/env sh
+echo boom >&2
+exit 2
 "#,
         )?;
         let result = run_cli(&string_args(&[
