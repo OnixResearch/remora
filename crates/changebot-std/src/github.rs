@@ -10,6 +10,7 @@ use changebot_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::provider_http;
 use crate::shell::{
     ChangeRequestResult, ForgeClient, PatchSeriesResult, ReviewCommentPublicationChannel,
     ReviewCommentResult, ReviewSubmissionResult,
@@ -273,12 +274,7 @@ pub fn build_create_change_request(
 
     Ok(HttpRequest {
         method: "POST".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/pulls",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository
-        ),
+        url: github_repo_url(config, &["pulls"]),
         headers: vec![
             HttpHeader {
                 name: AUTHORIZATION_HEADER.to_owned(),
@@ -367,13 +363,7 @@ fn build_inline_review_comment_request(
     })?;
     Ok(HttpRequest {
         method: "POST".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/pulls/{}/comments",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            comment.change_request_id
-        ),
+        url: github_repo_url(config, &["pulls", &comment.change_request_id, "comments"]),
         headers: vec![
             HttpHeader {
                 name: AUTHORIZATION_HEADER.to_owned(),
@@ -452,13 +442,7 @@ pub fn build_get_change_request_request(
     validate_path_segment("review.change_request_id", change_request_id)?;
     Ok(HttpRequest {
         method: "GET".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/pulls/{}",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            change_request_id
-        ),
+        url: github_repo_url(config, &["pulls", change_request_id]),
         headers: authorization_headers(token),
         body: String::new(),
     })
@@ -473,13 +457,7 @@ pub fn build_get_change_request_diff_request(
     validate_path_segment("review.change_request_id", change_request_id)?;
     Ok(HttpRequest {
         method: "GET".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/pulls/{}",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            change_request_id
-        ),
+        url: github_repo_url(config, &["pulls", change_request_id]),
         headers: github_diff_headers(token),
         body: String::new(),
     })
@@ -496,14 +474,11 @@ pub fn build_get_check_runs_request(
     validate_path_segment("review.head_sha", head_sha)?;
     Ok(HttpRequest {
         method: "GET".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/commits/{}/check-runs?per_page={}",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            head_sha,
-            bounds.max_review_comments
-        ),
+        url: github_repo_url_with_query(
+            config,
+            &["commits", head_sha, "check-runs"],
+            &[("per_page", bounds.max_review_comments.to_string())],
+        )?,
         headers: github_json_headers(token),
         body: String::new(),
     })
@@ -528,17 +503,37 @@ pub fn build_list_open_change_requests_request(
     }
     Ok(HttpRequest {
         method: "GET".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/pulls?state=open&base={}&per_page={}",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            base_branch,
-            limit
-        ),
+        url: github_repo_url_with_query(
+            config,
+            &["pulls"],
+            &[
+                ("state", "open".to_owned()),
+                ("base", base_branch.to_owned()),
+                ("per_page", limit.to_string()),
+            ],
+        )?,
         headers: github_json_headers(token),
         body: String::new(),
     })
+}
+
+fn github_repo_url(config: &GithubAdapterConfig, segments: &[&str]) -> String {
+    provider_http::join_path(
+        &config.normalized_api_base_url(),
+        &[&["repos", &config.owner, &config.repository], segments].concat(),
+    )
+}
+
+fn github_repo_url_with_query(
+    config: &GithubAdapterConfig,
+    segments: &[&str],
+    params: &[(&str, String)],
+) -> Result<String> {
+    provider_http::url_with_query(
+        &config.normalized_api_base_url(),
+        &[&["repos", &config.owner, &config.repository], segments].concat(),
+        params,
+    )
 }
 
 fn authorization_headers(token: &SecretToken) -> Vec<HttpHeader> {
@@ -586,13 +581,7 @@ fn build_issue_comment_request(
     })?;
     Ok(HttpRequest {
         method: "POST".to_owned(),
-        url: format!(
-            "{}/repos/{}/{}/issues/{}/comments",
-            config.normalized_api_base_url(),
-            config.owner,
-            config.repository,
-            change_request_id
-        ),
+        url: github_repo_url(config, &["issues", change_request_id, "comments"]),
         headers: vec![
             HttpHeader {
                 name: AUTHORIZATION_HEADER.to_owned(),
@@ -670,35 +659,15 @@ fn capped_len_for_error(len: usize) -> u32 {
 }
 
 fn validate_api_base_url(value: &str) -> Result<()> {
-    let trimmed = value.trim();
-    if trimmed != value || trimmed.is_empty() {
-        return invalid_policy(
-            "github.api_base_url",
-            "must be non-empty without surrounding whitespace",
-        );
-    }
-    if !trimmed.starts_with("https://") {
-        return invalid_policy("github.api_base_url", "must start with https://");
-    }
-    if trimmed.contains('?') || trimmed.contains('#') {
-        return invalid_policy("github.api_base_url", "must not include query or fragment");
-    }
-    Ok(())
+    provider_http::validate_api_base_url("github.api_base_url", value)
 }
 
 fn validate_path_segment(field: &'static str, value: &str) -> Result<()> {
-    validate_text(field, value)?;
-    if value.contains('/') || value.contains('?') || value.contains('#') {
-        return invalid_policy(field, "must be a single URL path segment");
-    }
-    Ok(())
+    provider_http::validate_path_segment(field, value)
 }
 
 fn validate_text(field: &'static str, value: &str) -> Result<()> {
-    if value.trim() != value || value.is_empty() {
-        return invalid_policy(field, "must be non-empty without surrounding whitespace");
-    }
-    Ok(())
+    provider_http::validate_text(field, value)
 }
 
 fn validate_capabilities(capabilities: ForgeCapabilities) -> Result<()> {
@@ -1603,6 +1572,28 @@ mod tests {
                 reason: "must start with https://".to_owned(),
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn list_open_change_requests_encodes_discovery_query_values() -> core::result::Result<(), String>
+    {
+        let config = config();
+        let token = config.token.resolve().map_err(|error| error.to_string())?;
+        let request = build_list_open_change_requests_request(
+            &config,
+            "release/1 & injected=true",
+            7,
+            RunBounds::conservative_default(),
+            &token,
+        )
+        .map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            request.url,
+            "https://forge.example/repos/acme/project/pulls?state=open&base=release%2F1%20%26%20injected%3Dtrue&per_page=7"
+        );
+        assert!(!request.url.contains("&injected=true"));
         Ok(())
     }
 

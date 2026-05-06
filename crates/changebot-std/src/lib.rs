@@ -5,6 +5,7 @@ pub mod extraction_scanner;
 pub mod forge_contract;
 pub mod forgejo;
 pub mod github;
+mod provider_http;
 pub mod publication;
 pub mod radar_correlation_artifacts;
 pub mod reasoning;

@@ -242,6 +242,8 @@ def collect_findings(root: Path, include_cli_ux: bool, tigerstyle_findings: list
         add_regex(findings, root, rel, "credentialed-http-allowed", "medium", r"api_base_url\.starts_with\(\"http://\"\)|http:// or https://", "credentialed provider API base URL accepts plaintext HTTP")
     add_regex(findings, root, "crates/changebot-std/src/forgejo.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed Forgejo API base URL accepts plaintext HTTP")
     add_regex(findings, root, "crates/changebot-std/src/github.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed GitHub API base URL accepts plaintext HTTP")
+    for rel in ("crates/changebot-std/src/forgejo.rs", "crates/changebot-std/src/github.rs"):
+        add_regex(findings, root, rel, "provider-raw-query-interpolation", "medium", r"url:\s*format!", "provider request URL uses raw string interpolation instead of bounded helper/query encoding", production_only=True)
 
     cli_line_counts = [(path.relative_to(root).as_posix(), count_lines(path)) for path in cli_source_paths(root)]
     oversized_cli_modules = [(rel, lines) for rel, lines in cli_line_counts if lines > 5000]

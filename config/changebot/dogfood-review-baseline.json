@@ -21,6 +21,10 @@
       "max_count": 0,
       "severity": "medium"
     },
+    "provider-raw-query-interpolation": {
+      "max_count": 0,
+      "severity": "medium"
+    },
     "cli-god-module-budget": {
       "max_count": 0,
       "severity": "medium"
