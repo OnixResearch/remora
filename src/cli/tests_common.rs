@@ -1,0 +1,444 @@
+    use super::*;
+    use changebot_core::{
+        ChangeRequestRef, DependencyName, DiffFileObservation, DiffObservation, Ecosystem,
+        LineRange, ReviewFinding, ReviewFindingSource, ReviewInlineAnchor, ReviewInlineSide,
+        ReviewPolicy, ReviewSeverity, RiskLevel, UpdateKind, VersionText,
+    };
+    use changebot_std::{
+        CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
+        CommandExecutionStatus, ExecutableCommand, PhasedCommandExecutionResult,
+        PreflightCheckStatus, PreflightStatus, PreparedChangeRequestDraft, PreparedGitCommit,
+        PreparedGitPush, WorkspaceMutationSummary, WorkspacePreflightCheck,
+        WorkspacePreflightReport,
+    };
+
+    static TEMP_PATH_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn string_args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn test_temp_path(name: &str) -> PathBuf {
+        let counter = TEMP_PATH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "changebot-test-{}-{nanos}-{counter}-{name}",
+            std::process::id()
+        ))
+    }
+
+    fn sample_operator_config() -> OperatorConfig {
+        OperatorConfig {
+            bounds: RunBounds::conservative_default(),
+            update_policy: default_update_policy(),
+            forge_capabilities: ForgeCapabilities::plain_git(),
+            publication: ProviderPublicationPolicy {
+                enabled: false,
+                provider: None,
+                forgejo: None,
+                github: None,
+            },
+            reasoning: default_reasoning_policy(),
+            review: ReviewOperatorPolicy {
+                tone: "concise, evidence-backed, forge-neutral".to_owned(),
+                min_confidence_to_comment: 80,
+                escalate_on_low_confidence: true,
+            },
+            grouping: GroupingPolicy {
+                separate_security_updates: true,
+                max_updates_per_change_request: 4,
+            },
+            schedule: ReviewSchedulePolicy::default(),
+        }
+    }
+
+    fn sample_candidate() -> UpdateCandidate {
+        UpdateCandidate {
+            dependency: DependencyName {
+                value: "serde".to_owned(),
+            },
+            ecosystem: Ecosystem::Cargo,
+            manifest_path: "Cargo.toml".to_owned(),
+            current_version: VersionText {
+                value: "1.0.0".to_owned(),
+            },
+            target_version: VersionText {
+                value: "1.0.1".to_owned(),
+            },
+            update_kind: UpdateKind::Patch,
+            risk: RiskLevel::Low,
+        }
+    }
+
+    fn sample_major_candidate() -> UpdateCandidate {
+        let mut candidate = sample_candidate();
+        candidate.target_version = VersionText {
+            value: "2.0.0".to_owned(),
+        };
+        candidate.update_kind = UpdateKind::Major;
+        candidate.risk = RiskLevel::High;
+        candidate
+    }
+
+    fn sample_plan_input_file() -> PlanInputFile {
+        PlanInputFile {
+            repository: default_repository(),
+            candidates: vec![sample_candidate()],
+            policy: None,
+            forge_capabilities: None,
+            observed_at_unix_ms: 1,
+        }
+    }
+
+    fn sample_operator_stint(
+        dirty_state: DirtyState,
+        budget_decision: BudgetDecision,
+    ) -> OperatorStint {
+        let verification_receipt = SideEffectReceipt {
+            id: "verify-core".to_owned(),
+            kind: SideEffectKind::Verification,
+            status: ReceiptStatus::Success,
+            evidence: vec![changebot_core::ReceiptEvidence::CommandStatus {
+                command_summary: "cargo test -p changebot-core".to_owned(),
+                exit_code: 0,
+            }],
+            artifacts: Vec::new(),
+            reason_code: None,
+        };
+        let commit_receipt = SideEffectReceipt {
+            id: "commit".to_owned(),
+            kind: SideEffectKind::GitCommit,
+            status: ReceiptStatus::Success,
+            evidence: vec![changebot_core::ReceiptEvidence::CommitHash {
+                hash: "abc123".to_owned(),
+            }],
+            artifacts: Vec::new(),
+            reason_code: None,
+        };
+        OperatorStint {
+            id: "stint-test".to_owned(),
+            objective: "persist operator stint artifacts".to_owned(),
+            workflow: changebot_core::WorkflowKind::CodeReview,
+            repository: changebot_core::RepoResumePacket {
+                repository: default_repository(),
+                branch: "main".to_owned(),
+                head_ref: Some("abc123".to_owned()),
+                dirty_state,
+                active_openspec_changes: vec![changebot_core::OpenSpecChangeSummary {
+                    name: "add-operator-stint-operability".to_owned(),
+                    done_tasks: 4,
+                    todo_tasks: 6,
+                    in_progress_tasks: 0,
+                }],
+                latest_dashboard_artifacts: Vec::new(),
+            },
+            budget: changebot_core::BudgetState {
+                tool_calls_used: 4,
+                max_tool_calls: 64,
+                context_bytes_used: 1024,
+                max_context_bytes: 65_536,
+                decision: budget_decision,
+                reason_code: None,
+            },
+            receipts: vec![verification_receipt.clone(), commit_receipt],
+            delegation_receipts: Vec::new(),
+            verified_commit: Some(VerifiedCommitReceipt {
+                status: ReceiptStatus::Success,
+                commit_hash: Some("abc123".to_owned()),
+                pushed_remote: None,
+                pushed_ref: None,
+                verification_receipts: vec![verification_receipt],
+            }),
+            post_run_review: Some(PostRunReviewSummary {
+                outcome: StintOutcome::Completed,
+                changed_summary: "wrote operator artifacts".to_owned(),
+                verification_summary: "tests passed".to_owned(),
+                dirty_state,
+                commit_status: ReceiptStatus::Success,
+                push_status: ReceiptStatus::Pending,
+                next_step: "continue artifact status integration because receipts are persisted"
+                    .to_owned(),
+                reason_code: None,
+                policy_suggestions: Vec::new(),
+            }),
+        }
+    }
+
+    fn sample_reasoning_request() -> HermesRequest {
+        HermesRequest {
+            purpose: changebot_core::HermesPurpose::AssessUpdateRisk,
+            prompt: "assess serde update risk".to_owned(),
+            context: "serde 1.0.0 to 2.0.0".to_owned(),
+            response_schema: "RiskAssessment".to_owned(),
+            max_context_bytes: 1024,
+            max_attempts: 1,
+        }
+    }
+
+    fn sample_review_input() -> CodeReviewInput {
+        CodeReviewInput {
+            repository: default_repository(),
+            change_request: ChangeRequestRef {
+                id: "cr-7".to_owned(),
+                title: "tighten review path".to_owned(),
+                source_branch: "feature/review".to_owned(),
+                target_branch: "main".to_owned(),
+            },
+            diff: DiffObservation {
+                files: vec![DiffFileObservation {
+                    path: "src/lib.rs".to_owned(),
+                    hunks: 2,
+                    added_lines: 8,
+                    deleted_lines: 1,
+                    bytes: 512,
+                    inline_anchors: vec![ReviewInlineAnchor {
+                        commit_id: "abc123".to_owned(),
+                        file_path: "src/lib.rs".to_owned(),
+                        line: 3,
+                        side: ReviewInlineSide::Right,
+                        start_line: None,
+                        start_side: None,
+                    }],
+                }],
+                total_hunks: 2,
+                total_added_lines: 8,
+                total_deleted_lines: 1,
+                total_bytes: 512,
+            },
+            deterministic_findings: vec![ReviewFinding {
+                source: ReviewFindingSource::Deterministic,
+                severity: ReviewSeverity::Warning,
+                category: "bounds".to_owned(),
+                message: "Preserve explicit output bounds.".to_owned(),
+                file_path: Some("src/lib.rs".to_owned()),
+                line_range: Some(LineRange { start: 3, end: 3 }),
+                confidence: 95,
+                suggested_remediation: Some("Keep the cap close to the write.".to_owned()),
+            }],
+            ci_failures: Vec::new(),
+            policy: ReviewPolicy {
+                publish_inline_comments: true,
+                allow_summary_fallback: true,
+                request_hermes_for_complex_diff: true,
+                min_comment_confidence: 80,
+                max_repair_attempts: 1,
+            },
+            bounds: RunBounds::conservative_default(),
+            forge_capabilities: ForgeCapabilities::full_review_forge(),
+            observed_at_unix_ms: 1,
+        }
+    }
+
+    fn sample_forgejo_review_input() -> CodeReviewInput {
+        let mut input = sample_review_input();
+        input.repository = RepositoryRef {
+            forge: ForgeKind::Forgejo,
+            owner: "acme".to_owned(),
+            name: "project".to_owned(),
+            default_branch: BranchName {
+                value: "main".to_owned(),
+            },
+        };
+        input.change_request.id = "7".to_owned();
+        input
+    }
+
+    #[test]
+    fn inline_anchor_coverage_report_counts_anchors_by_side() -> Result<()> {
+        let mut input = sample_review_input();
+        let file =
+            input
+                .diff
+                .files
+                .first_mut()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.diff.files",
+                    reason: "missing sample file".to_owned(),
+                })?;
+        file.inline_anchors.push(ReviewInlineAnchor {
+            commit_id: "abc123".to_owned(),
+            file_path: "src/lib.rs".to_owned(),
+            line: 2,
+            side: ReviewInlineSide::Left,
+            start_line: None,
+            start_side: None,
+        });
+
+        let report = inline_anchor_coverage_report("test", &input)?;
+        let file_report =
+            report
+                .files
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.coverage.files",
+                    reason: "missing coverage file".to_owned(),
+                })?;
+        assert_eq!(report.total_anchor_count, 2);
+        assert_eq!(report.left_anchor_count, 1);
+        assert_eq!(report.right_anchor_count, 1);
+        assert_eq!(report.files_with_anchors, 1);
+        assert_eq!(file_report.left_anchor_count, 1);
+        assert_eq!(file_report.right_anchor_count, 1);
+        Ok(())
+    }
+
+    fn sample_enabled_publication_config() -> OperatorConfig {
+        let mut config = sample_operator_config();
+        config.forge_capabilities = ForgeCapabilities::full_review_forge();
+        config.update_policy.publication_mode = PublicationMode::DraftChangeRequest;
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::Forgejo),
+            forgejo: Some(ForgejoPublicationConfig {
+                api_base_url: "https://forge.example".to_owned(),
+                owner: "acme".to_owned(),
+                repository: "project".to_owned(),
+                base_branch: "main".to_owned(),
+                head_branch: "changebot/update".to_owned(),
+                token_env: "CHANGEBOT_FORGEJO_TOKEN_NOT_SET".to_owned(),
+                max_response_bytes: 16384,
+            }),
+            github: None,
+        };
+        config
+    }
+
+    fn successful_apply_report() -> ApplyReport {
+        ApplyReport {
+            command: "apply".to_owned(),
+            mode: "execute".to_owned(),
+            effect_count: 1,
+            effects: Vec::new(),
+            execution_plan: CommandExecutionPlan {
+                preflight: WorkspacePreflightReport {
+                    status: PreflightStatus::Ready,
+                    root: "/tmp/changebot-test".to_owned(),
+                    command_count: 1,
+                    mutating_command_count: 1,
+                    checks: vec![WorkspacePreflightCheck {
+                        name: "git_available".to_owned(),
+                        status: PreflightCheckStatus::Pass,
+                        detail: "git found".to_owned(),
+                    }],
+                },
+                setup_commands: Vec::new(),
+                effects: Vec::new(),
+                cleanup_commands: Vec::new(),
+                isolation: None,
+                git_push: None,
+            },
+            execution_report: Some(CommandExecutionReport {
+                status: CommandExecutionRunStatus::Succeeded,
+                preflight: WorkspacePreflightReport {
+                    status: PreflightStatus::Ready,
+                    root: "/tmp/changebot-test".to_owned(),
+                    command_count: 1,
+                    mutating_command_count: 1,
+                    checks: vec![WorkspacePreflightCheck {
+                        name: "git_available".to_owned(),
+                        status: PreflightCheckStatus::Pass,
+                        detail: "git found".to_owned(),
+                    }],
+                },
+                results: vec![PhasedCommandExecutionResult {
+                    phase: CommandExecutionPhase::Effect,
+                    effect_index: Some(1),
+                    result: CommandExecutionResult {
+                        command: ExecutableCommand {
+                            program: "cargo".to_owned(),
+                            args: vec!["check".to_owned()],
+                            working_directory: "/tmp/changebot-test".to_owned(),
+                            description: "run checks on `changebot/update`".to_owned(),
+                            mutates_workspace: false,
+                        },
+                        status: CommandExecutionStatus::Succeeded,
+                        exit_code: Some(0),
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    },
+                }],
+                workspace_summary: Some(WorkspaceMutationSummary {
+                    root: "/tmp/changebot-test".to_owned(),
+                    changed_file_count: 1,
+                    changed_files: vec!["Cargo.lock".to_owned()],
+                    diff_stat: "Cargo.lock | 2 +-".to_owned(),
+                    diff_stat_bytes: 18,
+                }),
+                prepared_commit: Some(PreparedGitCommit {
+                    branch_name: "changebot/update".to_owned(),
+                    commit_id: "abc123".to_owned(),
+                    subject: "Update serde".to_owned(),
+                    committed_file_count: 1,
+                    pushed_ref: Some(PreparedGitPush {
+                        remote: "origin".to_owned(),
+                        ref_name: "refs/heads/changebot/update".to_owned(),
+                        commit_id: "abc123".to_owned(),
+                        stdout_bytes: 0,
+                        stderr_bytes: 0,
+                    }),
+                }),
+                change_request_drafts: vec![PreparedChangeRequestDraft {
+                    effect_index: 2,
+                    title: "Update serde".to_owned(),
+                    body: "Prepared by guarded execution.".to_owned(),
+                    branch_name: "changebot/update".to_owned(),
+                    mode: PublicationMode::DraftChangeRequest,
+                    changed_file_count: 1,
+                    changed_files: vec!["Cargo.lock".to_owned()],
+                    diff_stat: "Cargo.lock | 2 +-".to_owned(),
+                    diff_stat_bytes: 18,
+                    commit_id: Some("abc123".to_owned()),
+                    prepared_branch_name: Some("changebot/update".to_owned()),
+                    pushed_ref: Some("refs/heads/changebot/update".to_owned()),
+                }],
+            }),
+        }
+    }
+
+    fn write_temp_json<T: Serialize>(name: &str, value: &T) -> Result<PathBuf> {
+        let path = test_temp_path(name);
+        fs::write(&path, to_json(value)?).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        Ok(path)
+    }
+
+    fn sample_schedule_config() -> OperatorConfig {
+        let mut config = sample_operator_config();
+        config.forge_capabilities = ForgeCapabilities::full_review_forge();
+        config.update_policy.publication_mode = PublicationMode::DraftChangeRequest;
+        config.schedule = ReviewSchedulePolicy {
+            enabled: true,
+            max_runs_per_invocation: 1,
+            retention_run_count: 2,
+            summary_fail_on: vec!["failed".to_owned()],
+            repositories: vec![ScheduledReviewRepository {
+                provider: ProviderKind::GitHub,
+                forgejo: None,
+                github: Some(ForgejoPublicationConfig {
+                    api_base_url: "https://api.github.com".to_owned(),
+                    owner: "acme".to_owned(),
+                    repository: "project".to_owned(),
+                    base_branch: "main".to_owned(),
+                    head_branch: "changebot/update".to_owned(),
+                    token_env: "CHANGEBOT_GITHUB_TOKEN_NOT_SET".to_owned(),
+                    max_response_bytes: 16384,
+                }),
+                reasoning: None,
+                summary_fail_on: Vec::new(),
+                discover_open_change_requests: false,
+                discovery_base_branch: None,
+                discovery_limit: 0,
+                change_requests: vec!["7".to_owned(), "8".to_owned()],
+            }],
+        };
+        config
+    }

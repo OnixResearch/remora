@@ -60,6 +60,21 @@ def count_lines(path: Path) -> int:
     return len(read_lines(path))
 
 
+def cli_source_paths(root: Path) -> list[Path]:
+    paths: list[Path] = []
+    wrapper = root / "src/cli.rs"
+    if wrapper.exists():
+        paths.append(wrapper)
+    cli_dir = root / "src/cli"
+    if cli_dir.exists():
+        paths.extend(sorted(cli_dir.glob("*.rs")))
+    return paths
+
+
+def cli_source_text(root: Path) -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in cli_source_paths(root))
+
+
 def run_cmd(argv: list[str], root: Path) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(argv, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, check=False)
@@ -102,16 +117,19 @@ def collect_findings(root: Path, include_cli_ux: bool) -> list[Finding]:
     add_regex(findings, root, "crates/changebot-std/src/reasoning.rs", "reasoning-predictable-temp-output", "high", r"std::env::temp_dir\(\)", "reasoning output capture uses predictable temp directory paths")
     add_regex(findings, root, "crates/changebot-std/src/commands.rs", "command-wait-with-output", "high", r"\.wait_with_output\(\)", "command output is captured before enforcing configured output caps")
     add_regex(findings, root, "crates/changebot-std/src/commands.rs", "run-checks-shell-c", "high", r"args:\s*vec!\[\"-c\"\.to_owned\(\),\s*command\.to_owned\(\)\]", "RunChecks converts check strings into sh -c execution", production_only=True)
-    add_regex(findings, root, "src/cli.rs", "credentialed-http-allowed", "medium", r"api_base_url\.starts_with\(\"http://\"\)|http:// or https://", "credentialed provider API base URL accepts plaintext HTTP")
+    for path in cli_source_paths(root):
+        rel = path.relative_to(root).as_posix()
+        add_regex(findings, root, rel, "credentialed-http-allowed", "medium", r"api_base_url\.starts_with\(\"http://\"\)|http:// or https://", "credentialed provider API base URL accepts plaintext HTTP")
     add_regex(findings, root, "crates/changebot-std/src/forgejo.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed Forgejo API base URL accepts plaintext HTTP")
     add_regex(findings, root, "crates/changebot-std/src/github.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed GitHub API base URL accepts plaintext HTTP")
 
-    cli_lines = count_lines(root / "src/cli.rs")
-    if cli_lines > 5000:
-        findings.append(Finding("cli-god-module-budget", "medium", "src/cli.rs", 1, f"src/cli.rs has {cli_lines} lines; budget is 5000", f"lines={cli_lines}"))
+    cli_line_counts = [(path.relative_to(root).as_posix(), count_lines(path)) for path in cli_source_paths(root)]
+    oversized_cli_modules = [(rel, lines) for rel, lines in cli_line_counts if lines > 5000]
+    for rel, lines in oversized_cli_modules:
+        findings.append(Finding("cli-god-module-budget", "medium", rel, 1, f"{rel} has {lines} lines; per-module budget is 5000", f"lines={lines}"))
 
     # One aggregate finding is enough to keep current fixed-tempdir debt visible without making the baseline line-fragile.
-    cli_text = (root / "src/cli.rs").read_text(encoding="utf-8") if (root / "src/cli.rs").exists() else ""
+    cli_text = cli_source_text(root)
     fixed_temp_matches = re.findall(r"std::env::temp_dir\(\)\.join\(\"changebot-[^\"]+\"\)", cli_text)
     if fixed_temp_matches:
         findings.append(Finding("fixed-tempdir-tests", "low", "src/cli.rs", 8695, f"tests use {len(fixed_temp_matches)} fixed std::env::temp_dir paths", fixed_temp_matches[0]))
@@ -122,10 +140,9 @@ def collect_findings(root: Path, include_cli_ux: bool) -> list[Finding]:
                 findings.append(Finding("fixed-tempdir-tests", "low", "scripts/check-nickel-pipeline-configs.sh", idx, "Nickel pipeline check uses fixed /tmp changebot paths", line.strip()))
                 break
 
-    lines = read_lines(root / "src/cli.rs") if (root / "src/cli.rs").exists() else []
-    resume_function = "\n".join(lines[3155:3238])
-    if "newest_resume_dependency_timestamp" not in resume_function or "resume_stage_dependency_paths" not in resume_function:
-        findings.append(Finding("pipeline-resume-config-only-freshness", "high", "src/cli.rs", 3156, "pipeline resume freshness must include stage input artifact/dependency freshness checks", "missing resume dependency freshness check"))
+    cli_text = cli_source_text(root)
+    if "newest_resume_dependency_timestamp" not in cli_text or "resume_stage_dependency_paths" not in cli_text:
+        findings.append(Finding("pipeline-resume-config-only-freshness", "high", "src/cli/pipeline.rs", 159, "pipeline resume freshness must include stage input artifact/dependency freshness checks", "missing resume dependency freshness check"))
 
     if include_cli_ux:
         collect_cli_ux(root, findings)

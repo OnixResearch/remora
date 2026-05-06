@@ -1,0 +1,3008 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use changebot_core::{
+    BranchName, BudgetDecision, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan,
+    DelegationReceipt, DirtyState, Effect, ExternalAnalysisArtifact, ExternalAnalysisBounds,
+    ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
+    ForgeCapabilities, ForgeKind, HermesRequest, OperatorBounds, OperatorStint,
+    ParentVerificationStatus, PlanningInput, PostRunReviewSummary, PublicationMode,
+    RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
+    RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
+    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    SideEffectKind, SideEffectReceipt, StintOutcome, TigerstyleAlertStatus, TigerstyleFinding,
+    TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleRolloutProfile,
+    TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
+    plan_code_review_run, plan_update_run,
+};
+use changebot_std::github::{
+    GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
+    UreqHttpTransport as GithubUreqHttpTransport,
+};
+use changebot_std::{
+    CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
+    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits,
+    ExternalAnalysisArtifactSource, ExternalAnalysisArtifactsConfig,
+    ExternalAnalysisArtifactsReport, ForgeClient, ForgejoAdapterConfig, ForgejoForgeClient,
+    ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest, InMemoryForgeClient,
+    PatchSeriesResult, PreparedPublicationReport, RadarCorrelationArtifactsConfig,
+    ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
+    ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
+    StdReasoningCommandRunner, TigerstyleFindingsArtifactSource, TigerstyleScannerConfig,
+    UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
+    build_isolated_git_worktree_execution_plan_with_push, build_radar_correlation_from_artifacts,
+    execute_command_execution_plan, import_external_analysis_artifacts,
+    publish_prepared_change_requests, read_extraction_scanner_report,
+    read_tigerstyle_fixture_report, run_tigerstyle_scanner,
+};
+use serde::{Deserialize, Serialize};
+
+const MAX_CLI_ARGS: usize = 32;
+const MAX_INPUT_FILE_BYTES: u64 = 512 * 1024;
+const MAX_OUTPUT_FILE_BYTES: usize = 512 * 1024;
+const MAX_REVIEW_SCHEDULE_FAIL_ON_SELECTORS: usize = 8;
+const REVIEW_SCHEDULE_PRE_RUN_FAILURE_FILE: &str = "review-schedule-pre-run-failure.json";
+const REVIEW_SCHEDULE_LAST_STATUS_FILE: &str = "review-schedule-last-status.json";
+const OPERATOR_STINT_FILE: &str = "operator-stint.json";
+const REPO_RESUME_FILE: &str = "repo-resume.json";
+const VERIFICATION_RECEIPTS_FILE: &str = "verification-receipts.json";
+const DELEGATION_RECEIPTS_FILE: &str = "delegation-receipts.json";
+const POST_RUN_REVIEW_FILE: &str = "post-run-review.json";
+const MAX_PIPELINE_RESUME_DEPENDENCY_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliReport {
+    pub command: String,
+    pub status: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScanReport {
+    command: String,
+    root: String,
+    manifest_count: u32,
+    manifests: Vec<changebot_core::ManifestObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PlanInputFile {
+    repository: RepositoryRef,
+    candidates: Vec<UpdateCandidate>,
+    policy: Option<UpdatePolicy>,
+    forge_capabilities: Option<ForgeCapabilities>,
+    observed_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ApplyReport {
+    command: String,
+    mode: String,
+    effect_count: u32,
+    effects: Vec<Effect>,
+    execution_plan: CommandExecutionPlan,
+    execution_report: Option<CommandExecutionReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PublishReport {
+    command: String,
+    mode: String,
+    provider: ProviderKind,
+    repository: RepositoryRef,
+    publication: PreparedPublicationReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningAskReport {
+    command: String,
+    mode: String,
+    purpose: changebot_core::HermesPurpose,
+    status: String,
+    raw_response: Option<String>,
+    validated_summary: Option<String>,
+    typed_response: Option<changebot_core::HermesResponse>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningRequestArtifact {
+    effect_index: u32,
+    request: HermesRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningRequestsArtifact {
+    command: String,
+    request_count: u32,
+    requests: Vec<ReasoningRequestArtifact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningStageReport {
+    command: String,
+    mode: String,
+    request_count: u32,
+    reports: Vec<ReasoningAskReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    scan_report_path: Option<String>,
+    plan_path: String,
+    hermes_requests_path: Option<String>,
+    hermes_report_path: Option<String>,
+    apply_report_path: String,
+    publish_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewOrchestrationReport {
+    command: String,
+    input_source: String,
+    state_dir: String,
+    review_input_path: String,
+    inline_anchor_coverage_path: String,
+    review_report_path: String,
+    review_dashboard_path: String,
+    hermes_requests_path: String,
+    hermes_report_path: Option<String>,
+    publish_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarConfigFile {
+    scanner_output_path: String,
+    bounds: Option<ExtractionRadarBounds>,
+    #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarInputArtifact {
+    command: String,
+    scanner_output_path: String,
+    backend: String,
+    bounds: ExtractionRadarBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionCandidatesArtifact {
+    schema_version: String,
+    command: String,
+    candidate_count: u32,
+    excluded_count: u32,
+    candidates: Vec<ExtractionCandidate>,
+    excluded_candidates: Vec<ExtractionCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarDashboard {
+    command: String,
+    backend: String,
+    candidate_count: u32,
+    high_confidence_extraction_count: u32,
+    repo_spread: u32,
+    excluded_cluster_counts: Vec<ExtractionExclusionCount>,
+    source_artifact_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionExclusionCount {
+    reason: ExtractionExclusionReason,
+    count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExtractionRadarOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    candidates_artifact_path: String,
+    report_artifact_path: String,
+    dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarConfigFile {
+    repository_root: String,
+    #[serde(default)]
+    fixture_path: Option<String>,
+    #[serde(default)]
+    command_args: Option<Vec<String>>,
+    #[serde(default)]
+    tool_version: Option<String>,
+    #[serde(default)]
+    policy: Option<TigerstyleThresholdPolicy>,
+    #[serde(default)]
+    bounds: Option<TigerstyleRadarBounds>,
+    #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarInputArtifact {
+    command: String,
+    repository_root: String,
+    fixture_path: Option<String>,
+    backend: String,
+    command_args: Vec<String>,
+    tool_version: Option<String>,
+    policy: TigerstyleThresholdPolicy,
+    bounds: TigerstyleRadarBounds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleFindingsArtifact {
+    schema_version: String,
+    command: String,
+    finding_count: u32,
+    findings: Vec<TigerstyleFinding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarDashboard {
+    command: String,
+    backend: String,
+    alert_status: TigerstyleAlertStatus,
+    finding_count: u32,
+    error_count: u32,
+    warning_count: u32,
+    file_count: u32,
+    crate_count: u32,
+    truncated: bool,
+    source_artifact_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    findings_artifact_path: String,
+    report_artifact_path: String,
+    dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct TigerstyleRadarSampleReport {
+    command: String,
+    mode: String,
+    output_path: Option<String>,
+    sample: TigerstyleRadarConfigFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelateConfigFile {
+    extraction_candidates_path: String,
+    tigerstyle_findings: Vec<RadarCorrelateTigerstyleSourceConfig>,
+    #[serde(default)]
+    external_analysis: Vec<RadarCorrelateExternalAnalysisSourceConfig>,
+    #[serde(default)]
+    external_analysis_bounds: Option<ExternalAnalysisBounds>,
+    #[serde(default)]
+    policy: Option<RadarCorrelationPolicy>,
+    #[serde(default)]
+    bounds: Option<RadarCorrelationBounds>,
+    #[serde(default)]
+    reasoning_bounds: Option<RunBounds>,
+    #[serde(default)]
+    max_artifact_bytes: Option<u32>,
+    #[serde(default)]
+    max_dashboard_candidate_ids: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelateTigerstyleSourceConfig {
+    repository_id: String,
+    path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelateExternalAnalysisSourceConfig {
+    path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelateSampleReport {
+    command: String,
+    mode: String,
+    output_path: Option<String>,
+    sample: RadarCorrelateConfigFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelationOverlapsArtifact {
+    command: String,
+    overlap_count: u32,
+    overlaps: Vec<RadarCorrelationOverlap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarCorrelationOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    overlaps_artifact_path: String,
+    report_artifact_path: String,
+    dashboard_artifact_path: String,
+    reasoning_requests_path: Option<String>,
+    reasoning_report_path: Option<String>,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisConfigFile {
+    artifact_paths: Vec<String>,
+    #[serde(default)]
+    bounds: Option<ExternalAnalysisBounds>,
+    #[serde(default)]
+    max_artifact_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisInputArtifact {
+    command: String,
+    artifact_paths: Vec<String>,
+    bounds: ExternalAnalysisBounds,
+    max_artifact_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ExternalAnalysisOrchestrationReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    input_artifact_path: String,
+    report_artifact_path: String,
+    accepted_count: u32,
+    rejected_count: u32,
+    truncated_count: u32,
+    unsupported_count: u32,
+    observation_count: u32,
+    diagnostic_count: u32,
+    source_artifact_count: u32,
+    stage_count: u32,
+    stages: Vec<OrchestrationStageReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct VericoderTrajectoryWrapperReport {
+    command: String,
+    mode: String,
+    status: String,
+    trajectory_path: String,
+    output_path: String,
+    artifact_id: String,
+    observation_count: u32,
+    source_artifact_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderTrajectoryRecord {
+    schema_version: String,
+    id: String,
+    #[serde(default)]
+    status: Option<String>,
+    original_candidate: VericoderOriginalCandidate,
+    oracle_outcome: VericoderOracleOutcome,
+    #[serde(default)]
+    final_contract: Option<VericoderFinalContract>,
+    #[serde(default)]
+    index: Option<VericoderTrajectoryIndex>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderOriginalCandidate {
+    id: String,
+    source: VericoderSourceRef,
+    span: VericoderSpan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderSourceRef {
+    path: String,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct VericoderSpan {
+    line_start: u32,
+    line_end: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderOracleOutcome {
+    kind: String,
+    exit_status: i32,
+    sha256: String,
+    #[serde(default)]
+    transcript: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderFinalContract {
+    #[serde(default)]
+    family: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct VericoderTrajectoryIndex {
+    #[serde(default)]
+    local_record_path: Option<String>,
+    #[serde(default)]
+    proof_family: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ConfigLintReport {
+    command: String,
+    mode: String,
+    input_path: String,
+    kind: String,
+    status: String,
+    diagnostic_count: u32,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ConfigLintDiagnostic {
+    code: String,
+    severity: String,
+    field: String,
+    artifact_role: Option<String>,
+    path: Option<String>,
+    message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineLintReport {
+    command: String,
+    mode: String,
+    manifest_path: String,
+    status: String,
+    stage_count: u32,
+    diagnostic_count: u32,
+    stages: Vec<ConfigLintReport>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunReport {
+    command: String,
+    mode: String,
+    manifest_path: String,
+    status: String,
+    lint_report: Option<PipelineLintReport>,
+    stage_count: u32,
+    skipped_stage_count: u32,
+    diagnostic_count: u32,
+    stages: Vec<PipelineRunStageReport>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunStageReport {
+    kind: String,
+    config_path: String,
+    state_dir: String,
+    status: String,
+    report_path: Option<String>,
+    diagnostic_count: u32,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunSummary {
+    command: String,
+    mode: String,
+    input_path: String,
+    source_command: String,
+    source_status: String,
+    manifest_path: String,
+    stage_count: u32,
+    skipped_stage_count: u32,
+    failed_stage_count: u32,
+    diagnostic_count: u32,
+    stages: Vec<PipelineRunStageSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunStageSummary {
+    kind: String,
+    status: String,
+    config_path: String,
+    report_path: Option<String>,
+    diagnostic_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLog {
+    #[serde(rename = "$schema")]
+    schema: String,
+    version: String,
+    runs: Vec<SarifRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRun {
+    tool: SarifTool,
+    results: Vec<SarifResult>,
+    properties: SarifRunProperties,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifDriver {
+    name: String,
+    information_uri: String,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRule {
+    id: String,
+    name: String,
+    short_description: SarifMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResult {
+    rule_id: String,
+    level: String,
+    message: SarifMessage,
+    locations: Vec<SarifLocation>,
+    properties: SarifResultProperties,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifMessage {
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocation {
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPhysicalLocation {
+    artifact_location: SarifArtifactLocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResultProperties {
+    field: String,
+    severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_role: Option<String>,
+    source_command: String,
+    source_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRunProperties {
+    command: String,
+    input_path: String,
+    source_status: String,
+    diagnostic_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PipelineLintManifest {
+    schema_version: String,
+    config_exports: Vec<PipelineLintManifestExport>,
+    lint_order: Vec<String>,
+    #[serde(default)]
+    state_dir: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct PipelineLintManifestExport {
+    kind: String,
+    field: String,
+    path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigLintKind {
+    ExtractionRadar,
+    TigerstyleRadar,
+    ExternalAnalysis,
+    RadarCorrelate,
+}
+
+impl ConfigLintKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ExtractionRadar => "extraction-radar",
+            Self::TigerstyleRadar => "tigerstyle-radar",
+            Self::ExternalAnalysis => "external-analysis",
+            Self::RadarCorrelate => "radar-correlate",
+        }
+    }
+
+    fn nickel_field(self) -> &'static str {
+        match self {
+            Self::ExtractionRadar => "configs.extraction_radar",
+            Self::TigerstyleRadar => "configs.tigerstyle_radar",
+            Self::ExternalAnalysis => "configs.external_analysis",
+            Self::RadarCorrelate => "configs.radar_correlate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarDemoReport {
+    command: String,
+    mode: String,
+    output_dir: String,
+    external_source: String,
+    fixture_paths: Vec<String>,
+    config_paths: Vec<String>,
+    state_dirs: Vec<String>,
+    run_commands: Vec<String>,
+    run_reports: Vec<RadarDemoRunReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RadarDemoRunReport {
+    command: String,
+    state_dir: String,
+    report_path: String,
+}
+
+struct RadarDemoPipelinePaths<'a> {
+    extraction_config_path: &'a Path,
+    tigerstyle_config_path: &'a Path,
+    external_config_path: &'a Path,
+    radar_config_path: &'a Path,
+    state_dir: &'a Path,
+    vericoder_trajectory_path: &'a Path,
+    external_artifact_path: &'a Path,
+    vericoder_wrap_report_path: &'a Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RadarDemoExternalSource {
+    Normalized,
+    VericoderWrapper,
+}
+
+impl RadarDemoExternalSource {
+    fn from_options(options: &ParsedOptions<'_>) -> Result<Self> {
+        match options
+            .string_value("--external-source")
+            .unwrap_or("normalized")
+        {
+            "normalized" => Ok(Self::Normalized),
+            "vericoder-wrapper" => Ok(Self::VericoderWrapper),
+            value => invalid_policy(
+                "radar_demo.external_source",
+                format!("unsupported external source `{value}`"),
+            ),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Normalized => "normalized",
+            Self::VericoderWrapper => "vericoder-wrapper",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewDashboardReport {
+    command: String,
+    repository: RepositoryRef,
+    change_request_id: String,
+    review_report_path: String,
+    inline_anchor_coverage_path: String,
+    publish_report_path: Option<String>,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewFetchReport {
+    command: String,
+    status: String,
+    review_input_path: String,
+    inline_anchor_coverage_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InlineAnchorCoverageReport {
+    command: String,
+    provider: ForgeKind,
+    repository: RepositoryRef,
+    change_request_id: String,
+    file_count: u32,
+    files_with_anchors: u32,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files: Vec<InlineAnchorFileCoverage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct InlineAnchorFileCoverage {
+    path: String,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    lock_path: String,
+    run_count: u32,
+    planned_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    rollup_report_path: String,
+    index_report_path: String,
+    removed_run_dirs: Vec<String>,
+    runs: Vec<ReviewScheduleRunReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleRollupReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    schedule_report_path: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    dashboard_count: u32,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleIndexReport {
+    command: String,
+    state_dir: String,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    retained_rollups: Vec<ReviewScheduleIndexEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleIndexEntry {
+    schedule_report_path: String,
+    rollup_report_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleSummaryReport {
+    command: String,
+    state_dir: String,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    retained_rollup_count: u32,
+    mode: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    dashboard_count: u32,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    total_anchor_count: u32,
+    left_anchor_count: u32,
+    right_anchor_count: u32,
+    files_with_anchors: u32,
+    posted_comment_count: u32,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleStatusReport {
+    command: String,
+    state_dir: String,
+    health: String,
+    alerting: bool,
+    fail_on_selector_count: u32,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    mode: String,
+    run_count: u32,
+    planned_count: u32,
+    ok_count: u32,
+    failed_count: u32,
+    skipped_count: u32,
+    pre_run_failure_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    dashboard_count: u32,
+    finding_count: u32,
+    posted_comment_count: u32,
+    total_anchor_count: u32,
+    operator_status: OperatorStatusSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleLastStatusReport {
+    command: String,
+    state_dir: String,
+    health: String,
+    alerting: bool,
+    mode: String,
+    fail_on_selector_count: u32,
+    matched_selector_count: u32,
+    fail_on_selectors: Vec<String>,
+    matched_selectors: Vec<String>,
+    run_count: u32,
+    failed_count: u32,
+    pre_run_failure_count: u32,
+    failure_code_counts: Vec<ReviewScheduleFailureCodeCount>,
+    latest_schedule_report_path: String,
+    latest_rollup_report_path: String,
+    operator_status: OperatorStatusSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewSchedulePreRunFailureReport {
+    command: String,
+    status: String,
+    health: String,
+    state_dir: String,
+    failure_code: ReviewScheduleFailureCode,
+    error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorStintArtifactsReport {
+    command: String,
+    mode: String,
+    state_dir: String,
+    operator_stint_path: String,
+    repo_resume_path: String,
+    verification_receipts_path: String,
+    delegation_receipts_path: String,
+    post_run_review_path: String,
+    receipt_count: u32,
+    delegation_receipt_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct VerificationReceiptsArtifact {
+    schema_version: String,
+    receipts: Vec<SideEffectReceipt>,
+    verified_commit: Option<VerifiedCommitReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DelegationReceiptsArtifact {
+    schema_version: String,
+    delegation_receipts: Vec<DelegationReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorStatusSummary {
+    active_openspec_queue: Vec<String>,
+    dirty_state: String,
+    verification_status: String,
+    commit_status: String,
+    push_status: String,
+    missing_receipts: bool,
+    unverified_delegated_work: bool,
+    dirty_after_mutation: bool,
+    budget_exceeded_mutation_attempt: bool,
+    next_step: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewScheduleFailureCode {
+    ConfigError,
+    LockContention,
+    ProviderFailure,
+    ChildReviewFailure,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewScheduleFailOnSelector {
+    Failed,
+    PreRunFailure,
+    MissingReceipts,
+    UnverifiedDelegatedWork,
+    DirtyAfterMutation,
+    BudgetExceededMutationAttempt,
+    FailureCode(ReviewScheduleFailureCode),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleFailureCodeCount {
+    failure_code: ReviewScheduleFailureCode,
+    count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewScheduleRunReport {
+    provider: ProviderKind,
+    repository: RepositoryRef,
+    change_request_id: String,
+    reasoning_cli: String,
+    state_dir: String,
+    status: String,
+    failure_code: Option<ReviewScheduleFailureCode>,
+    review_report_path: Option<String>,
+    review_dashboard_path: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OrchestrationStageReport {
+    name: String,
+    status: String,
+    artifact_path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishStageMode {
+    DryRun,
+    Execute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReasoningStageMode {
+    DryRun,
+    Execute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewMode {
+    DryRun,
+    HermesDryRun,
+    HermesExecute,
+    PublishDryRun,
+    PublishExecute,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewPublicationReport {
+    mode: String,
+    posted_comment_count: u32,
+    submitted_review_count: u32,
+    patch_artifact_count: u32,
+    skipped_effect_count: u32,
+    comment_urls: Vec<String>,
+    routing_reason_code_counts: Vec<ReviewCommentRoutingReasonCodeCount>,
+    comment_details: Vec<ReviewPublishedCommentDetail>,
+    review_urls: Vec<String>,
+    patch_artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewCommentRoutingReasonCode {
+    InlinePosted,
+    MissingInlineAnchor,
+    RangeUnsupported,
+    ProviderInlineUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewCommentRoutingReasonCodeCount {
+    routing_reason_code: ReviewCommentRoutingReasonCode,
+    count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewPublishedCommentDetail {
+    id: String,
+    url: String,
+    channel: ReviewCommentPublicationChannel,
+    routing_reason_code: ReviewCommentRoutingReasonCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewRunReport {
+    command: String,
+    mode: String,
+    repository: RepositoryRef,
+    change_request_id: String,
+    finding_count: u32,
+    effect_count: u32,
+    escalation_note_count: u32,
+    escalation_reason_code_counts: Vec<ReviewEscalationReasonCodeCount>,
+    escalation_notes: Vec<ReviewEscalationNote>,
+    plan: CodeReviewPlan,
+    hermes_requests: ReasoningRequestsArtifact,
+    hermes_report: Option<ReasoningStageReport>,
+    publication_report: Option<ReviewPublicationReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationReasonCodeCount {
+    reason_code: ReviewEscalationReasonCode,
+    count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationNote {
+    reason: String,
+    reason_code: ReviewEscalationReasonCode,
+    finding_count: u32,
+    findings: Vec<ReviewEscalationFindingSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewEscalationReasonCode {
+    UnanchoredInlineComment,
+    LowConfidenceFinding,
+    CiRepairLimitReached,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewEscalationFindingSummary {
+    category: String,
+    file_path: Option<String>,
+    line_start: Option<u32>,
+    line_end: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OperatorConfig {
+    bounds: RunBounds,
+    update_policy: UpdatePolicy,
+    forge_capabilities: ForgeCapabilities,
+    publication: ProviderPublicationPolicy,
+    #[serde(default = "default_reasoning_policy")]
+    reasoning: ReasoningOperatorPolicy,
+    review: ReviewOperatorPolicy,
+    grouping: GroupingPolicy,
+    #[serde(default)]
+    schedule: ReviewSchedulePolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ProviderPublicationPolicy {
+    enabled: bool,
+    provider: Option<ProviderKind>,
+    forgejo: Option<ForgejoPublicationConfig>,
+    github: Option<ForgejoPublicationConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum ProviderKind {
+    Forgejo,
+    Gitea,
+    GitHub,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ForgejoPublicationConfig {
+    api_base_url: String,
+    owner: String,
+    repository: String,
+    base_branch: String,
+    head_branch: String,
+    token_env: String,
+    max_response_bytes: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReasoningOperatorPolicy {
+    cli: String,
+    binary: String,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    toolsets: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    max_stdout_bytes: Option<u32>,
+    #[serde(default)]
+    max_stderr_bytes: Option<u32>,
+}
+
+fn default_reasoning_policy() -> ReasoningOperatorPolicy {
+    ReasoningOperatorPolicy {
+        cli: "hermes".to_owned(),
+        binary: "hermes".to_owned(),
+        model: None,
+        provider: None,
+        toolsets: None,
+        timeout_secs: None,
+        max_stdout_bytes: None,
+        max_stderr_bytes: None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ReviewOperatorPolicy {
+    tone: String,
+    min_confidence_to_comment: u8,
+    escalate_on_low_confidence: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct GroupingPolicy {
+    separate_security_updates: bool,
+    max_updates_per_change_request: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+struct ReviewSchedulePolicy {
+    enabled: bool,
+    max_runs_per_invocation: u32,
+    retention_run_count: u32,
+    #[serde(default)]
+    summary_fail_on: Vec<String>,
+    repositories: Vec<ScheduledReviewRepository>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ScheduledReviewRepository {
+    provider: ProviderKind,
+    forgejo: Option<ForgejoPublicationConfig>,
+    github: Option<ForgejoPublicationConfig>,
+    #[serde(default)]
+    reasoning: Option<ReasoningOperatorPolicy>,
+    #[serde(default)]
+    summary_fail_on: Vec<String>,
+    #[serde(default)]
+    discover_open_change_requests: bool,
+    #[serde(default)]
+    discovery_base_branch: Option<String>,
+    #[serde(default)]
+    discovery_limit: u32,
+    change_requests: Vec<String>,
+}
+
+pub fn run_cli(args: &[String]) -> Result<String> {
+    validate_arg_count(args)?;
+    let Some(command) = args.first().map(String::as_str) else {
+        return Ok(help_text());
+    };
+
+    match command {
+        "help" | "--help" | "-h" => Ok(help_text()),
+        "--version" | "-V" | "version" => Ok(version_text()),
+        "scan" => run_scan(rest_args(args)?),
+        "plan" => run_plan(rest_args(args)?),
+        "apply" => run_apply(rest_args(args)?),
+        "publish" => run_publish(rest_args(args)?),
+        "orchestrate" => run_orchestrate(rest_args(args)?),
+        "review-fetch" => run_review_fetch(rest_args(args)?),
+        "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
+        "extraction-radar" => run_extraction_radar(rest_args(args)?),
+        "tigerstyle-radar" => run_tigerstyle_radar(rest_args(args)?),
+        "radar-correlate" => run_radar_correlate(rest_args(args)?),
+        "external-analysis" => run_external_analysis(rest_args(args)?),
+        "radar-demo" => run_radar_demo(rest_args(args)?),
+        "pipeline" => run_pipeline(rest_args(args)?),
+        "review-schedule" => run_review_schedule(rest_args(args)?),
+        "operator-stint" => run_operator_stint(rest_args(args)?),
+        "review" => run_review(rest_args(args)?),
+        "hermes" => run_hermes(rest_args(args)?),
+        "config" => run_config(rest_args(args)?),
+        "report" => run_report(rest_args(args)?),
+        unknown => invalid_policy("command", format!("unsupported command `{unknown}`")),
+    }
+}
+
+fn run_scan(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let root = options
+        .path_value("--root")?
+        .unwrap_or_else(|| PathBuf::from("."));
+    let limits = CargoDiscoveryLimits {
+        max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
+        max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
+    };
+    let discovery = CargoManifestDiscovery::new(root.clone(), limits)?;
+    let manifests = discovery.discover()?;
+    let manifest_count = bounded_u32(manifests.len())?;
+    let report = ScanReport {
+        command: "scan".to_owned(),
+        root: root.display().to_string(),
+        manifest_count,
+        manifests,
+    };
+    to_json(&report)
+}
+
+fn run_plan(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let config = read_optional_operator_config(&options)?;
+    let plan = plan_from_input_file(&input_path, config.as_ref())?;
+    to_json(&plan)
+}
+
+fn plan_from_input_file(
+    input_path: &Path,
+    config: Option<&OperatorConfig>,
+) -> Result<changebot_core::UpdatePlan> {
+    let input: PlanInputFile = read_json_file(input_path)?;
+    plan_from_input(input, config)
+}
+
+fn plan_from_input(
+    input: PlanInputFile,
+    config: Option<&OperatorConfig>,
+) -> Result<changebot_core::UpdatePlan> {
+    let bounds = config.map_or_else(RunBounds::conservative_default, |value| value.bounds);
+    let policy = input.policy.unwrap_or_else(|| {
+        config
+            .map(|value| value.update_policy.clone())
+            .unwrap_or_else(default_update_policy)
+    });
+    let forge_capabilities = input.forge_capabilities.unwrap_or_else(|| {
+        config
+            .map(|value| value.forge_capabilities)
+            .unwrap_or_else(default_forge_capabilities)
+    });
+    plan_update_run(PlanningInput {
+        repository: input.repository,
+        candidates: input.candidates,
+        policy,
+        bounds,
+        forge_capabilities,
+        observed_at_unix_ms: input.observed_at_unix_ms,
+    })
+}
+
+fn run_apply(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_apply_mode(is_dry_run, should_execute, &options)?;
+    let input_path = require_path(&options, "--plan")?;
+    let root = options
+        .path_value("--root")?
+        .unwrap_or_else(|| PathBuf::from("."));
+    let plan: changebot_core::UpdatePlan = read_json_file(&input_path)?;
+    let effect_count = bounded_u32(plan.effects.len())?;
+    let execution_plan = build_apply_execution_plan(&root, &plan.effects, &options)?;
+    let execution_report = if should_execute {
+        Some(execute_command_execution_plan(
+            &execution_plan,
+            CommandRunnerLimits::conservative_default(),
+        )?)
+    } else {
+        None
+    };
+    let report = ApplyReport {
+        command: "apply".to_owned(),
+        mode: if should_execute { "execute" } else { "dry-run" }.to_owned(),
+        effect_count,
+        effects: plan.effects,
+        execution_plan,
+        execution_report,
+    };
+    to_json(&report)
+}
+
+fn validate_apply_mode(
+    is_dry_run: bool,
+    should_execute: bool,
+    options: &ParsedOptions<'_>,
+) -> Result<()> {
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "apply_mode",
+            "apply requires exactly one of --dry-run or --execute",
+        );
+    }
+    if should_execute && options.string_value("--isolated-worktree").is_none() {
+        return invalid_policy(
+            "--isolated-worktree",
+            "--execute requires an explicit isolated worktree path",
+        );
+    }
+    if options.string_value("--push-remote").is_some()
+        && (!should_execute || options.string_value("--isolated-worktree").is_none())
+    {
+        return invalid_policy(
+            "--push-remote",
+            "--push-remote requires apply --execute with --isolated-worktree",
+        );
+    }
+    Ok(())
+}
+
+fn build_apply_execution_plan(
+    root: &Path,
+    effects: &[Effect],
+    options: &ParsedOptions<'_>,
+) -> Result<CommandExecutionPlan> {
+    let limits = ExecutablePlanLimits::conservative_default();
+    let Some(worktree_root) = options.path_value("--isolated-worktree")? else {
+        return build_command_execution_plan(root, effects, limits);
+    };
+    let base_ref = options
+        .string_value("--base-ref")
+        .map_or_else(|| "HEAD".to_owned(), str::to_owned);
+    let isolation = GitWorktreeIsolationRequest {
+        worktree_root,
+        base_ref,
+        cleanup_on_completion: !options.has_flag("--keep-worktree"),
+    };
+    if let Some(remote) = options.string_value("--push-remote") {
+        return build_isolated_git_worktree_execution_plan_with_push(
+            root,
+            effects,
+            limits,
+            isolation,
+            GitPushRequest {
+                remote: remote.to_owned(),
+            },
+        );
+    }
+    build_isolated_git_worktree_execution_plan(root, effects, limits, isolation)
+}
+
+fn run_publish(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_publish_mode(is_dry_run, should_execute)?;
+    let input_path = require_path(&options, "--execution-report")?;
+    let config_path = require_path(&options, "--config")?;
+    let apply_report: ApplyReport = read_json_file(&input_path)?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    let report = publish_from_apply_report(&apply_report, &config, is_dry_run)?;
+    to_json(&report)
+}
+
+fn publish_from_apply_report(
+    apply_report: &ApplyReport,
+    config: &OperatorConfig,
+    is_dry_run: bool,
+) -> Result<PublishReport> {
+    let execution_report = apply_report.execution_report.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "publish.execution_report",
+            reason: "publish requires an apply --execute report with execution_report evidence"
+                .to_owned(),
+        }
+    })?;
+    let provider = require_enabled_publication(&config.publication)?;
+    let provider_config = require_provider_config(&config.publication, provider)?;
+    let repository = repository_from_publication(provider, provider_config);
+    validate_provider_publication_readiness(provider, provider_config, execution_report)?;
+    let publication = if is_dry_run {
+        let forge = DryRunForge {
+            capabilities: config.forge_capabilities,
+        };
+        publish_prepared_change_requests(&repository, execution_report, &forge)?
+    } else {
+        match provider {
+            ProviderKind::Forgejo | ProviderKind::Gitea => {
+                let adapter_config =
+                    forgejo_adapter_config(provider_config, config.forge_capabilities);
+                let transport = UreqHttpTransport::new(
+                    std::time::Duration::from_secs(30),
+                    provider_config.max_response_bytes,
+                );
+                let forge = ForgejoForgeClient::new(adapter_config, transport);
+                publish_prepared_change_requests(&repository, execution_report, &forge)?
+            }
+            ProviderKind::GitHub => {
+                let adapter_config =
+                    github_adapter_config(provider_config, config.forge_capabilities);
+                let transport = GithubUreqHttpTransport::new(
+                    std::time::Duration::from_secs(30),
+                    provider_config.max_response_bytes,
+                );
+                let forge = GithubForgeClient::new(adapter_config, transport);
+                publish_prepared_change_requests(&repository, execution_report, &forge)?
+            }
+        }
+    };
+    Ok(PublishReport {
+        command: "publish".to_owned(),
+        mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
+        provider,
+        repository,
+        publication,
+    })
+}
+
+fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
+    if is_dry_run == should_execute {
+        return invalid_policy(
+            "publish_mode",
+            "publish requires exactly one of --dry-run or --execute",
+        );
+    }
+    Ok(())
+}
+
+fn run_review_fetch(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    let change_request_id =
+        options
+            .string_value("--change-request")
+            .ok_or(changebot_core::Error::InvalidPolicy {
+                field: "review_fetch.change_request",
+                reason: "review-fetch requires --change-request <id>".to_owned(),
+            })?;
+    validate_non_empty_cli("review_fetch.change_request", change_request_id)?;
+    let input = fetch_review_input_from_provider(
+        &config,
+        change_request_id,
+        observed_at_unix_ms(&options)?,
+    )?;
+    if let Some(output_path) = options.path_value("--output")? {
+        let coverage_path = output_path.with_file_name("inline-anchor-coverage.json");
+        write_json_file(&output_path, &input)?;
+        write_json_file(
+            &coverage_path,
+            &inline_anchor_coverage_report("review-fetch", &input)?,
+        )?;
+        to_json(&ReviewFetchReport {
+            command: "review-fetch".to_owned(),
+            status: "written".to_owned(),
+            review_input_path: output_path.display().to_string(),
+            inline_anchor_coverage_path: coverage_path.display().to_string(),
+        })
+    } else {
+        to_json(&input)
+    }
+}
+
+fn inline_anchor_coverage_report(
+    command: &str,
+    input: &CodeReviewInput,
+) -> Result<InlineAnchorCoverageReport> {
+    let mut files = Vec::with_capacity(input.diff.files.len());
+    let mut files_with_anchors = 0_u32;
+    let mut total_anchor_count = 0_u32;
+    let mut left_anchor_count = 0_u32;
+    let mut right_anchor_count = 0_u32;
+
+    for file in &input.diff.files {
+        let mut file_left_count = 0_u32;
+        let mut file_right_count = 0_u32;
+        for anchor in &file.inline_anchors {
+            match anchor.side {
+                ReviewInlineSide::Left => file_left_count = file_left_count.saturating_add(1),
+                ReviewInlineSide::Right => file_right_count = file_right_count.saturating_add(1),
+            }
+        }
+        let file_total_count = bounded_u32(file.inline_anchors.len())?;
+        if file_total_count > 0 {
+            files_with_anchors = files_with_anchors.saturating_add(1);
+        }
+        total_anchor_count = total_anchor_count.saturating_add(file_total_count);
+        left_anchor_count = left_anchor_count.saturating_add(file_left_count);
+        right_anchor_count = right_anchor_count.saturating_add(file_right_count);
+        files.push(InlineAnchorFileCoverage {
+            path: file.path.clone(),
+            total_anchor_count: file_total_count,
+            left_anchor_count: file_left_count,
+            right_anchor_count: file_right_count,
+        });
+    }
+
+    Ok(InlineAnchorCoverageReport {
+        command: command.to_owned(),
+        provider: input.repository.forge,
+        repository: input.repository.clone(),
+        change_request_id: input.change_request.id.clone(),
+        file_count: bounded_u32(input.diff.files.len())?,
+        files_with_anchors,
+        total_anchor_count,
+        left_anchor_count,
+        right_anchor_count,
+        files,
+    })
+}
+
+fn review_escalation_reason_code(reason: &str) -> ReviewEscalationReasonCode {
+    match reason {
+        "requested inline review comment could not be anchored" => {
+            ReviewEscalationReasonCode::UnanchoredInlineComment
+        }
+        "review finding below confidence threshold" => {
+            ReviewEscalationReasonCode::LowConfidenceFinding
+        }
+        "CI repair attempt limit reached" => ReviewEscalationReasonCode::CiRepairLimitReached,
+        _ => ReviewEscalationReasonCode::Unknown,
+    }
+}
+
+fn review_escalation_notes(effects: &[Effect]) -> Result<Vec<ReviewEscalationNote>> {
+    let mut notes = Vec::with_capacity(effects.len());
+    for effect in effects {
+        if let Effect::EscalateReview { reason, findings } = effect {
+            let mut summaries = Vec::with_capacity(findings.len());
+            for finding in findings {
+                summaries.push(ReviewEscalationFindingSummary {
+                    category: finding.category.clone(),
+                    file_path: finding.file_path.clone(),
+                    line_start: finding.line_range.map(|range| range.start),
+                    line_end: finding.line_range.map(|range| range.end),
+                });
+            }
+            notes.push(ReviewEscalationNote {
+                reason: reason.clone(),
+                reason_code: review_escalation_reason_code(reason),
+                finding_count: bounded_u32(findings.len())?,
+                findings: summaries,
+            });
+        }
+    }
+    Ok(notes)
+}
+
+fn review_escalation_reason_code_counts(
+    notes: &[ReviewEscalationNote],
+) -> Vec<ReviewEscalationReasonCodeCount> {
+    let mut unanchored_inline_comment_count = 0_u32;
+    let mut low_confidence_finding_count = 0_u32;
+    let mut ci_repair_limit_reached_count = 0_u32;
+    let mut unknown_count = 0_u32;
+    for note in notes {
+        match note.reason_code {
+            ReviewEscalationReasonCode::UnanchoredInlineComment => {
+                unanchored_inline_comment_count = unanchored_inline_comment_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::LowConfidenceFinding => {
+                low_confidence_finding_count = low_confidence_finding_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::CiRepairLimitReached => {
+                ci_repair_limit_reached_count = ci_repair_limit_reached_count.saturating_add(1);
+            }
+            ReviewEscalationReasonCode::Unknown => {
+                unknown_count = unknown_count.saturating_add(1);
+            }
+        }
+    }
+    let mut counts = Vec::with_capacity(4);
+    if unanchored_inline_comment_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::UnanchoredInlineComment,
+            count: unanchored_inline_comment_count,
+        });
+    }
+    if low_confidence_finding_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::LowConfidenceFinding,
+            count: low_confidence_finding_count,
+        });
+    }
+    if ci_repair_limit_reached_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::CiRepairLimitReached,
+            count: ci_repair_limit_reached_count,
+        });
+    }
+    if unknown_count > 0 {
+        counts.push(ReviewEscalationReasonCodeCount {
+            reason_code: ReviewEscalationReasonCode::Unknown,
+            count: unknown_count,
+        });
+    }
+    debug_assert!(counts.len() <= 4);
+    debug_assert!(notes.len() <= usize::try_from(u32::MAX).unwrap_or(usize::MAX));
+    counts
+}
+
+fn review_policy_from_config(config: &OperatorConfig) -> ReviewPolicy {
+    ReviewPolicy {
+        publish_inline_comments: config.forge_capabilities.inline_review_comments,
+        allow_summary_fallback: true,
+        request_hermes_for_complex_diff: true,
+        min_comment_confidence: config.review.min_confidence_to_comment,
+        max_repair_attempts: config.bounds.max_retry_attempts,
+    }
+}
+
+fn observed_at_unix_ms(options: &ParsedOptions<'_>) -> Result<u64> {
+    if let Some(value) = options.u64_value("--observed-at-unix-ms")? {
+        return Ok(value);
+    }
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "review_fetch.observed_at_unix_ms",
+            reason: error.to_string(),
+        })?;
+    Ok(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn run_review_orchestrate(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config_path = require_path(&options, "--config")?;
+    let config: OperatorConfig = read_json_file(&config_path)?;
+    validate_operator_config(&config)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+
+    let input_path = options.path_value("--input")?;
+    let change_request_id = options.string_value("--change-request");
+    let input_source = match (input_path.as_ref(), change_request_id) {
+        (Some(_), None) => "input-file",
+        (None, Some(_)) => "provider-fetch",
+        (Some(_), Some(_)) => {
+            return invalid_policy(
+                "review_orchestrate.input_source",
+                "review-orchestrate requires exactly one of --input or --change-request",
+            );
+        }
+        (None, None) => {
+            return invalid_policy(
+                "review_orchestrate.input_source",
+                "review-orchestrate requires exactly one of --input or --change-request",
+            );
+        }
+    };
+    let publish_mode = parse_review_publish_stage_mode(&options)?;
+    let hermes_mode = parse_reasoning_stage_mode(&options)?;
+    let input = if let Some(path) = input_path {
+        read_json_file(&path)?
+    } else {
+        let id = change_request_id.ok_or(changebot_core::Error::InvalidPolicy {
+            field: "review_orchestrate.change_request",
+            reason: "missing change-request id".to_owned(),
+        })?;
+        fetch_review_input_from_provider(&config, id, observed_at_unix_ms(&options)?)?
+    };
+    if input.bounds != config.bounds {
+        return invalid_policy(
+            "review_orchestrate.config.bounds",
+            "review input bounds must match operator config bounds",
+        );
+    }
+
+    let forge_capabilities = input.forge_capabilities;
+    let mut stages = Vec::with_capacity(7);
+    let review_input_path = state_dir.join("review-input.json");
+    let inline_anchor_coverage_path = state_dir.join("inline-anchor-coverage.json");
+    let inline_anchor_coverage = inline_anchor_coverage_report("review-orchestrate", &input)?;
+    write_json_file(&review_input_path, &input)?;
+    write_json_file(&inline_anchor_coverage_path, &inline_anchor_coverage)?;
+    stages.push(orchestration_stage("review-input", &review_input_path));
+    stages.push(orchestration_stage(
+        "inline-anchor-coverage",
+        &inline_anchor_coverage_path,
+    ));
+
+    let plan = plan_code_review_run(input)?;
+    let hermes_requests = extract_reasoning_requests("review-orchestrate", &plan.effects)?;
+    let hermes_requests_path = state_dir.join("review-hermes-requests.json");
+    write_json_file(&hermes_requests_path, &hermes_requests)?;
+    stages.push(orchestration_stage(
+        "review-hermes-requests",
+        &hermes_requests_path,
+    ));
+
+    let hermes_report = if let Some(mode) = hermes_mode {
+        let hermes_config =
+            reasoning_cli_config_from_options(&options, config.bounds, Some(&config.reasoning))?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &hermes_requests, mode)?;
+        let path = state_dir.join("review-hermes-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-hermes", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let publication_report = if let Some(mode) = publish_mode {
+        let report = match mode {
+            PublishStageMode::DryRun => {
+                publish_review_effects_dry_run(&plan.repository, forge_capabilities, &plan.effects)?
+            }
+            PublishStageMode::Execute => {
+                publish_review_effects_execute(&plan.repository, Some(&config), &plan.effects)?
+            }
+        };
+        let path = state_dir.join("review-publish-report.json");
+        write_json_file(&path, &report)?;
+        stages.push(orchestration_stage("review-publish", &path));
+        Some((path.display().to_string(), report))
+    } else {
+        None
+    };
+
+    let escalation_notes = review_escalation_notes(&plan.effects)?;
+    let escalation_reason_code_counts = review_escalation_reason_code_counts(&escalation_notes);
+    let report = ReviewRunReport {
+        command: "review".to_owned(),
+        mode: "orchestrate".to_owned(),
+        repository: plan.repository.clone(),
+        change_request_id: plan.change_request.id.clone(),
+        finding_count: bounded_u32(plan.findings.len())?,
+        effect_count: bounded_u32(plan.effects.len())?,
+        escalation_note_count: bounded_u32(escalation_notes.len())?,
+        escalation_reason_code_counts,
+        escalation_notes,
+        plan,
+        hermes_requests,
+        hermes_report: hermes_report.as_ref().map(|(_path, report)| report.clone()),
+        publication_report: publication_report
+            .as_ref()
+            .map(|(_path, report)| report.clone()),
+    };
+    let review_report_path = state_dir.join("review-report.json");
+    write_json_file(&review_report_path, &report)?;
+    stages.push(orchestration_stage("review", &review_report_path));
+
+    let publish_report_path = publication_report
+        .as_ref()
+        .map(|(path, _report)| path.as_str());
+    let review_dashboard_path = state_dir.join("review-dashboard.json");
+    let review_dashboard = review_dashboard_report(
+        &review_report_path,
+        &inline_anchor_coverage_path,
+        publish_report_path,
+        &report,
+        &inline_anchor_coverage,
+    );
+    write_json_file(&review_dashboard_path, &review_dashboard)?;
+    stages.push(orchestration_stage(
+        "review-dashboard",
+        &review_dashboard_path,
+    ));
+
+    let orchestration_report = ReviewOrchestrationReport {
+        command: "review-orchestrate".to_owned(),
+        input_source: input_source.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        review_input_path: review_input_path.display().to_string(),
+        inline_anchor_coverage_path: inline_anchor_coverage_path.display().to_string(),
+        review_report_path: review_report_path.display().to_string(),
+        review_dashboard_path: review_dashboard_path.display().to_string(),
+        hermes_requests_path: hermes_requests_path.display().to_string(),
+        hermes_report_path: hermes_report.map(|(path, _report)| path),
+        publish_report_path: publication_report.map(|(path, _report)| path),
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    let orchestration_report_path = state_dir.join("review-orchestration-report.json");
+    write_json_file(&orchestration_report_path, &orchestration_report)?;
+    to_json(&orchestration_report)
+}
+
+fn run_extraction_radar(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: ExtractionRadarConfigFile = read_json_file(&config_path)?;
+    let bounds = config
+        .bounds
+        .unwrap_or_else(ExtractionRadarBounds::conservative_default);
+    bounds.validate()?;
+    validate_non_empty_cli(
+        "extraction_radar.scanner_output_path",
+        &config.scanner_output_path,
+    )?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "extraction_radar.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
+    let scanner_output_path = PathBuf::from(&config.scanner_output_path);
+    let scanner_report = read_extraction_scanner_report(&scanner_output_path, bounds)?;
+    let mut stages = Vec::with_capacity(6);
+    let input_path = state_dir.join("extraction-radar-input.json");
+    let candidates_path = state_dir.join("extraction-candidates.json");
+    let report_path = state_dir.join("extraction-report.json");
+    let dashboard_path = state_dir.join("extraction-dashboard.json");
+    let reasoning_requests_path = state_dir.join("extraction-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("extraction-reasoning-report.json");
+
+    let input = ExtractionRadarInputArtifact {
+        command: "extraction-radar".to_owned(),
+        scanner_output_path: config.scanner_output_path,
+        backend: scanner_report.backend.clone(),
+        bounds,
+    };
+    let candidates = extraction_candidates_artifact(&scanner_report.report)?;
+    let dashboard = extraction_dashboard_report(
+        &scanner_report.backend,
+        &scanner_report.report,
+        &input_path,
+        &candidates_path,
+        &report_path,
+    )?;
+
+    write_json_file(&input_path, &input)?;
+    stages.push(orchestration_stage("extraction-radar-input", &input_path));
+    write_json_file(&candidates_path, &candidates)?;
+    stages.push(orchestration_stage(
+        "extraction-candidates",
+        &candidates_path,
+    ));
+    write_json_file(&report_path, &scanner_report.report)?;
+    stages.push(orchestration_stage("extraction-report", &report_path));
+    write_json_file(&dashboard_path, &dashboard)?;
+    stages.push(orchestration_stage("extraction-dashboard", &dashboard_path));
+
+    let reasoning_requests = extraction_reasoning_requests(
+        "extraction-radar",
+        &scanner_report.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "extraction-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "extraction-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
+    let report = ExtractionRadarOrchestrationReport {
+        command: "extraction-radar".to_owned(),
+        mode: extraction_radar_mode(reasoning_mode).to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        candidates_artifact_path: candidates_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    to_json(&report)
+}
+
+fn extraction_radar_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
+    match reasoning_mode {
+        Some(ReasoningStageMode::DryRun) => "reasoning-dry-run",
+        Some(ReasoningStageMode::Execute) => "reasoning-execute",
+        None => "report-only",
+    }
+}
+
+fn extraction_reasoning_requests(
+    command: &str,
+    report: &ExtractionRadarReport,
+    bounds: RunBounds,
+) -> Result<ReasoningRequestsArtifact> {
+    let mut requests = Vec::new();
+    let max_requests = bounds.max_update_batch_size as usize;
+    for (index, candidate) in report.candidates.iter().take(max_requests).enumerate() {
+        requests.push(ReasoningRequestArtifact {
+            effect_index: bounded_u32(index)?,
+            request: extraction_reasoning_request(candidate, bounds)?,
+        });
+    }
+    Ok(ReasoningRequestsArtifact {
+        command: command.to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn extraction_reasoning_request(
+    candidate: &ExtractionCandidate,
+    bounds: RunBounds,
+) -> Result<HermesRequest> {
+    let context =
+        serde_json::to_string(candidate).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "extraction_radar.reasoning_context",
+            reason: error.to_string(),
+        })?;
+    Ok(HermesRequest {
+        purpose: changebot_core::HermesPurpose::ClassifyExtractionCandidate,
+        prompt: extraction_reasoning_prompt(candidate),
+        context,
+        response_schema: extraction_reasoning_response_schema(),
+        max_context_bytes: bounds.max_release_note_context_bytes,
+        max_attempts: bounds.max_retry_attempts,
+    })
+}
+
+fn extraction_reasoning_prompt(candidate: &ExtractionCandidate) -> String {
+    format!(
+        "Classify extraction candidate `{}`. Decide whether the matched code should become a shared library abstraction, remain separate, document a pattern, or require human review. Use only the bounded JSON context and return the required typed JSON response.",
+        candidate.cluster_id
+    )
+}
+
+fn extraction_reasoning_response_schema() -> String {
+    "HermesResponse::ExtractionClassification({cluster_id,classification,confidence_ppm,summary,evidence,requires_human})".to_owned()
+}
+
+fn extraction_candidates_artifact(
+    report: &ExtractionRadarReport,
+) -> Result<ExtractionCandidatesArtifact> {
+    Ok(ExtractionCandidatesArtifact {
+        schema_version: "changebot.extraction-candidates.v1".to_owned(),
+        command: "extraction-radar".to_owned(),
+        candidate_count: bounded_u32(report.candidates.len())?,
+        excluded_count: bounded_u32(report.excluded_candidates.len())?,
+        candidates: report.candidates.clone(),
+        excluded_candidates: report.excluded_candidates.clone(),
+    })
+}
+
+fn extraction_dashboard_report(
+    backend: &str,
+    report: &ExtractionRadarReport,
+    input_path: &Path,
+    candidates_path: &Path,
+    report_path: &Path,
+) -> Result<ExtractionRadarDashboard> {
+    Ok(ExtractionRadarDashboard {
+        command: "extraction-radar".to_owned(),
+        backend: backend.to_owned(),
+        candidate_count: report.summary.candidate_count,
+        high_confidence_extraction_count: report.summary.high_confidence_count,
+        repo_spread: report.summary.repository_count,
+        excluded_cluster_counts: extraction_exclusion_counts(report)?,
+        source_artifact_paths: vec![
+            input_path.display().to_string(),
+            candidates_path.display().to_string(),
+            report_path.display().to_string(),
+        ],
+    })
+}
+
+fn extraction_exclusion_counts(
+    report: &ExtractionRadarReport,
+) -> Result<Vec<ExtractionExclusionCount>> {
+    let mut counts = Vec::new();
+    for candidate in &report.excluded_candidates {
+        if let Some(reason) = candidate.exclusion_reason {
+            add_extraction_exclusion_count(&mut counts, reason)?;
+        }
+    }
+    Ok(counts)
+}
+
+fn add_extraction_exclusion_count(
+    counts: &mut Vec<ExtractionExclusionCount>,
+    reason: ExtractionExclusionReason,
+) -> Result<()> {
+    if let Some(count) = counts.iter_mut().find(|count| count.reason == reason) {
+        count.count = checked_add_u32(count.count, 1)?;
+    } else {
+        counts.push(ExtractionExclusionCount { reason, count: 1 });
+    }
+    Ok(())
+}
+
+fn run_tigerstyle_radar(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "sample") {
+        let sample_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing tigerstyle-radar sample arguments".to_owned(),
+        })?;
+        return run_tigerstyle_radar_sample(sample_args);
+    }
+
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: TigerstyleRadarConfigFile = read_json_file(&config_path)?;
+    let bounds = config
+        .bounds
+        .unwrap_or_else(TigerstyleRadarBounds::conservative_default);
+    bounds.validate()?;
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &config.repository_root)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "tigerstyle_radar.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let policy = config
+        .policy
+        .clone()
+        .unwrap_or_else(TigerstyleThresholdPolicy::smoke);
+    let repository_root = PathBuf::from(&config.repository_root);
+    let mut scanner_config = TigerstyleScannerConfig::default_for_repository(repository_root);
+    scanner_config.policy = policy.clone();
+    scanner_config.bounds = bounds;
+    scanner_config.tool_version = config.tool_version.clone();
+    if let Some(command_args) = config.command_args.clone() {
+        scanner_config.command_args = command_args;
+    }
+    let scanner_report = if let Some(fixture_path) = &config.fixture_path {
+        read_tigerstyle_fixture_report(&PathBuf::from(fixture_path), policy.clone(), bounds)?
+    } else {
+        run_tigerstyle_scanner(&scanner_config)?
+    };
+
+    let mut stages = Vec::with_capacity(6);
+    let input_path = state_dir.join("tigerstyle-radar-input.json");
+    let findings_path = state_dir.join("tigerstyle-findings.json");
+    let report_path = state_dir.join("tigerstyle-report.json");
+    let dashboard_path = state_dir.join("tigerstyle-dashboard.json");
+    let reasoning_requests_path = state_dir.join("tigerstyle-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("tigerstyle-reasoning-report.json");
+
+    let input = TigerstyleRadarInputArtifact {
+        command: "tigerstyle-radar".to_owned(),
+        repository_root: config.repository_root,
+        fixture_path: config.fixture_path,
+        backend: scanner_report.backend.clone(),
+        command_args: scanner_config.command_args,
+        tool_version: scanner_config.tool_version,
+        policy,
+        bounds,
+    };
+    let findings = tigerstyle_findings_artifact(&scanner_report.report)?;
+    let dashboard = tigerstyle_dashboard_report(
+        &scanner_report.backend,
+        &scanner_report.report,
+        &input_path,
+        &findings_path,
+        &report_path,
+    );
+
+    write_json_file(&input_path, &input)?;
+    stages.push(orchestration_stage("tigerstyle-radar-input", &input_path));
+    write_json_file(&findings_path, &findings)?;
+    stages.push(orchestration_stage("tigerstyle-findings", &findings_path));
+    write_json_file(&report_path, &scanner_report.report)?;
+    stages.push(orchestration_stage("tigerstyle-report", &report_path));
+    write_json_file(&dashboard_path, &dashboard)?;
+    stages.push(orchestration_stage("tigerstyle-dashboard", &dashboard_path));
+
+    let reasoning_requests = tigerstyle_reasoning_requests(
+        "tigerstyle-radar",
+        &scanner_report.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "tigerstyle-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "tigerstyle-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
+    let report = TigerstyleRadarOrchestrationReport {
+        command: "tigerstyle-radar".to_owned(),
+        mode: tigerstyle_radar_mode(reasoning_mode).to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        findings_artifact_path: findings_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    to_json(&report)
+}
+
+fn run_tigerstyle_radar_sample(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config = tigerstyle_radar_sample_from_options(&options)?;
+    validate_tigerstyle_radar_sample(&config)?;
+    if let Some(output_path) = options.path_value("--output")? {
+        write_json_file(&output_path, &config)?;
+        let report = TigerstyleRadarSampleReport {
+            command: "tigerstyle-radar sample".to_owned(),
+            mode: "write".to_owned(),
+            output_path: Some(output_path.display().to_string()),
+            sample: config,
+        };
+        to_json(&report)
+    } else {
+        to_json(&config)
+    }
+}
+
+fn tigerstyle_radar_sample_from_options(
+    options: &ParsedOptions<'_>,
+) -> Result<TigerstyleRadarConfigFile> {
+    let repository_root = require_path(options, "--repository-root")?
+        .display()
+        .to_string();
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &repository_root)?;
+    let fixture_path = options
+        .path_value("--fixture-path")?
+        .map(|path| path.display().to_string());
+    if let Some(path) = &fixture_path {
+        validate_non_empty_cli("tigerstyle_radar.fixture_path", path)?;
+    }
+    let tool_version = options.string_value("--tool-version").map(str::to_owned);
+    if let Some(version) = &tool_version {
+        validate_non_empty_cli("tigerstyle_radar.tool_version", version)?;
+    }
+    let profile = tigerstyle_profile_from_sample_option(
+        options.string_value("--profile").unwrap_or("BoundaryFirst"),
+    )?;
+    let policy = TigerstyleThresholdPolicy {
+        profile,
+        max_error_findings: options.u32_value("--max-error-findings")?.unwrap_or(1),
+        max_warning_findings: options.u32_value("--max-warning-findings")?.unwrap_or(3),
+        fail_on_tool_failure: options.has_flag("--fail-on-tool-failure"),
+    };
+    Ok(TigerstyleRadarConfigFile {
+        repository_root,
+        fixture_path,
+        tool_version,
+        command_args: Some(vec![
+            "cargo".to_owned(),
+            "tigerstyle".to_owned(),
+            "check".to_owned(),
+            "--output-format".to_owned(),
+            "json".to_owned(),
+        ]),
+        policy: Some(policy),
+        bounds: Some(TigerstyleRadarBounds::conservative_default()),
+        reasoning_bounds: Some(RunBounds::conservative_default()),
+    })
+}
+
+fn validate_tigerstyle_radar_sample(config: &TigerstyleRadarConfigFile) -> Result<()> {
+    validate_non_empty_cli("tigerstyle_radar.repository_root", &config.repository_root)?;
+    if let Some(fixture_path) = &config.fixture_path {
+        validate_non_empty_cli("tigerstyle_radar.fixture_path", fixture_path)?;
+    }
+    if let Some(tool_version) = &config.tool_version {
+        validate_non_empty_cli("tigerstyle_radar.tool_version", tool_version)?;
+    }
+    config
+        .bounds
+        .unwrap_or_else(TigerstyleRadarBounds::conservative_default)
+        .validate()?;
+    config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default)
+        .validate()?;
+    Ok(())
+}
+
+fn tigerstyle_profile_from_sample_option(value: &str) -> Result<TigerstyleRolloutProfile> {
+    match value {
+        "Smoke" | "smoke" => Ok(TigerstyleRolloutProfile::Smoke),
+        "BoundaryFirst" | "boundary-first" | "boundary_first" => {
+            Ok(TigerstyleRolloutProfile::BoundaryFirst)
+        }
+        "InventoryOnly" | "inventory-only" | "inventory_only" => {
+            Ok(TigerstyleRolloutProfile::InventoryOnly)
+        }
+        "HardGate" | "hard-gate" | "hard_gate" => Ok(TigerstyleRolloutProfile::HardGate),
+        _ => invalid_policy(
+            "--profile",
+            format!("unsupported Tiger Style profile `{value}`"),
+        ),
+    }
+}
+
+fn tigerstyle_radar_mode(reasoning_mode: Option<ReasoningStageMode>) -> &'static str {
+    match reasoning_mode {
+        Some(ReasoningStageMode::DryRun) => "reasoning-dry-run",
+        Some(ReasoningStageMode::Execute) => "reasoning-execute",
+        None => "report-only",
+    }
+}
+
+fn tigerstyle_reasoning_requests(
+    command: &str,
+    report: &TigerstyleQualityReport,
+    bounds: RunBounds,
+) -> Result<ReasoningRequestsArtifact> {
+    let mut requests = Vec::new();
+    let max_requests = bounds.max_update_batch_size as usize;
+    for (index, finding) in report.findings.iter().take(max_requests).enumerate() {
+        requests.push(ReasoningRequestArtifact {
+            effect_index: bounded_u32(index)?,
+            request: tigerstyle_reasoning_request(finding, bounds)?,
+        });
+    }
+    Ok(ReasoningRequestsArtifact {
+        command: command.to_owned(),
+        request_count: bounded_u32(requests.len())?,
+        requests,
+    })
+}
+
+fn tigerstyle_reasoning_request(
+    finding: &TigerstyleFinding,
+    bounds: RunBounds,
+) -> Result<HermesRequest> {
+    let context =
+        serde_json::to_string(finding).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "tigerstyle_radar.reasoning_context",
+            reason: error.to_string(),
+        })?;
+    Ok(HermesRequest {
+        purpose: changebot_core::HermesPurpose::ClassifyTigerstyleFinding,
+        prompt: tigerstyle_reasoning_prompt(finding),
+        context,
+        response_schema: tigerstyle_reasoning_response_schema(),
+        max_context_bytes: bounds.max_release_note_context_bytes,
+        max_attempts: bounds.max_retry_attempts,
+    })
+}
+
+fn tigerstyle_reasoning_prompt(finding: &TigerstyleFinding) -> String {
+    format!(
+        "Classify Tiger Style finding `{}` in `{}`. Decide whether it should be fixed now, queued as refactor work, documented as an exception, or escalated for human review. Use only the bounded JSON context and return the required typed JSON response.",
+        finding.lint, finding.file_path
+    )
+}
+
+fn tigerstyle_reasoning_response_schema() -> String {
+    "HermesResponse::TigerstyleFindingClassification({finding_id,classification,confidence_ppm,summary,evidence,requires_human})".to_owned()
+}
+
+fn tigerstyle_findings_artifact(
+    report: &TigerstyleQualityReport,
+) -> Result<TigerstyleFindingsArtifact> {
+    Ok(TigerstyleFindingsArtifact {
+        schema_version: "changebot.tigerstyle-findings.v1".to_owned(),
+        command: "tigerstyle-radar".to_owned(),
+        finding_count: bounded_u32(report.findings.len())?,
+        findings: report.findings.clone(),
+    })
+}
+
+fn tigerstyle_dashboard_report(
+    backend: &str,
+    report: &TigerstyleQualityReport,
+    input_path: &Path,
+    findings_path: &Path,
+    report_path: &Path,
+) -> TigerstyleRadarDashboard {
+    TigerstyleRadarDashboard {
+        command: "tigerstyle-radar".to_owned(),
+        backend: backend.to_owned(),
+        alert_status: report.summary.alert_status,
+        finding_count: report.summary.finding_count,
+        error_count: report.summary.severity_counts.errors,
+        warning_count: report.summary.severity_counts.warnings,
+        file_count: report.summary.file_count,
+        crate_count: report.summary.crate_count,
+        truncated: report.summary.truncated,
+        source_artifact_paths: vec![
+            input_path.display().to_string(),
+            findings_path.display().to_string(),
+            report_path.display().to_string(),
+        ],
+    }
+}
+
+fn run_radar_correlate(args: &[String]) -> Result<String> {
+    if args.first().is_some_and(|arg| arg == "sample") {
+        let sample_args = args.get(1..).ok_or(changebot_core::Error::InvalidPolicy {
+            field: "argument",
+            reason: "missing radar-correlate sample arguments".to_owned(),
+        })?;
+        return run_radar_correlate_sample(sample_args);
+    }
+
+    let options = parse_options(args)?;
+    let config_path = require_path(&options, "--config")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    let config: RadarCorrelateConfigFile = read_json_file(&config_path)?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "radar_correlation.state_dir",
+        reason: error.to_string(),
+    })?;
+
+    let reasoning_mode = parse_reasoning_stage_mode(&options)?;
+    let reasoning_bounds = config
+        .reasoning_bounds
+        .unwrap_or_else(RunBounds::conservative_default);
+    reasoning_bounds.validate()?;
+    let artifacts_config = radar_correlation_artifacts_config(config)?;
+    let artifacts = build_radar_correlation_from_artifacts(&artifacts_config)?;
+    let input_path = state_dir.join("radar-correlation-input.json");
+    let overlaps_path = state_dir.join("radar-correlation-overlaps.json");
+    let report_path = state_dir.join("radar-correlation-report.json");
+    let dashboard_path = state_dir.join("radar-correlation-dashboard.json");
+    let reasoning_requests_path = state_dir.join("radar-correlation-reasoning-requests.json");
+    let reasoning_report_path = state_dir.join("radar-correlation-reasoning-report.json");
+    let overlaps = radar_correlation_overlaps_artifact(&artifacts.report)?;
+    let mut stages = Vec::with_capacity(6);
+
+    write_json_file(&input_path, &artifacts.input)?;
+    stages.push(orchestration_stage("radar-correlation-input", &input_path));
+    write_json_file(&overlaps_path, &overlaps)?;
+    stages.push(orchestration_stage(
+        "radar-correlation-overlaps",
+        &overlaps_path,
+    ));
+    write_json_file(&report_path, &artifacts)?;
+    stages.push(orchestration_stage(
+        "radar-correlation-report",
+        &report_path,
+    ));
+    write_json_file(&dashboard_path, &artifacts.dashboard)?;
+    stages.push(orchestration_stage(
+        "radar-correlation-dashboard",
+        &dashboard_path,
+    ));
+
+    let reasoning_requests = radar_correlation_reasoning_requests(
+        "radar-correlate",
+        &artifacts.report,
+        reasoning_bounds,
+    )?;
+    write_json_file(&reasoning_requests_path, &reasoning_requests)?;
+    stages.push(orchestration_stage(
+        "radar-correlation-reasoning-requests",
+        &reasoning_requests_path,
+    ));
+    let reasoning_report_path_text = if let Some(mode) = reasoning_mode {
+        let hermes_config = reasoning_cli_config_from_options(&options, reasoning_bounds, None)?;
+        let client = ReasoningCliClient::new(hermes_config);
+        let report = run_reasoning_stage(&client, &reasoning_requests, mode)?;
+        write_json_file(&reasoning_report_path, &report)?;
+        stages.push(orchestration_stage(
+            "radar-correlation-reasoning",
+            &reasoning_report_path,
+        ));
+        Some(reasoning_report_path.display().to_string())
+    } else {
+        None
+    };
+
+    let report = RadarCorrelationOrchestrationReport {
+        command: "radar-correlate".to_owned(),
+        mode: radar_correlation_mode(reasoning_mode).to_owned(),
+        state_dir: state_dir.display().to_string(),
+        input_artifact_path: input_path.display().to_string(),
+        overlaps_artifact_path: overlaps_path.display().to_string(),
+        report_artifact_path: report_path.display().to_string(),
+        dashboard_artifact_path: dashboard_path.display().to_string(),
+        reasoning_requests_path: Some(reasoning_requests_path.display().to_string()),
+        reasoning_report_path: reasoning_report_path_text,
+        stage_count: bounded_u32(stages.len())?,
+        stages,
+    };
+    to_json(&report)
+}
+
+fn run_radar_correlate_sample(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let config = radar_correlate_sample_from_options(&options)?;
+    let artifacts_config = radar_correlation_artifacts_config(config.clone())?;
+    artifacts_config.bounds.validate()?;
+    artifacts_config.external_analysis_bounds.validate()?;
+    if let Some(output_path) = options.path_value("--output")? {
+        write_json_file(&output_path, &config)?;
+        let report = RadarCorrelateSampleReport {
+            command: "radar-correlate sample".to_owned(),
+            mode: "write".to_owned(),
+            output_path: Some(output_path.display().to_string()),
+            sample: config,
+        };
+        to_json(&report)
+    } else {
+        to_json(&config)
+    }
+}
+
+fn radar_correlate_sample_from_options(
+    options: &ParsedOptions<'_>,
+) -> Result<RadarCorrelateConfigFile> {
+    let extraction_candidates_path = require_path(options, "--extraction-candidates")?
+        .display()
+        .to_string();
+    let tigerstyle_repository_id = options
+        .string_value("--tigerstyle-repository-id")
+        .unwrap_or("repo-a");
+    validate_non_empty_cli(
+        "radar_correlation.tigerstyle.repository_id",
+        tigerstyle_repository_id,
+    )?;
+    let tigerstyle_path = require_path(options, "--tigerstyle-findings")?
+        .display()
+        .to_string();
+    let external_analysis = if let Some(path) = options.path_value("--external-analysis")? {
+        vec![RadarCorrelateExternalAnalysisSourceConfig {
+            path: path.display().to_string(),
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok(RadarCorrelateConfigFile {
+        extraction_candidates_path,
+        tigerstyle_findings: vec![RadarCorrelateTigerstyleSourceConfig {
+            repository_id: tigerstyle_repository_id.to_owned(),
+            path: tigerstyle_path,
+        }],
+        external_analysis,
+        external_analysis_bounds: Some(ExternalAnalysisBounds::conservative_default()),
+        policy: Some(RadarCorrelationPolicy::conservative_default()),
+        bounds: Some(RadarCorrelationBounds::conservative_default()),
+        reasoning_bounds: Some(RunBounds::conservative_default()),
+        max_artifact_bytes: options
+            .u32_value("--max-artifact-bytes")?
+            .or(Some(1024 * 1024)),
+        max_dashboard_candidate_ids: options
+            .u32_value("--max-dashboard-candidate-ids")?
+            .or(Some(8)),
+    })
+}
+
+fn run_pipeline(args: &[String]) -> Result<String> {
+    match args.first().map(String::as_str) {
+        Some("help" | "--help" | "-h") | None => Ok(pipeline_help_text()),
+        Some("sample") => run_radar_demo(rest_args(args)?),
+        Some("lint") => run_pipeline_lint(rest_args(args)?),
+        Some("run") => run_pipeline_run(rest_args(args)?),
+        Some("summarize") => run_pipeline_summarize(rest_args(args)?),
+        Some("sarif") => run_pipeline_sarif(rest_args(args)?),
+        Some(unknown) => invalid_policy(
+            "pipeline.command",
+            format!("unsupported pipeline command `{unknown}`"),
+        ),
+    }
+}
+
+fn run_pipeline_summarize(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let output_path = options.path_value("--output")?;
+    let format = pipeline_summary_format(options.string_value("--format").unwrap_or("text"))?;
+    let report: PipelineRunReport = read_json_file(&input_path)?;
+    let summary = pipeline_run_summary(&input_path, &report)?;
+    let rendered = match format {
+        "json" => to_json(&summary)?,
+        "text" => pipeline_run_summary_text(&summary),
+        _ => unreachable!("validated pipeline summary format"),
+    };
+    if let Some(path) = &output_path {
+        match format {
+            "json" => write_json_file(path, &summary)?,
+            "text" => write_bounded_text_file(path, "pipeline_summary_output", &rendered)?,
+            _ => unreachable!("validated pipeline summary format"),
+        }
+    }
+    if summary.source_status != "ok" {
+        return invalid_policy("pipeline_summarize.status", rendered);
+    }
+    Ok(rendered)
+}
+
+fn pipeline_summary_format(value: &str) -> Result<&'static str> {
+    match value {
+        "json" => Ok("json"),
+        "text" => Ok("text"),
+        _ => invalid_policy(
+            "pipeline_summarize.format",
+            format!("unsupported summary format `{value}`"),
+        ),
+    }
+}
+
+fn pipeline_run_summary(
+    input_path: &Path,
+    report: &PipelineRunReport,
+) -> Result<PipelineRunSummary> {
+    let stages = report
+        .stages
+        .iter()
+        .map(|stage| PipelineRunStageSummary {
+            kind: stage.kind.clone(),
+            status: stage.status.clone(),
+            config_path: stage.config_path.clone(),
+            report_path: stage.report_path.clone(),
+            diagnostic_count: stage.diagnostic_count,
+        })
+        .collect::<Vec<_>>();
+    let failed_stage_count = bounded_u32(
+        stages
+            .iter()
+            .filter(|stage| stage.status != "ok" && stage.status != "skipped")
+            .count(),
+    )?;
+    Ok(PipelineRunSummary {
+        command: "pipeline summarize".to_owned(),
+        mode: "read-only".to_owned(),
+        input_path: input_path.display().to_string(),
+        source_command: report.command.clone(),
+        source_status: report.status.clone(),
+        manifest_path: report.manifest_path.clone(),
+        stage_count: report.stage_count,
+        skipped_stage_count: report.skipped_stage_count,
+        failed_stage_count,
+        diagnostic_count: report.diagnostic_count,
+        stages,
+    })
+}
+
+fn pipeline_run_summary_text(summary: &PipelineRunSummary) -> String {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "pipeline run: status={} stages={} skipped={} failed={} diagnostics={}\n",
+        summary.source_status,
+        summary.stage_count,
+        summary.skipped_stage_count,
+        summary.failed_stage_count,
+        summary.diagnostic_count
+    ));
+    text.push_str(&format!("manifest: {}\n", summary.manifest_path));
+    for stage in &summary.stages {
+        let report_path = stage.report_path.as_deref().unwrap_or("-");
+        text.push_str(&format!(
+            "stage {}: status={} diagnostics={} report={} config={}\n",
+            stage.kind, stage.status, stage.diagnostic_count, report_path, stage.config_path
+        ));
+    }
+    text
+}
+
+fn run_pipeline_sarif(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let output_path = options.path_value("--output")?;
+    let log = pipeline_sarif_log_from_input(&input_path)?;
+    if let Some(path) = &output_path {
+        write_json_file(path, &log)?;
+    }
+    to_json(&log)
+}
+
+fn pipeline_sarif_log_from_input(input_path: &Path) -> Result<SarifLog> {
+    let raw: serde_json::Value = read_json_file(input_path)?;
+    let command = raw
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+            field: "pipeline_sarif.command",
+            reason: "input report is missing command discriminator".to_owned(),
+        })?;
+    match command {
+        "config lint" => {
+            let report: ConfigLintReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                report.diagnostics,
+            )?)
+        }
+        "pipeline lint" => {
+            let report: PipelineLintReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            let diagnostics = pipeline_lint_sarif_diagnostics(&report);
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                diagnostics,
+            )?)
+        }
+        "pipeline run" => {
+            let report: PipelineRunReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            let diagnostics = pipeline_run_sarif_diagnostics(&report);
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                diagnostics,
+            )?)
+        }
+        other => invalid_policy(
+            "pipeline_sarif.command",
+            format!("unsupported diagnostic report command `{other}`"),
+        ),
+    }
+}
+
+fn pipeline_lint_sarif_diagnostics(report: &PipelineLintReport) -> Vec<ConfigLintDiagnostic> {
+    if !report.diagnostics.is_empty() {
+        return report.diagnostics.clone();
+    }
+    report
+        .stages
+        .iter()
+        .flat_map(|stage| stage.diagnostics.iter().cloned())
+        .collect()
+}
+
+fn pipeline_run_sarif_diagnostics(report: &PipelineRunReport) -> Vec<ConfigLintDiagnostic> {
+    if !report.diagnostics.is_empty() {
+        return report.diagnostics.clone();
+    }
+    report
+        .stages
+        .iter()
+        .flat_map(|stage| stage.diagnostics.iter().cloned())
+        .collect()
+}
+
+fn pipeline_sarif_log(
+    input_path: &Path,
+    source_command: &str,
+    source_status: &str,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+) -> Result<SarifLog> {
+    let mut rules_by_code = BTreeMap::new();
+    let mut results = Vec::new();
+    for diagnostic in diagnostics {
+        let rule_id = if diagnostic.code.is_empty() {
+            "changebot.diagnostic".to_owned()
+        } else {
+            diagnostic.code.clone()
+        };
+        rules_by_code
+            .entry(rule_id.clone())
+            .or_insert_with(|| SarifRule {
+                id: rule_id.clone(),
+                name: rule_id.clone(),
+                short_description: SarifMessage {
+                    text: format!("Changebot diagnostic {rule_id}"),
+                },
+            });
+        let uri = diagnostic
+            .path
+            .clone()
+            .unwrap_or_else(|| input_path.display().to_string());
+        results.push(SarifResult {
+            rule_id,
+            level: sarif_level(&diagnostic.severity).to_owned(),
+            message: SarifMessage {
+                text: diagnostic.message.clone(),
+            },
+            locations: vec![SarifLocation {
+                physical_location: SarifPhysicalLocation {
+                    artifact_location: SarifArtifactLocation { uri },
+                },
+            }],
+            properties: SarifResultProperties {
+                field: diagnostic.field,
+                severity: diagnostic.severity,
+                artifact_role: diagnostic.artifact_role,
+                source_command: source_command.to_owned(),
+                source_status: source_status.to_owned(),
+            },
+        });
+    }
+    let diagnostic_count = bounded_u32(results.len())?;
+    Ok(SarifLog {
+        schema: "https://json.schemastore.org/sarif-2.1.0.json".to_owned(),
+        version: "2.1.0".to_owned(),
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "changebot".to_owned(),
+                    information_uri: "https://github.com/NousResearch/changebot".to_owned(),
+                    rules: rules_by_code.into_values().collect(),
+                },
+            },
+            results,
+            properties: SarifRunProperties {
+                command: "pipeline sarif".to_owned(),
+                input_path: input_path.display().to_string(),
+                source_status: source_status.to_owned(),
+                diagnostic_count,
+            },
+        }],
+    })
+}
+
+fn sarif_level(severity: &str) -> &'static str {
+    match severity {
+        "error" => "error",
+        "warning" => "warning",
+        "info" | "note" => "note",
+        _ => "warning",
+    }
+}
+
+fn run_pipeline_lint(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let manifest_path = require_path(&options, "--manifest")?;
+    let output_path = options.path_value("--output")?;
+
+    match pipeline_lint_report_from_manifest(&manifest_path) {
+        Ok(report) => {
+            if let Some(path) = &output_path {
+                write_json_file(path, &report)?;
+            }
+            to_json(&report)
+        }
+        Err(boxed) => {
+            let (error, report) = *boxed;
+            if let (Some(path), Some(report)) = (&output_path, &report) {
+                write_json_file(path, report)?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn run_pipeline_run(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let manifest_path = require_path(&options, "--manifest")?;
+    let output_path = options.path_value("--output")?;
+    let junit_output_path = options.path_value("--junit-output")?;
+    let resume = options.has_flag("--resume");
+
+    match pipeline_run_report_from_manifest(&manifest_path, resume) {
+        Ok(report) => {
+            if let Some(path) = &output_path {
+                write_json_file(path, &report)?;
+            }
+            if let Some(path) = &junit_output_path {
+                write_pipeline_run_junit_file(path, &report)?;
+            }
+            to_json(&report)
+        }
+        Err(boxed) => {
+            let (error, report) = *boxed;
+            if let (Some(path), Some(report)) = (&output_path, &report) {
+                write_json_file(path, report)?;
+            }
+            if let (Some(path), Some(report)) = (&junit_output_path, &report) {
+                write_pipeline_run_junit_file(path, report)?;
+            }
+            Err(error)
+        }
+    }
+}
+
+fn pipeline_run_report_from_manifest(
+    manifest_path: &Path,
+    resume: bool,
+) -> std::result::Result<PipelineRunReport, Box<(changebot_core::Error, Option<PipelineRunReport>)>>
+{
+    let manifest: PipelineLintManifest =
+        read_json_file(manifest_path).map_err(|error| Box::new((error, None)))?;
+    let ordered_exports = validate_pipeline_lint_manifest(&manifest).map_err(|error| {
+        let diagnostic = config_lint_diagnostic_from_error(&error);
+        let report =
+            pipeline_run_report(manifest_path, "error", None, Vec::new(), vec![diagnostic]);
+        Box::new((error, Some(report)))
+    })?;
+    if manifest.state_dir.is_empty() {
+        let error = changebot_core::Error::InvalidPolicy {
+            field: "pipeline_run.state_dir",
+            reason: "pipeline manifest state_dir must not be empty".to_owned(),
+        };
+        let diagnostic = config_lint_diagnostic_from_error(&error);
+        let report =
+            pipeline_run_report(manifest_path, "error", None, Vec::new(), vec![diagnostic]);
+        return Err(Box::new((error, Some(report))));
+    }
+
+    let state_root = PathBuf::from(&manifest.state_dir);
+    let mut lint_stages = Vec::new();
+    let mut run_stages = Vec::new();
+    for (kind, config_path) in ordered_exports {
+        let state_dir = pipeline_run_stage_state_dir(&state_root, kind);
+        match config_lint_report_for_file(kind, &config_path) {
+            Ok(lint_stage) => lint_stages.push(lint_stage),
+            Err(boxed) => {
+                let (error, lint_stage) = *boxed;
+                lint_stages.push(lint_stage);
+                let diagnostics = lint_stages
+                    .iter()
+                    .flat_map(|stage| stage.diagnostics.iter().cloned())
+                    .collect();
+                let lint_report =
+                    pipeline_lint_report(manifest_path, "error", lint_stages, diagnostics);
+                run_stages.push(pipeline_run_stage_report(
+                    kind,
+                    &config_path,
+                    &state_dir,
+                    "lint-error",
+                    None,
+                    lint_report.diagnostics.clone(),
+                ));
+                let report = pipeline_run_report(
+                    manifest_path,
+                    "error",
+                    Some(lint_report),
+                    run_stages,
+                    vec![config_lint_diagnostic_from_error(&error)],
+                );
+                return Err(Box::new((error, Some(report))));
+            }
+        }
+        let expected_report_path = pipeline_run_stage_report_path(&state_dir, kind);
+        if resume
+            && resume_stage_report_is_valid(kind, &config_path, &state_dir, &expected_report_path)
+        {
+            run_stages.push(pipeline_run_stage_report(
+                kind,
+                &config_path,
+                &state_dir,
+                "skipped",
+                Some(expected_report_path),
+                Vec::new(),
+            ));
+            continue;
+        }
+        match run_pipeline_stage(kind, &config_path, &state_dir) {
+            Ok(report_path) => run_stages.push(pipeline_run_stage_report(
+                kind,
+                &config_path,
+                &state_dir,
+                "ok",
+                Some(report_path),
+                Vec::new(),
+            )),
+            Err(error) => {
+                let diagnostic = config_lint_diagnostic_from_error(&error);
+                run_stages.push(pipeline_run_stage_report(
+                    kind,
+                    &config_path,
+                    &state_dir,
+                    "error",
+                    None,
+                    vec![diagnostic.clone()],
+                ));
+                let lint_report =
+                    pipeline_lint_report(manifest_path, "ok", lint_stages, Vec::new());
+                let report = pipeline_run_report(
+                    manifest_path,
+                    "error",
+                    Some(lint_report),
+                    run_stages,
+                    vec![diagnostic],
+                );
+                return Err(Box::new((error, Some(report))));
+            }
+        }
+    }
+
+    let lint_report = pipeline_lint_report(manifest_path, "ok", lint_stages, Vec::new());
+    Ok(pipeline_run_report(
+        manifest_path,
+        "ok",
+        Some(lint_report),
+        run_stages,
+        Vec::new(),
+    ))
+}
+
+fn pipeline_run_report(
+    manifest_path: &Path,
+    status: &str,
+    lint_report: Option<PipelineLintReport>,
+    stages: Vec<PipelineRunStageReport>,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+) -> PipelineRunReport {
+    PipelineRunReport {
+        command: "pipeline run".to_owned(),
+        mode: "manifest-dry-run".to_owned(),
+        manifest_path: manifest_path.display().to_string(),
+        status: status.to_owned(),
+        lint_report,
+        stage_count: bounded_u32(stages.len()).unwrap_or(u32::MAX),
+        skipped_stage_count: bounded_u32(
+            stages
+                .iter()
+                .filter(|stage| stage.status == "skipped")
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        diagnostic_count: bounded_u32(diagnostics.len()).unwrap_or(u32::MAX),
+        stages,
+        diagnostics,
+    }
+}
