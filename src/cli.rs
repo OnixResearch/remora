@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -532,6 +532,99 @@ struct PipelineRunStageSummary {
     status: String,
     config_path: String,
     report_path: Option<String>,
+    diagnostic_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLog {
+    #[serde(rename = "$schema")]
+    schema: String,
+    version: String,
+    runs: Vec<SarifRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRun {
+    tool: SarifTool,
+    results: Vec<SarifResult>,
+    properties: SarifRunProperties,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifDriver {
+    name: String,
+    information_uri: String,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRule {
+    id: String,
+    name: String,
+    short_description: SarifMessage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResult {
+    rule_id: String,
+    level: String,
+    message: SarifMessage,
+    locations: Vec<SarifLocation>,
+    properties: SarifResultProperties,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifMessage {
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocation {
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPhysicalLocation {
+    artifact_location: SarifArtifactLocation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResultProperties {
+    field: String,
+    severity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifact_role: Option<String>,
+    source_command: String,
+    source_status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRunProperties {
+    command: String,
+    input_path: String,
+    source_status: String,
     diagnostic_count: u32,
 }
 
@@ -2443,6 +2536,7 @@ fn run_pipeline(args: &[String]) -> Result<String> {
         Some("lint") => run_pipeline_lint(rest_args(args)?),
         Some("run") => run_pipeline_run(rest_args(args)?),
         Some("summarize") => run_pipeline_summarize(rest_args(args)?),
+        Some("sarif") => run_pipeline_sarif(rest_args(args)?),
         Some(unknown) => invalid_policy(
             "pipeline.command",
             format!("unsupported pipeline command `{unknown}`"),
@@ -2542,6 +2636,179 @@ fn pipeline_run_summary_text(summary: &PipelineRunSummary) -> String {
         ));
     }
     text
+}
+
+fn run_pipeline_sarif(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let output_path = options.path_value("--output")?;
+    let log = pipeline_sarif_log_from_input(&input_path)?;
+    if let Some(path) = &output_path {
+        write_json_file(path, &log)?;
+    }
+    to_json(&log)
+}
+
+fn pipeline_sarif_log_from_input(input_path: &Path) -> Result<SarifLog> {
+    let raw: serde_json::Value = read_json_file(input_path)?;
+    let command = raw
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+            field: "pipeline_sarif.command",
+            reason: "input report is missing command discriminator".to_owned(),
+        })?;
+    match command {
+        "config lint" => {
+            let report: ConfigLintReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                report.diagnostics,
+            )?)
+        }
+        "pipeline lint" => {
+            let report: PipelineLintReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            let diagnostics = pipeline_lint_sarif_diagnostics(&report);
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                diagnostics,
+            )?)
+        }
+        "pipeline run" => {
+            let report: PipelineRunReport = serde_json::from_value(raw).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "pipeline_sarif.input",
+                    reason: error.to_string(),
+                }
+            })?;
+            let diagnostics = pipeline_run_sarif_diagnostics(&report);
+            Ok(pipeline_sarif_log(
+                input_path,
+                &report.command,
+                &report.status,
+                diagnostics,
+            )?)
+        }
+        other => invalid_policy(
+            "pipeline_sarif.command",
+            format!("unsupported diagnostic report command `{other}`"),
+        ),
+    }
+}
+
+fn pipeline_lint_sarif_diagnostics(report: &PipelineLintReport) -> Vec<ConfigLintDiagnostic> {
+    if !report.diagnostics.is_empty() {
+        return report.diagnostics.clone();
+    }
+    report
+        .stages
+        .iter()
+        .flat_map(|stage| stage.diagnostics.iter().cloned())
+        .collect()
+}
+
+fn pipeline_run_sarif_diagnostics(report: &PipelineRunReport) -> Vec<ConfigLintDiagnostic> {
+    if !report.diagnostics.is_empty() {
+        return report.diagnostics.clone();
+    }
+    report
+        .stages
+        .iter()
+        .flat_map(|stage| stage.diagnostics.iter().cloned())
+        .collect()
+}
+
+fn pipeline_sarif_log(
+    input_path: &Path,
+    source_command: &str,
+    source_status: &str,
+    diagnostics: Vec<ConfigLintDiagnostic>,
+) -> Result<SarifLog> {
+    let mut rules_by_code = BTreeMap::new();
+    let mut results = Vec::new();
+    for diagnostic in diagnostics {
+        let rule_id = if diagnostic.code.is_empty() {
+            "changebot.diagnostic".to_owned()
+        } else {
+            diagnostic.code.clone()
+        };
+        rules_by_code
+            .entry(rule_id.clone())
+            .or_insert_with(|| SarifRule {
+                id: rule_id.clone(),
+                name: rule_id.clone(),
+                short_description: SarifMessage {
+                    text: format!("Changebot diagnostic {rule_id}"),
+                },
+            });
+        let uri = diagnostic
+            .path
+            .clone()
+            .unwrap_or_else(|| input_path.display().to_string());
+        results.push(SarifResult {
+            rule_id,
+            level: sarif_level(&diagnostic.severity).to_owned(),
+            message: SarifMessage {
+                text: diagnostic.message.clone(),
+            },
+            locations: vec![SarifLocation {
+                physical_location: SarifPhysicalLocation {
+                    artifact_location: SarifArtifactLocation { uri },
+                },
+            }],
+            properties: SarifResultProperties {
+                field: diagnostic.field,
+                severity: diagnostic.severity,
+                artifact_role: diagnostic.artifact_role,
+                source_command: source_command.to_owned(),
+                source_status: source_status.to_owned(),
+            },
+        });
+    }
+    let diagnostic_count = bounded_u32(results.len())?;
+    Ok(SarifLog {
+        schema: "https://json.schemastore.org/sarif-2.1.0.json".to_owned(),
+        version: "2.1.0".to_owned(),
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "changebot".to_owned(),
+                    information_uri: "https://github.com/NousResearch/changebot".to_owned(),
+                    rules: rules_by_code.into_values().collect(),
+                },
+            },
+            results,
+            properties: SarifRunProperties {
+                command: "pipeline sarif".to_owned(),
+                input_path: input_path.display().to_string(),
+                source_status: source_status.to_owned(),
+                diagnostic_count,
+            },
+        }],
+    })
+}
+
+fn sarif_level(severity: &str) -> &'static str {
+    match severity {
+        "error" => "error",
+        "warning" => "warning",
+        "info" | "note" => "note",
+        _ => "warning",
+    }
 }
 
 fn run_pipeline_lint(args: &[String]) -> Result<String> {
@@ -8031,7 +8298,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  pipeline summarize --input <pipeline-run-report.json> [--format json|text] [--output <summary>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  pipeline summarize --input <pipeline-run-report.json> [--format json|text] [--output <summary>]\n  pipeline sarif --input <config-lint|pipeline-lint|pipeline-run-report.json> [--output <report.sarif>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -9351,6 +9618,31 @@ mod tests {
                     reason: "expected manifest diagnostic".to_owned(),
                 })?;
         assert_eq!(diagnostic.field, "pipeline_lint.lint_order");
+        let sarif_path = root.join("configs/pipeline-lint-report.sarif");
+        let sarif_output = run_cli(&string_args(&[
+            "pipeline",
+            "sarif",
+            "--input",
+            &report_path.display().to_string(),
+            "--output",
+            &sarif_path.display().to_string(),
+        ]))?;
+        let sarif: serde_json::Value = serde_json::from_str(&sarif_output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_lint_sarif",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(sarif.get("version"), Some(&serde_json::json!("2.1.0")));
+        assert_eq!(
+            sarif.pointer("/runs/0/properties/diagnosticCount"),
+            Some(&serde_json::json!(1))
+        );
+        assert_eq!(
+            sarif.pointer("/runs/0/results/0/ruleId"),
+            Some(&serde_json::json!("validation_error"))
+        );
+        assert!(sarif_path.exists());
         Ok(())
     }
 
@@ -9879,6 +10171,26 @@ mod tests {
         })?;
         assert!(summary_text.contains("pipeline run: status=error stages=1 skipped=0 failed=1"));
         assert!(summary_text.contains("stage extraction-radar: status=lint-error"));
+        let sarif_output = run_cli(&string_args(&[
+            "pipeline",
+            "sarif",
+            "--input",
+            &report_path.display().to_string(),
+        ]))?;
+        let sarif: serde_json::Value = serde_json::from_str(&sarif_output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_sarif",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(
+            sarif.pointer("/runs/0/properties/sourceStatus"),
+            Some(&serde_json::json!("error"))
+        );
+        assert_eq!(
+            sarif.pointer("/runs/0/results/0/properties/sourceCommand"),
+            Some(&serde_json::json!("pipeline run"))
+        );
         assert!(
             !root
                 .join("state/extraction/extraction-report.json")
@@ -10011,6 +10323,30 @@ mod tests {
             .to_string();
         assert_eq!(diagnostic.path.as_deref(), Some(expected_path.as_str()));
         assert!(diagnostic.message.contains("artifact kind mismatch"));
+        let sarif_output = run_cli(&string_args(&[
+            "pipeline",
+            "sarif",
+            "--input",
+            &report_path.display().to_string(),
+        ]))?;
+        let sarif: serde_json::Value = serde_json::from_str(&sarif_output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config_lint_sarif",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(
+            sarif.pointer("/runs/0/results/0/ruleId"),
+            Some(&serde_json::json!("artifact_kind_mismatch"))
+        );
+        assert_eq!(
+            sarif.pointer("/runs/0/results/0/level"),
+            Some(&serde_json::json!("error"))
+        );
+        assert_eq!(
+            sarif.pointer("/runs/0/results/0/properties/sourceCommand"),
+            Some(&serde_json::json!("config lint"))
+        );
         Ok(())
     }
 

@@ -43,13 +43,19 @@ assert '<testcase classname="changebot.pipeline" name="extraction-radar"' in jun
 PY
 
 cargo run -p changebot --quiet -- pipeline summarize --input "$ROOT/configs/pipeline-run-report.json" --output "$ROOT/configs/pipeline-run-summary.txt" >/dev/null
+cargo run -p changebot --quiet -- pipeline sarif --input "$ROOT/configs/pipeline-run-report.json" --output "$ROOT/configs/pipeline-run-report.sarif" >/dev/null
 python - "$ROOT" <<'PY'
-import pathlib, sys
+import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 summary = (root / "configs" / "pipeline-run-summary.txt").read_text()
 assert "pipeline run: status=ok stages=4 skipped=0 failed=0 diagnostics=0" in summary, summary
 assert "stage extraction-radar: status=ok" in summary, summary
 assert "stage radar-correlate: status=ok" in summary, summary
+sarif = json.loads((root / "configs" / "pipeline-run-report.sarif").read_text())
+assert sarif["version"] == "2.1.0", sarif
+assert sarif["runs"][0]["properties"]["command"] == "pipeline sarif", sarif
+assert sarif["runs"][0]["properties"]["diagnosticCount"] == 0, sarif
+assert sarif["runs"][0]["results"] == [], sarif
 PY
 
 echo "[run] resume skips completed Nickel-exported stages"
@@ -112,6 +118,7 @@ if cargo run -p changebot --quiet -- config lint --kind radar-correlate --input 
   echo "expected radar-correlate mismatch lint failure" >&2
   exit 1
 fi
+cargo run -p changebot --quiet -- pipeline sarif --input "$ROOT/configs/radar-correlate-mismatch-lint.json" --output "$ROOT/configs/radar-correlate-mismatch-lint.sarif" >/dev/null
 python - "$ROOT" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -121,6 +128,10 @@ assert report["status"] == "error", report
 assert diag["code"] == "artifact_kind_mismatch", diag
 assert diag["field"] == "radar_correlation.extraction_candidates_path", diag
 assert diag["artifact_role"] == "extraction_candidates", diag
+sarif = json.loads((root / "configs" / "radar-correlate-mismatch-lint.sarif").read_text())
+assert sarif["runs"][0]["properties"]["diagnosticCount"] == 1, sarif
+assert sarif["runs"][0]["results"][0]["ruleId"] == "artifact_kind_mismatch", sarif
+assert sarif["runs"][0]["results"][0]["level"] == "error", sarif
 PY
 
 echo "nickel pipeline config check passed: $ROOT"
