@@ -50,6 +50,7 @@ const REPO_RESUME_FILE: &str = "repo-resume.json";
 const VERIFICATION_RECEIPTS_FILE: &str = "verification-receipts.json";
 const DELEGATION_RECEIPTS_FILE: &str = "delegation-receipts.json";
 const POST_RUN_REVIEW_FILE: &str = "post-run-review.json";
+const MAX_PIPELINE_RESUME_DEPENDENCY_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliReport {
@@ -3163,15 +3164,99 @@ fn resume_stage_report_is_valid(
     if !report_path.is_file() || !resume_stage_report_has_expected_schema(kind, report_path) {
         return false;
     }
-    let Ok(report_modified) = fs::metadata(report_path).and_then(|metadata| metadata.modified())
+    let Ok(report_timestamp) = fs::metadata(report_path).and_then(|metadata| metadata.modified())
     else {
         return false;
     };
-    let Ok(config_modified) = fs::metadata(config_path).and_then(|metadata| metadata.modified())
+    let Some(newest_dependency_timestamp) = newest_resume_dependency_timestamp(kind, config_path)
     else {
         return false;
     };
-    report_modified >= config_modified
+    report_timestamp >= newest_dependency_timestamp
+}
+
+fn newest_resume_dependency_timestamp(
+    kind: ConfigLintKind,
+    config_path: &Path,
+) -> Option<SystemTime> {
+    let mut newest = newest_modified_time_for_path(config_path)?;
+    for dependency_path in resume_stage_dependency_paths(kind, config_path)? {
+        newest = newest.max(newest_modified_time_for_path(&dependency_path)?);
+    }
+    Some(newest)
+}
+
+fn newest_modified_time_for_path(path: &Path) -> Option<SystemTime> {
+    let metadata = fs::metadata(path).ok()?;
+    if metadata.is_file() {
+        return metadata.modified().ok();
+    }
+    if !metadata.is_dir() {
+        return None;
+    }
+    let mut newest = metadata.modified().ok()?;
+    let mut stack = vec![path.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(current) = stack.pop() {
+        visited = visited.checked_add(1)?;
+        if visited > MAX_PIPELINE_RESUME_DEPENDENCY_ENTRIES {
+            return None;
+        }
+        let entries = fs::read_dir(&current).ok()?;
+        for entry in entries {
+            let entry = entry.ok()?;
+            let entry_metadata = entry.metadata().ok()?;
+            newest = newest.max(entry_metadata.modified().ok()?);
+            if entry_metadata.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Some(newest)
+}
+
+fn resume_stage_dependency_paths(kind: ConfigLintKind, config_path: &Path) -> Option<Vec<PathBuf>> {
+    match kind {
+        ConfigLintKind::ExtractionRadar => {
+            let config: ExtractionRadarConfigFile = read_json_file(config_path).ok()?;
+            Some(vec![PathBuf::from(config.scanner_output_path)])
+        }
+        ConfigLintKind::TigerstyleRadar => {
+            let config: TigerstyleRadarConfigFile = read_json_file(config_path).ok()?;
+            let mut paths = vec![PathBuf::from(config.repository_root)];
+            if let Some(fixture_path) = config.fixture_path {
+                paths.push(PathBuf::from(fixture_path));
+            }
+            Some(paths)
+        }
+        ConfigLintKind::ExternalAnalysis => {
+            let config: ExternalAnalysisConfigFile = read_json_file(config_path).ok()?;
+            Some(
+                config
+                    .artifact_paths
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect(),
+            )
+        }
+        ConfigLintKind::RadarCorrelate => {
+            let config: RadarCorrelateConfigFile = read_json_file(config_path).ok()?;
+            let mut paths = vec![PathBuf::from(config.extraction_candidates_path)];
+            paths.extend(
+                config
+                    .tigerstyle_findings
+                    .into_iter()
+                    .map(|source| PathBuf::from(source.path)),
+            );
+            paths.extend(
+                config
+                    .external_analysis
+                    .into_iter()
+                    .map(|source| PathBuf::from(source.path)),
+            );
+            Some(paths)
+        }
+    }
 }
 
 fn resume_stage_report_has_expected_schema(kind: ConfigLintKind, report_path: &Path) -> bool {
@@ -10072,7 +10157,7 @@ mod tests {
             })?;
         assert_eq!(resume_report.status, "ok");
         assert_eq!(resume_report.stage_count, 4);
-        assert_eq!(resume_report.skipped_stage_count, 3);
+        assert_eq!(resume_report.skipped_stage_count, 2);
         let first_stage =
             resume_report
                 .stages
@@ -10083,11 +10168,22 @@ mod tests {
                 })?;
         assert_eq!(first_stage.kind, "extraction-radar");
         assert_eq!(first_stage.status, "ok");
+        let radar_stage =
+            resume_report
+                .stages
+                .last()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_invalid_radar_stage",
+                    reason: "expected radar stage".to_owned(),
+                })?;
+        assert_eq!(radar_stage.kind, "radar-correlate");
+        assert_eq!(radar_stage.status, "ok");
         assert!(
             resume_report
                 .stages
                 .iter()
                 .skip(1)
+                .take(2)
                 .all(|stage| stage.status == "skipped")
         );
         Ok(())
@@ -10130,7 +10226,7 @@ mod tests {
                 }
             })?;
         assert_eq!(resume_report.status, "ok");
-        assert_eq!(resume_report.skipped_stage_count, 3);
+        assert_eq!(resume_report.skipped_stage_count, 2);
         let first_stage =
             resume_report
                 .stages
@@ -10140,6 +10236,105 @@ mod tests {
                     reason: "expected first stage".to_owned(),
                 })?;
         assert_eq!(first_stage.status, "ok");
+        let last_stage =
+            resume_report
+                .stages
+                .last()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_last_stage",
+                    reason: "expected last stage".to_owned(),
+                })?;
+        assert_eq!(last_stage.kind, "radar-correlate");
+        assert_eq!(last_stage.status, "ok");
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_run_resume_reexecutes_when_stage_input_artifact_is_newer() -> Result<()> {
+        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-stale-input-fixture");
+        let _ = fs::remove_dir_all(&root);
+        run_cli(&string_args(&[
+            "radar-demo",
+            "--output-dir",
+            &root.display().to_string(),
+        ]))?;
+        let manifest_path = write_pipeline_lint_test_manifest(&root)?;
+        run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+        ]))?;
+
+        let scanner_artifact_path = root.join("fixtures/extraction-scanner.json");
+        let scanner_artifact = fs::read_to_string(&scanner_artifact_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_resume_stale_input_read",
+                reason: error.to_string(),
+            }
+        })?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        fs::write(&scanner_artifact_path, scanner_artifact).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_resume_stale_input_write",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let resume_output = run_cli(&string_args(&[
+            "pipeline",
+            "run",
+            "--manifest",
+            &manifest_path.display().to_string(),
+            "--resume",
+        ]))?;
+        let resume_report: PipelineRunReport =
+            serde_json::from_str(&resume_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_input_report",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(resume_report.status, "ok");
+        assert_eq!(resume_report.skipped_stage_count, 2);
+        let extraction_stage =
+            resume_report
+                .stages
+                .first()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_input_extraction_stage",
+                    reason: "expected extraction stage".to_owned(),
+                })?;
+        let tigerstyle_stage =
+            resume_report
+                .stages
+                .get(1)
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_input_tigerstyle_stage",
+                    reason: "expected tigerstyle stage".to_owned(),
+                })?;
+        let external_stage =
+            resume_report
+                .stages
+                .get(2)
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_input_external_stage",
+                    reason: "expected external stage".to_owned(),
+                })?;
+        let radar_stage =
+            resume_report
+                .stages
+                .get(3)
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_resume_stale_input_radar_stage",
+                    reason: "expected radar stage".to_owned(),
+                })?;
+        assert_eq!(extraction_stage.kind, "extraction-radar");
+        assert_eq!(extraction_stage.status, "ok");
+        assert_eq!(radar_stage.kind, "radar-correlate");
+        assert_eq!(radar_stage.status, "ok");
+        assert_eq!(tigerstyle_stage.status, "skipped");
+        assert_eq!(external_stage.status, "skipped");
         Ok(())
     }
 

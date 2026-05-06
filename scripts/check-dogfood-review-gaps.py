@@ -115,9 +115,9 @@ def collect_findings(root: Path, include_cli_ux: bool) -> list[Finding]:
         findings.append(Finding("fixed-tempdir-tests", "low", "src/cli.rs", 8695, f"tests use {len(fixed_temp_matches)} fixed std::env::temp_dir paths", fixed_temp_matches[0]))
 
     lines = read_lines(root / "src/cli.rs") if (root / "src/cli.rs").exists() else []
-    resume_function = "\n".join(lines[3155:3174])
-    if "config_modified" in resume_function and "report_modified >= config_modified" in resume_function:
-        findings.append(Finding("pipeline-resume-config-only-freshness", "high", "src/cli.rs", 3156, "pipeline resume freshness is tied to config mtime without input artifact digest/freshness checks", "report_modified >= config_modified"))
+    resume_function = "\n".join(lines[3155:3238])
+    if "newest_resume_dependency_timestamp" not in resume_function or "resume_stage_dependency_paths" not in resume_function:
+        findings.append(Finding("pipeline-resume-config-only-freshness", "high", "src/cli.rs", 3156, "pipeline resume freshness must include stage input artifact/dependency freshness checks", "missing resume dependency freshness check"))
 
     if include_cli_ux:
         collect_cli_ux(root, findings)

@@ -30,7 +30,7 @@
       "severity": "low"
     },
     "pipeline-resume-config-only-freshness": {
-      "max_count": 1,
+      "max_count": 0,
       "severity": "high"
     },
     "cli-process-ux-gap": {
