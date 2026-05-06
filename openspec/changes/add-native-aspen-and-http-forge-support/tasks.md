@@ -5,9 +5,9 @@
 
 ## Phase 2: Core Model
 
-- [ ] [serial] Add neutral provider-family and transport-kind DTOs without provider-specific planning logic.
-- [ ] [serial] Add bounded object-id mapping evidence for Git SHA-1 to provider-native object ids.
-- [ ] [parallel] Add core validation tests for HTTP-native, Aspen-native, and Git-only capability matrices.
+- [x] [serial] Add neutral provider-family and transport-kind DTOs without provider-specific planning logic.
+- [x] [serial] Add bounded object-id mapping evidence for Git SHA-1 to provider-native object ids.
+- [x] [parallel] Add core validation tests for HTTP-native, Aspen-native, and Git-only capability matrices.
 
 ## Phase 3: Aspen Provider Shell
 

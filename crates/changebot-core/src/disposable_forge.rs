@@ -60,7 +60,7 @@ impl DisposableForgeLaneConfig {
         validate_non_empty("disposable_forge.mode", mode_name(self.mode))?;
         match self.provider {
             ForgeKind::Forgejo | ForgeKind::Gitea | ForgeKind::GitHub => {}
-            ForgeKind::PlainGit | ForgeKind::GitLab | ForgeKind::Other => {
+            ForgeKind::PlainGit | ForgeKind::GitLab | ForgeKind::Aspen | ForgeKind::Other => {
                 return Err(Error::InvalidPolicy {
                     field: "disposable_forge.provider",
                     reason: "disposable forge dogfood requires a change-request capable provider"

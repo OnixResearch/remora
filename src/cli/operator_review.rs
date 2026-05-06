@@ -215,6 +215,7 @@ fn parse_forge_kind(value: &str) -> Result<ForgeKind> {
         "gitlab" => Ok(ForgeKind::GitLab),
         "forgejo" => Ok(ForgeKind::Forgejo),
         "gitea" => Ok(ForgeKind::Gitea),
+        "aspen" => Ok(ForgeKind::Aspen),
         "plain-git" | "plain_git" => Ok(ForgeKind::PlainGit),
         "other" => Ok(ForgeKind::Other),
         unknown => invalid_policy("--forge", format!("unsupported forge `{unknown}`")),
