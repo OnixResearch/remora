@@ -67,6 +67,22 @@
         })?;
         let config = serde_json::json!({
             "artifact_paths": [artifact_path.display().to_string()],
+            "adapters": [
+                {
+                    "adapter_id": "vericoder-trajectory",
+                    "tool_kind": "VericoderMvp",
+                    "artifact_kinds": ["vericoder.trajectory-record.v1"],
+                    "capabilities": ["ReadOnlyAnalysis", "ProofChecking"],
+                    "advisory_label": "advisory-report-only"
+                },
+                {
+                    "adapter_id": "tigerstyle-quality",
+                    "tool_kind": "Tigerstyle",
+                    "artifact_kinds": ["tigerstyle.findings.v1"],
+                    "capabilities": ["ReadOnlyAnalysis", "QualityLinting"],
+                    "advisory_label": "advisory-report-only"
+                }
+            ],
             "max_artifact_bytes": 65536
         });
         fs::write(&config_path, config.to_string()).map_err(|error| {
@@ -87,9 +103,6 @@
         let report_path = state_dir.join("external-analysis-report.json");
         let input_path = state_dir.join("external-analysis-input.json");
         let report: serde_json::Value = read_json_file(&report_path)?;
-        let _ = fs::remove_file(&artifact_path);
-        let _ = fs::remove_file(&config_path);
-        let _ = fs::remove_dir_all(&state_dir);
         assert!(output.contains("\"command\": \"external-analysis\""));
         assert!(output.contains("\"accepted_count\": 1"));
         assert!(input_path.is_file() || output.contains("external-analysis-input.json"));
@@ -97,6 +110,22 @@
         assert_eq!(report.get("observation_count"), Some(&serde_json::json!(1)));
         assert_eq!(report.get("diagnostic_count"), Some(&serde_json::json!(1)));
         assert_eq!(report.get("unsupported_count"), Some(&serde_json::json!(0)));
+        assert_eq!(
+            report.get("adapter_registry_count"),
+            Some(&serde_json::json!(2))
+        );
+        assert_eq!(
+            report.get("rejection_diagnostic_count"),
+            Some(&serde_json::json!(0))
+        );
+        let input: serde_json::Value = read_json_file(&input_path)?;
+        assert_eq!(
+            input.get("adapter_registry_count"),
+            Some(&serde_json::json!(2))
+        );
+        let _ = fs::remove_file(&artifact_path);
+        let _ = fs::remove_file(&config_path);
+        let _ = fs::remove_dir_all(&state_dir);
         Ok(())
     }
 

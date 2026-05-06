@@ -568,6 +568,16 @@ fn run_radar_demo(args: &[String]) -> Result<String> {
     };
     let external_config = ExternalAnalysisConfigFile {
         artifact_paths: vec![external_artifact_path.display().to_string()],
+        adapters: vec![ExternalAnalysisAdapterDescriptor {
+            adapter_id: "vericoder-trajectory".to_owned(),
+            tool_kind: changebot_core::ExternalAnalysisToolKind::VericoderMvp,
+            artifact_kinds: vec!["vericoder.trajectory-record.v1".to_owned()],
+            capabilities: vec![
+                changebot_core::ExternalAnalysisCapability::ReadOnlyAnalysis,
+                changebot_core::ExternalAnalysisCapability::ProofChecking,
+            ],
+            advisory_label: Some("advisory-report-only".to_owned()),
+        }],
         bounds: Some(ExternalAnalysisBounds::conservative_default()),
         max_artifact_bytes: Some(65_536),
     };
@@ -1026,6 +1036,8 @@ fn run_external_analysis(args: &[String]) -> Result<String> {
             .iter()
             .map(|path| path.display().to_string())
             .collect(),
+        adapter_registry_count: bounded_u32(artifacts_config.adapters.len())?,
+        adapters: artifacts_config.adapters.clone(),
         bounds: artifacts_config.bounds,
         max_artifact_bytes: artifacts_config.max_artifact_bytes,
     };
@@ -1307,6 +1319,7 @@ fn external_analysis_artifacts_config(
         artifact_paths.push(PathBuf::from(path));
     }
     let mut artifacts_config = ExternalAnalysisArtifactsConfig::new(artifact_paths);
+    artifacts_config.adapters = config.adapters;
     artifacts_config.bounds = config
         .bounds
         .unwrap_or_else(ExternalAnalysisBounds::conservative_default);
@@ -1336,6 +1349,10 @@ fn external_analysis_orchestration_report(
         observation_count: report.observation_count,
         diagnostic_count: report.diagnostic_count,
         source_artifact_count: bounded_u32(report.source_artifact_refs.len())?,
+        adapter_registry_count: report.adapter_registry_count,
+        adapter_tool_kind_counts: report.adapter_tool_kind_counts,
+        advisory_labels: report.advisory_labels,
+        rejection_diagnostic_count: bounded_u32(report.rejection_diagnostics.len())?,
         stage_count: bounded_u32(stages.len())?,
         stages,
     })

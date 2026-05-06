@@ -131,7 +131,12 @@ from explicit paths and writes only `external-analysis-input.json` /
 rejected, truncated, unsupported, observation, diagnostic, and source-artifact
 counts, fails closed on unsupported schemas/tool kinds/mutation claims/unbounded
 snippets, and never invokes
-Vericoder or depends on Vericoder runtime crates.
+Vericoder or depends on Vericoder runtime crates. Optional adapter registry
+metadata in the external-analysis config is also report-only: see
+[`docs/examples/external-analysis-adapters.md`](docs/examples/external-analysis-adapters.md)
+and [`docs/examples/external-analysis-adapters.json`](docs/examples/external-analysis-adapters.json)
+for multi-adapter Vericoder/Tiger Style examples, accepted read-only capability
+enums, and authority-bearing capability rejection behavior.
 
 Tiger Style quality radar runs turn `cargo tigerstyle check --output-format json`
 (or fixture-compatible NDJSON) into bounded, report-only policy dashboards. Generate a

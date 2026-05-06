@@ -24,12 +24,12 @@ use changebot_std::github::{
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
     CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits,
-    ExternalAnalysisArtifactSource, ExternalAnalysisArtifactsConfig,
-    ExternalAnalysisArtifactsReport, ForgeClient, ForgejoAdapterConfig, ForgejoForgeClient,
-    ForgejoTokenSource, GitPushRequest, GitWorktreeIsolationRequest, InMemoryForgeClient,
-    PatchSeriesResult, PreparedPublicationReport, RadarCorrelationArtifactsConfig,
-    ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile, ReasoningClient,
-    ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
+    ExternalAnalysisAdapterDescriptor, ExternalAnalysisArtifactSource,
+    ExternalAnalysisArtifactsConfig, ExternalAnalysisArtifactsReport, ExternalAnalysisCount,
+    ForgeClient, ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
+    GitWorktreeIsolationRequest, InMemoryForgeClient, PatchSeriesResult, PreparedPublicationReport,
+    RadarCorrelationArtifactsConfig, ReasoningCliClient, ReasoningCliConfig, ReasoningCliProfile,
+    ReasoningClient, ReviewCommentPublicationChannel, ReviewCommentResult, ReviewSubmissionResult,
     StdReasoningCommandRunner, TigerstyleFindingsArtifactSource, TigerstyleScannerConfig,
     UreqHttpTransport, build_command_execution_plan, build_isolated_git_worktree_execution_plan,
     build_isolated_git_worktree_execution_plan_with_push, build_radar_correlation_from_artifacts,
@@ -355,6 +355,8 @@ struct RadarCorrelationOrchestrationReport {
 struct ExternalAnalysisConfigFile {
     artifact_paths: Vec<String>,
     #[serde(default)]
+    adapters: Vec<ExternalAnalysisAdapterDescriptor>,
+    #[serde(default)]
     bounds: Option<ExternalAnalysisBounds>,
     #[serde(default)]
     max_artifact_bytes: Option<u32>,
@@ -364,6 +366,8 @@ struct ExternalAnalysisConfigFile {
 struct ExternalAnalysisInputArtifact {
     command: String,
     artifact_paths: Vec<String>,
+    adapter_registry_count: u32,
+    adapters: Vec<ExternalAnalysisAdapterDescriptor>,
     bounds: ExternalAnalysisBounds,
     max_artifact_bytes: u32,
 }
@@ -382,6 +386,10 @@ struct ExternalAnalysisOrchestrationReport {
     observation_count: u32,
     diagnostic_count: u32,
     source_artifact_count: u32,
+    adapter_registry_count: u32,
+    adapter_tool_kind_counts: Vec<ExternalAnalysisCount>,
+    advisory_labels: Vec<ExternalAnalysisCount>,
+    rejection_diagnostic_count: u32,
     stage_count: u32,
     stages: Vec<OrchestrationStageReport>,
 }
