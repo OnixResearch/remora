@@ -74,6 +74,14 @@
             mkdir -p $out
             cp dogfood-review-report.json dogfood-review-cargo-target-report.json dogfood-review-negative-report.json $out/
           '';
+          dogfood-operator-stint = pkgs.runCommand "changebot-dogfood-operator-stint" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/operator-stint-dogfood
+            bash ${self}/scripts/check-operator-stint-dogfood.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [
