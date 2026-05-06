@@ -2,11 +2,11 @@
   "schema_version": "changebot.dogfood-review-baseline.v1",
   "rules": {
     "reasoning-prompt-in-argv": {
-      "max_count": 1,
+      "max_count": 0,
       "severity": "high"
     },
     "reasoning-predictable-temp-output": {
-      "max_count": 2,
+      "max_count": 0,
       "severity": "high"
     },
     "command-wait-with-output": {

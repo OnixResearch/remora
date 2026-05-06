@@ -1,9 +1,6 @@
-use std::fs::{File, remove_file};
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::sleep;
+use std::thread::{JoinHandle, sleep, spawn};
 use std::time::{Duration, Instant};
 
 use changebot_core::{
@@ -19,7 +16,6 @@ const MAX_REASONING_ATTEMPTS: u32 = 4;
 const MAX_REASONING_TIMEOUT_SECS: u64 = 600;
 const MAX_REASONING_STATIC_ARGS: usize = 8;
 const POLL_INTERVAL_MS: u64 = 25;
-static COMMAND_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningCliProfile {
@@ -81,16 +77,13 @@ pub struct ReasoningCommandTemplate {
 impl ReasoningCommandTemplate {
     pub fn build_args(
         &self,
-        prompt: &str,
         model: Option<&str>,
         provider: Option<&str>,
         tools: Option<&str>,
     ) -> Result<Vec<String>> {
         self.validate()?;
-        validate_text_bytes("reasoning_cli.prompt_arg", prompt, u32::MAX)?;
         let mut args = Vec::new();
         args.extend(self.prompt_prefix_args.iter().cloned());
-        args.push(prompt.to_owned());
         args.extend(self.prompt_suffix_args.iter().cloned());
         push_optional_flagged_arg(
             &mut args,
@@ -182,6 +175,7 @@ impl ReasoningCliConfig {
 pub struct ReasoningCommandInvocation {
     pub program: String,
     pub args: Vec<String>,
+    pub stdin: String,
     pub timeout_secs: u64,
     pub max_stdout_bytes: u32,
     pub max_stderr_bytes: u32,
@@ -276,7 +270,6 @@ impl<R> ReasoningCliClient<R> {
     fn build_invocation(&self, prompt: &str) -> Result<ReasoningCommandInvocation> {
         let template = &self.config.command_template;
         let args = template.build_args(
-            prompt,
             self.config.model.as_deref(),
             self.config.provider.as_deref(),
             self.config.toolsets.as_deref(),
@@ -284,6 +277,7 @@ impl<R> ReasoningCliClient<R> {
         Ok(ReasoningCommandInvocation {
             program: self.config.binary.clone(),
             args,
+            stdin: prompt.to_owned(),
             timeout_secs: self.config.timeout_secs,
             max_stdout_bytes: self.config.max_stdout_bytes,
             max_stderr_bytes: self.config.max_stderr_bytes,
@@ -368,26 +362,48 @@ fn summarize_typed_response(response: &TypedHermesResponse) -> String {
 fn run_command_with_bounded_output(
     invocation: &ReasoningCommandInvocation,
 ) -> Result<ReasoningCommandOutput> {
-    let (stdout_path, stderr_path) = command_output_paths();
-    let stdout_file = File::create(&stdout_path).map_err(|error| Error::InvalidPolicy {
-        field: "reasoning_cli.stdout_file",
-        reason: format!("failed to create stdout capture file: {error}"),
-    })?;
-    let stderr_file = File::create(&stderr_path).map_err(|error| Error::InvalidPolicy {
-        field: "reasoning_cli.stderr_file",
-        reason: format!("failed to create stderr capture file: {error}"),
-    })?;
-
     let mut child = Command::new(&invocation.program)
         .args(&invocation.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout_file))
-        .stderr(Stdio::from(stderr_file))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| Error::InvalidPolicy {
             field: "reasoning_cli.spawn",
             reason: format!("failed to spawn Hermes command: {error}"),
         })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "reasoning_cli.stdin",
+        reason: String::from("failed to open command stdin"),
+    })?;
+    stdin
+        .write_all(invocation.stdin.as_bytes())
+        .and_then(|()| stdin.flush())
+        .map_err(|error| Error::InvalidPolicy {
+            field: "reasoning_cli.stdin",
+            reason: format!("failed to write prompt to command stdin: {error}"),
+        })?;
+    drop(stdin);
+
+    let stdout = child.stdout.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "reasoning_cli.stdout",
+        reason: String::from("failed to open command stdout"),
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| Error::InvalidPolicy {
+        field: "reasoning_cli.stderr",
+        reason: String::from("failed to open command stderr"),
+    })?;
+    let stdout_reader = spawn_bounded_reader(
+        "reasoning_cli.stdout_bytes",
+        stdout,
+        invocation.max_stdout_bytes,
+    );
+    let stderr_reader = spawn_bounded_reader(
+        "reasoning_cli.stderr_bytes",
+        stderr,
+        invocation.max_stderr_bytes,
+    );
 
     let deadline = Instant::now() + Duration::from_secs(invocation.timeout_secs);
     let mut timed_out = false;
@@ -410,18 +426,8 @@ fn run_command_with_bounded_output(
         }
     };
 
-    let stdout = read_bounded_file(
-        "reasoning_cli.stdout_bytes",
-        &stdout_path,
-        invocation.max_stdout_bytes,
-    )?;
-    let stderr = read_bounded_file(
-        "reasoning_cli.stderr_bytes",
-        &stderr_path,
-        invocation.max_stderr_bytes,
-    )?;
-    let _ = remove_file(&stdout_path);
-    let _ = remove_file(&stderr_path);
+    let stdout = join_reader("reasoning_cli.stdout_reader", stdout_reader)?;
+    let stderr = join_reader("reasoning_cli.stderr_reader", stderr_reader)?;
     Ok(ReasoningCommandOutput {
         exit_code: status.code().unwrap_or(-1),
         stdout,
@@ -430,24 +436,33 @@ fn run_command_with_bounded_output(
     })
 }
 
-fn command_output_paths() -> (PathBuf, PathBuf) {
-    let id = COMMAND_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let mut stdout = std::env::temp_dir();
-    stdout.push(format!("changebot-hermes-{pid}-{id}.stdout"));
-    let mut stderr = std::env::temp_dir();
-    stderr.push(format!("changebot-hermes-{pid}-{id}.stderr"));
-    (stdout, stderr)
+fn spawn_bounded_reader<R>(
+    field: &'static str,
+    reader: R,
+    max_bytes: u32,
+) -> JoinHandle<Result<String>>
+where
+    R: Read + Send + 'static,
+{
+    spawn(move || read_bounded_stream(field, reader, max_bytes))
 }
 
-fn read_bounded_file(field: &'static str, path: &PathBuf, max_bytes: u32) -> Result<String> {
-    let mut file = File::open(path).map_err(|error| Error::InvalidPolicy {
+fn join_reader(field: &'static str, handle: JoinHandle<Result<String>>) -> Result<String> {
+    handle.join().map_err(|_| Error::InvalidPolicy {
         field,
-        reason: format!("failed to open command output: {error}"),
-    })?;
+        reason: String::from("command output reader panicked"),
+    })?
+}
+
+fn read_bounded_stream<R: Read>(
+    field: &'static str,
+    mut reader: R,
+    max_bytes: u32,
+) -> Result<String> {
     let mut bytes = Vec::new();
     let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
-    file.by_ref()
+    reader
+        .by_ref()
         .take((limit.saturating_add(1)) as u64)
         .read_to_end(&mut bytes)
         .map_err(|error| Error::InvalidPolicy {
@@ -706,18 +721,12 @@ mod tests {
     #[test]
     fn reasoning_command_template_builds_hermes_shape_without_client_hardcoding() -> Result<()> {
         let template = ReasoningCliProfile::Hermes.command_template();
-        let args = template.build_args(
-            "json only",
-            Some("model-a"),
-            Some("provider-a"),
-            Some("web"),
-        )?;
+        let args = template.build_args(Some("model-a"), Some("provider-a"), Some("web"))?;
 
         assert_eq!(
             args,
             vec![
                 String::from("--oneshot"),
-                String::from("json only"),
                 String::from("--model"),
                 String::from("model-a"),
                 String::from("--provider"),
@@ -732,13 +741,12 @@ mod tests {
     #[test]
     fn reasoning_command_template_builds_clankers_shape_without_client_hardcoding() -> Result<()> {
         let template = ReasoningCliProfile::Clankers.command_template();
-        let args = template.build_args("json only", Some("model-a"), Some("provider-a"), None)?;
+        let args = template.build_args(Some("model-a"), Some("provider-a"), None)?;
 
         assert_eq!(
             args,
             vec![
                 String::from("--print"),
-                String::from("json only"),
                 String::from("--mode"),
                 String::from("plain"),
                 String::from("--no-daemon"),
@@ -756,7 +764,7 @@ mod tests {
     #[test]
     fn clankers_template_allows_explicit_tool_override_without_duplicate_default() -> Result<()> {
         let template = ReasoningCliProfile::Clankers.command_template();
-        let args = template.build_args("json only", None, None, Some("search"))?;
+        let args = template.build_args(None, None, Some("search"))?;
 
         let tool_flag_count = args.iter().filter(|arg| arg.as_str() == "--tools").count();
         assert_eq!(tool_flag_count, 1);
@@ -778,8 +786,27 @@ mod tests {
         let invocation = client.build_invocation("json only")?;
 
         assert_eq!(invocation.program, "./clankers");
+        assert_eq!(invocation.stdin, "json only");
         assert_eq!(invocation.args.first().map(String::as_str), Some("--print"));
         assert!(invocation.args.iter().any(|arg| arg == "--no-daemon"));
+        assert!(!invocation.args.iter().any(|arg| arg == "json only"));
+        Ok(())
+    }
+
+    #[test]
+    fn std_runner_writes_prompt_to_stdin_not_argv() -> Result<()> {
+        let output = run_command_with_bounded_output(&ReasoningCommandInvocation {
+            program: String::from("/bin/cat"),
+            args: Vec::new(),
+            stdin: String::from("secret prompt"),
+            timeout_secs: 5,
+            max_stdout_bytes: 128,
+            max_stderr_bytes: 128,
+        })?;
+
+        assert_eq!(output.stdout, "secret prompt");
+        assert_eq!(output.stderr, "");
+        assert!(!output.timed_out);
         Ok(())
     }
 

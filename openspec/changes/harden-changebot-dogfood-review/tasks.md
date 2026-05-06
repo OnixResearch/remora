@@ -3,7 +3,8 @@
 - [x] Create OpenSpec package for dogfood review hardening.
 - [x] Add repo-local static/black-box dogfood review checker with structured output and bounded baseline debt.
 - [x] Wire the dogfood review checker into Nix checks.
-- [ ] Add follow-up remediation slices that lower baseline counts for reasoning argv/tempfile and command-output execution risks.
+- [x] Lower dogfood baseline counts for reasoning argv/tempfile risks by moving prompts to stdin and removing predictable temp capture files.
+- [ ] Add follow-up remediation slices that lower baseline counts for command-output execution risks.
 - [ ] Add external-analysis/Tiger Style rule ingestion so dogfood can consume non-local analyzer findings.
 
 ## Phase 2: Verification
