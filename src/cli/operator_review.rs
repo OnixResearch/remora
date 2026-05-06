@@ -2884,7 +2884,8 @@ fn run_config_lint(args: &[String]) -> Result<String> {
     let input_path = require_path(&options, "--input")?;
     let output_path = options.path_value("--output")?;
     let kind = parse_config_lint_kind(require_string(&options, "--kind")?)?;
-    match config_lint_report_for_file(kind, &input_path) {
+    let profile = parse_config_lint_profile(options.string_value("--profile"), kind)?;
+    match config_lint_report_for_file(kind, profile, &input_path) {
         Ok(report) => {
             if let Some(path) = &output_path {
                 write_json_file(path, &report)?;
@@ -2903,9 +2904,10 @@ fn run_config_lint(args: &[String]) -> Result<String> {
 
 fn config_lint_report_for_file(
     kind: ConfigLintKind,
+    profile: Option<&str>,
     input_path: &Path,
 ) -> std::result::Result<ConfigLintReport, Box<(changebot_core::Error, ConfigLintReport)>> {
-    match lint_config_file(kind, input_path) {
+    match lint_config_file(kind, profile, input_path) {
         Ok(()) => Ok(config_lint_report(kind, input_path, "ok", Vec::new())),
         Err(error) => {
             let diagnostics = vec![config_lint_diagnostic_from_error(&error)];
@@ -3012,6 +3014,7 @@ fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
         "tigerstyle-radar" => Ok(ConfigLintKind::TigerstyleRadar),
         "external-analysis" => Ok(ConfigLintKind::ExternalAnalysis),
         "radar-correlate" => Ok(ConfigLintKind::RadarCorrelate),
+        "review-schedule" => Ok(ConfigLintKind::ReviewSchedule),
         _ => invalid_policy(
             "config_lint.kind",
             format!("unsupported config lint kind `{value}`"),
@@ -3019,7 +3022,22 @@ fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
     }
 }
 
-fn lint_config_file(kind: ConfigLintKind, input_path: &Path) -> Result<()> {
+fn parse_config_lint_profile(profile: Option<&str>, kind: ConfigLintKind) -> Result<Option<&str>> {
+    match (kind, profile) {
+        (_, None) => Ok(None),
+        (ConfigLintKind::ReviewSchedule, Some("dogfood-fixture")) => Ok(Some("dogfood-fixture")),
+        (ConfigLintKind::ReviewSchedule, Some(value)) => invalid_policy(
+            "config_lint.profile",
+            format!("unsupported review-schedule config lint profile `{value}`"),
+        ),
+        (_, Some(value)) => invalid_policy(
+            "config_lint.profile",
+            format!("unsupported config lint profile `{value}` for kind `{}`", kind.as_str()),
+        ),
+    }
+}
+
+fn lint_config_file(kind: ConfigLintKind, profile: Option<&str>, input_path: &Path) -> Result<()> {
     match kind {
         ConfigLintKind::ExtractionRadar => {
             let config: ExtractionRadarConfigFile = read_json_file(input_path)?;
@@ -3042,7 +3060,89 @@ fn lint_config_file(kind: ConfigLintKind, input_path: &Path) -> Result<()> {
             validate_radar_correlate_config(config.clone())?;
             lint_radar_correlate_artifacts(config)
         }
+        ConfigLintKind::ReviewSchedule => {
+            let config: OperatorConfig = read_json_file(input_path)?;
+            validate_operator_config(&config)?;
+            if profile == Some("dogfood-fixture") {
+                validate_dogfood_review_schedule_fixture(&config)?;
+            }
+            Ok(())
+        }
     }
+}
+
+fn validate_dogfood_review_schedule_fixture(config: &OperatorConfig) -> Result<()> {
+    if config.publication.enabled
+        || config.publication.provider.is_some()
+        || config.publication.forgejo.is_some()
+        || config.publication.github.is_some()
+    {
+        return invalid_policy(
+            "dogfood_fixture.publication",
+            "dogfood fixture must keep publication disabled and unconfigured",
+        );
+    }
+    if !config.schedule.enabled {
+        return invalid_policy(
+            "dogfood_fixture.schedule.enabled",
+            "dogfood fixture requires review schedule to be enabled",
+        );
+    }
+    if config.schedule.max_runs_per_invocation != 1 {
+        return invalid_policy(
+            "dogfood_fixture.schedule.max_runs_per_invocation",
+            "dogfood fixture requires exactly one run per invocation",
+        );
+    }
+    if config.schedule.retention_run_count == 0 || config.schedule.retention_run_count > 8 {
+        return invalid_policy(
+            "dogfood_fixture.schedule.retention_run_count",
+            "dogfood fixture retention must be between 1 and 8 runs",
+        );
+    }
+    if config.schedule.repositories.len() != 1 {
+        return invalid_policy(
+            "dogfood_fixture.schedule.repositories",
+            "dogfood fixture requires exactly one scheduled repository",
+        );
+    }
+    let repository = config
+        .schedule
+        .repositories
+        .first()
+        .ok_or(changebot_core::Error::InvalidPolicy {
+            field: "dogfood_fixture.schedule.repositories",
+            reason: "dogfood fixture requires exactly one scheduled repository".to_owned(),
+        })?;
+    if repository.discover_open_change_requests
+        || repository.discovery_limit != 0
+        || repository.discovery_base_branch.is_some()
+    {
+        return invalid_policy(
+            "dogfood_fixture.schedule.discovery",
+            "dogfood fixture must disable provider discovery and discovery overrides",
+        );
+    }
+    if repository.change_requests.len() != 1 {
+        return invalid_policy(
+            "dogfood_fixture.schedule.change_requests",
+            "dogfood fixture requires exactly one explicit change request",
+        );
+    }
+    let provider_config = scheduled_provider_config(repository)?;
+    if provider_config.token_env != "CHANGEBOT_GITHUB_TOKEN_NOT_SET" {
+        return invalid_policy(
+            "dogfood_fixture.schedule.token_env",
+            "dogfood fixture must use the non-secret CHANGEBOT_GITHUB_TOKEN_NOT_SET sentinel",
+        );
+    }
+    if provider_config.max_response_bytes > 16_384 {
+        return invalid_policy(
+            "dogfood_fixture.schedule.max_response_bytes",
+            "dogfood fixture response bound must not exceed 16384 bytes",
+        );
+    }
+    Ok(())
 }
 
 fn validate_extraction_radar_config(config: &ExtractionRadarConfigFile) -> Result<()> {
@@ -3902,7 +4002,7 @@ fn pipeline_help_text() -> String {
 }
 
 fn config_help_text() -> String {
-    "changebot config commands:\n  config --input <operator-config.json>\n  config lint --input <config.json> --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> [--output <report.json>]"
+    "changebot config commands:\n  config --input <operator-config.json>\n  config lint --input <config.json> --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate|review-schedule> [--profile <dogfood-fixture>] [--output <report.json>]"
         .to_owned()
 }
 

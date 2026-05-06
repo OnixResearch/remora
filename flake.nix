@@ -82,6 +82,14 @@
             mkdir -p $out
             cp -R "$OUT_DIR"/. $out/
           '';
+          dogfood-operator-contracts = pkgs.runCommand "changebot-dogfood-operator-contracts" { nativeBuildInputs = [ pkgs.bash pkgs.diffutils pkgs.nickel pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/dogfood-fixture-contracts
+            bash ${self}/scripts/check-dogfood-fixture-contracts.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

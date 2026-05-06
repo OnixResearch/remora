@@ -651,6 +651,7 @@ enum ConfigLintKind {
     TigerstyleRadar,
     ExternalAnalysis,
     RadarCorrelate,
+    ReviewSchedule,
 }
 
 impl ConfigLintKind {
@@ -660,6 +661,7 @@ impl ConfigLintKind {
             Self::TigerstyleRadar => "tigerstyle-radar",
             Self::ExternalAnalysis => "external-analysis",
             Self::RadarCorrelate => "radar-correlate",
+            Self::ReviewSchedule => "review-schedule",
         }
     }
 
@@ -669,6 +671,7 @@ impl ConfigLintKind {
             Self::TigerstyleRadar => "configs.tigerstyle_radar",
             Self::ExternalAnalysis => "configs.external_analysis",
             Self::RadarCorrelate => "configs.radar_correlate",
+            Self::ReviewSchedule => "configs.review_schedule",
         }
     }
 }
@@ -2894,7 +2897,7 @@ fn pipeline_run_report_from_manifest(
     let mut run_stages = Vec::new();
     for (kind, config_path) in ordered_exports {
         let state_dir = pipeline_run_stage_state_dir(&state_root, kind);
-        match config_lint_report_for_file(kind, &config_path) {
+        match config_lint_report_for_file(kind, None, &config_path) {
             Ok(lint_stage) => lint_stages.push(lint_stage),
             Err(boxed) => {
                 let (error, lint_stage) = *boxed;

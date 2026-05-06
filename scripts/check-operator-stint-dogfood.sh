@@ -45,7 +45,11 @@ STATUS_JSON="$OUT_DIR/review-schedule-status.json"
   --dry-run \
   >"$STINT_REPORT"
 cp "$SCHEDULE_CONFIG_SOURCE" "$SCHEDULE_CONFIG_JSON"
-
+"$CHANGEBOT_BIN" config lint \
+  --kind review-schedule \
+  --profile dogfood-fixture \
+  --input "$SCHEDULE_CONFIG_JSON" \
+  >"$OUT_DIR/review-schedule-config-lint.json"
 
 "$CHANGEBOT_BIN" review-schedule \
   --config "$SCHEDULE_CONFIG_JSON" \
@@ -71,6 +75,7 @@ required = [
     "operator-stint-sample-report.json",
     "operator-stint-report.json",
     "review-schedule-config.json",
+    "review-schedule-config-lint.json",
     "review-schedule-report.json",
     "review-schedule-status.json",
     "operator-state/operator-stint.json",
@@ -87,9 +92,12 @@ missing = [path for path in required if not (root / path).is_file()]
 if missing:
     raise SystemExit(f"missing dogfood artifacts: {missing}")
 report = json.loads((root / "review-schedule-report.json").read_text())
+config_lint = json.loads((root / "review-schedule-config-lint.json").read_text())
 status = json.loads((root / "review-schedule-status.json").read_text())
 operator = status.get("operator_status") or {}
 checks = {
+    "config_lint_status": config_lint.get("status") == "ok",
+    "config_lint_kind": config_lint.get("kind") == "review-schedule",
     "schedule_command": report.get("command") == "review-schedule",
     "schedule_mode": report.get("mode") == "dry-run",
     "schedule_run_count": report.get("run_count") == 1,

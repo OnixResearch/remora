@@ -59,21 +59,21 @@ Hermes interactions MUST be represented as shell-executed effects with bounded i
 
 ### Requirement: Nickel Operator Policy [r[hermes-orchestration.nickel-policy]]
 
-The system MUST support repo-local Nickel policy for external operator configuration while preserving Rust validation for core invariants and untrusted Hermes outputs.
+The system MUST support repo-local Nickel policy for external operator configuration while preserving Rust validation for core invariants and untrusted Hermes outputs; Nickel-authored human fixture policy MUST be freshness-checked against generated JSON before shell execution.
 
-#### Scenario: Nickel exports runtime policy [r[hermes-orchestration.nickel-policy.scenario.export-runtime-policy]]
+#### Scenario: Nickel-authored dogfood fixture exports runtime policy [r[hermes-orchestration.nickel-policy.scenario.dogfood-fixture-export]]
 
-- GIVEN a repo-local Nickel policy file with bounds, grouping, forge capabilities, verification gates, and review tone
-- WHEN the operator exports it to JSON
-- THEN the CLI validates the exported policy before using it for planning
-- AND invalid or overbroad policy fails closed before any shell effect is executed
+- GIVEN a Nickel-authored dogfood review-schedule fixture with explicit fixture contracts and defaults
+- WHEN the fixture is exported to JSON
+- THEN the exported JSON MUST be byte-for-byte freshness checked against the checked-in dogfood fixture or the check MUST fail with a bounded diff
+- AND the exported JSON MUST still pass Rust `config lint` before being used by scheduler or operator-stint dogfood commands
 
-#### Scenario: Core invariants remain Rust-owned [r[hermes-orchestration.nickel-policy.scenario.core-validation]]
+#### Scenario: Dogfood fixture contracts do not enter deterministic core [r[hermes-orchestration.nickel-policy.scenario.dogfood-fixture-core-boundary]]
 
-- GIVEN Hermes responses, planning invariants, and forge capability checks
-- WHEN external policy is loaded from Nickel-exported JSON
-- THEN core validation still occurs in Rust before publication or effect execution
-- AND Nickel does not become a dependency of the deterministic `changebot-core` hot path
+- GIVEN Nickel contracts validate human-authored dogfood fixture policy
+- WHEN `review-schedule` or `operator-stint` consumes the exported JSON
+- THEN Nickel MUST remain outside `changebot-core` and the runtime path MUST use Rust-owned bounded DTO validation before effects are planned or shell-side commands run
+- AND Nickel MUST NOT validate untrusted reasoning responses, cryptographic material, provider tokens, raw provider payloads, or hot-path deterministic core invariants
 
 ### Requirement: Plugin Deferred Until UX Gap [r[hermes-orchestration.plugin-deferred]]
 

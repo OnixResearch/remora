@@ -38,7 +38,13 @@
   },
   "reasoning": {
     "binary": "hermes",
-    "cli": "hermes"
+    "cli": "hermes",
+    "max_stderr_bytes": null,
+    "max_stdout_bytes": null,
+    "model": null,
+    "provider": null,
+    "timeout_secs": null,
+    "toolsets": null
   },
   "review": {
     "escalate_on_low_confidence": true,

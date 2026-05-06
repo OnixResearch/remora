@@ -1,4 +1,169 @@
     #[test]
+    fn config_lint_accepts_review_schedule_dogfood_fixture_profile() -> Result<()> {
+        let config_path = write_temp_json(
+            "changebot-cli-review-schedule-dogfood-fixture-config.json",
+            &dogfood_fixture_config(),
+        )?;
+
+        let output = run_cli(&string_args(&[
+            "config",
+            "lint",
+            "--kind",
+            "review-schedule",
+            "--profile",
+            "dogfood-fixture",
+            "--input",
+            &config_path.display().to_string(),
+        ]))?;
+
+        let report: ConfigLintReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.config_lint_report",
+                reason: error.to_string(),
+            }
+        })?;
+        assert_eq!(report.command, "config lint");
+        assert_eq!(report.kind, "review-schedule");
+        assert_eq!(report.status, "ok");
+        assert_eq!(report.diagnostic_count, 0);
+        assert!(report.diagnostics.is_empty());
+        let _ = fs::remove_file(&config_path);
+        Ok(())
+    }
+
+    #[test]
+    fn config_lint_rejects_unsafe_review_schedule_dogfood_fixture_profile() -> Result<()> {
+        let mut multiple_runs = dogfood_fixture_config();
+        multiple_runs.schedule.max_runs_per_invocation = 2;
+
+        let mut publication_enabled = dogfood_fixture_config();
+        publication_enabled.publication.enabled = true;
+
+        let mut discovery_enabled = dogfood_fixture_config();
+        if let Some(repository) = discovery_enabled.schedule.repositories.first_mut() {
+            repository.discover_open_change_requests = true;
+            repository.discovery_limit = 1;
+        }
+
+        let mut real_token_env = dogfood_fixture_config();
+        if let Some(repository) = real_token_env.schedule.repositories.first_mut()
+            && let Some(github) = repository.github.as_mut()
+        {
+            github.token_env = "GITHUB_TOKEN".to_owned();
+        }
+
+        let mut multiple_repositories = dogfood_fixture_config();
+        let repository = multiple_repositories
+            .schedule
+            .repositories
+            .first()
+            .ok_or(changebot_core::Error::InvalidPolicy {
+                field: "test.dogfood_fixture_repository",
+                reason: "expected sample schedule repository".to_owned(),
+            })?
+            .clone();
+        multiple_repositories.schedule.repositories.push(repository);
+
+        let mut unsupported_provider_shape = dogfood_fixture_config();
+        if let Some(repository) = unsupported_provider_shape.schedule.repositories.first_mut() {
+            repository.github = None;
+        }
+
+        for (name, config, expected_field) in [
+            (
+                "multiple-runs",
+                multiple_runs,
+                "dogfood_fixture.schedule.max_runs_per_invocation",
+            ),
+            (
+                "publication-enabled",
+                publication_enabled,
+                "publication.provider",
+            ),
+            (
+                "discovery-enabled",
+                discovery_enabled,
+                "dogfood_fixture.schedule.discovery",
+            ),
+            (
+                "real-token-env",
+                real_token_env,
+                "dogfood_fixture.schedule.token_env",
+            ),
+            (
+                "multiple-repositories",
+                multiple_repositories,
+                "dogfood_fixture.schedule.repositories",
+            ),
+            (
+                "unsupported-provider-shape",
+                unsupported_provider_shape,
+                "schedule.repositories.github",
+            ),
+        ] {
+            let config_path = write_temp_json(
+                &format!("changebot-cli-review-schedule-dogfood-fixture-{name}.json"),
+                &config,
+            )?;
+            let report_path = test_temp_path(&format!(
+                "changebot-cli-review-schedule-dogfood-fixture-{name}-lint-report.json"
+            ));
+
+            let lint_result = run_cli(&string_args(&[
+                "config",
+                "lint",
+                "--kind",
+                "review-schedule",
+                "--profile",
+                "dogfood-fixture",
+                "--input",
+                &config_path.display().to_string(),
+                "--output",
+                &report_path.display().to_string(),
+            ]));
+
+            let Err(_) = lint_result else {
+                return invalid_policy(
+                    "test.dogfood_fixture_lint",
+                    format!("unsafe dogfood review-schedule fixture `{name}` unexpectedly passed"),
+                );
+            };
+            let report: ConfigLintReport = read_json_file(&report_path)?;
+            assert_eq!(report.status, "error", "case {name}");
+            assert_eq!(report.diagnostic_count, 1, "case {name}");
+            let diagnostic = report.diagnostics.first().ok_or_else(|| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.dogfood_fixture_lint_diagnostic",
+                    reason: format!("expected dogfood fixture diagnostic for {name}"),
+                }
+            })?;
+            assert_eq!(diagnostic.field, expected_field, "case {name}");
+            assert!(
+                matches!(diagnostic.code.as_str(), "bounds_violation" | "validation_error"),
+                "case {name}: unexpected diagnostic code {}",
+                diagnostic.code
+            );
+            let _ = fs::remove_file(&config_path);
+            let _ = fs::remove_file(&report_path);
+        }
+        Ok(())
+    }
+
+    fn dogfood_fixture_config() -> OperatorConfig {
+        let mut config = sample_schedule_config();
+        config.schedule.summary_fail_on = Vec::new();
+        if let Some(repository) = config.schedule.repositories.first_mut() {
+            repository.change_requests = vec!["dogfood-1".to_owned()];
+            if let Some(github) = repository.github.as_mut() {
+                github.owner = "local".to_owned();
+                github.repository = "changebot".to_owned();
+                github.head_branch = "changebot/dogfood".to_owned();
+            }
+        }
+        config
+    }
+
+    #[test]
     fn operator_stint_dry_run_writes_bounded_artifacts_without_input_leak() -> Result<()> {
         let state_dir = test_temp_path("changebot-cli-operator-stint-state");
         let input_path = test_temp_path("changebot-cli-operator-stint-secret-token-input.json");

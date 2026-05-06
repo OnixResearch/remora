@@ -134,6 +134,7 @@ fn pipeline_run_stage_state_dir(state_root: &Path, kind: ConfigLintKind) -> Path
         ConfigLintKind::TigerstyleRadar => state_root.join("tigerstyle"),
         ConfigLintKind::ExternalAnalysis => state_root.join("external"),
         ConfigLintKind::RadarCorrelate => state_root.join("radar"),
+        ConfigLintKind::ReviewSchedule => state_root.join("review-schedule"),
     }
 }
 
@@ -143,6 +144,7 @@ fn pipeline_run_stage_report_path(state_dir: &Path, kind: ConfigLintKind) -> Pat
         ConfigLintKind::TigerstyleRadar => state_dir.join("tigerstyle-report.json"),
         ConfigLintKind::ExternalAnalysis => state_dir.join("external-analysis-report.json"),
         ConfigLintKind::RadarCorrelate => state_dir.join("radar-correlation-report.json"),
+        ConfigLintKind::ReviewSchedule => state_dir.join("review-schedule-report.json"),
     }
 }
 
@@ -247,6 +249,7 @@ fn resume_stage_dependency_paths(kind: ConfigLintKind, config_path: &Path) -> Op
             );
             Some(paths)
         }
+        ConfigLintKind::ReviewSchedule => Some(vec![config_path.to_path_buf()]),
     }
 }
 
@@ -304,6 +307,9 @@ fn resume_stage_report_has_expected_schema(kind: ConfigLintKind, report_path: &P
                     .and_then(|value| value.as_object())
                     .is_some()
         }
+        ConfigLintKind::ReviewSchedule => {
+            report.get("command").and_then(|value| value.as_str()) == Some("review-schedule")
+        }
     }
 }
 
@@ -345,7 +351,7 @@ fn pipeline_lint_report_from_manifest(
 
     let mut stages = Vec::new();
     for (kind, path) in ordered_exports {
-        match config_lint_report_for_file(kind, &path) {
+        match config_lint_report_for_file(kind, None, &path) {
             Ok(stage_report) => stages.push(stage_report),
             Err(boxed) => {
                 let (error, stage_report) = *boxed;

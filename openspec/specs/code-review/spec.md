@@ -177,103 +177,28 @@ The system MUST support bounded CI failure triage as a code review workflow that
 
 ### Requirement: Scheduled Review Iteration [r[code-review.scheduled-review-iteration]]
 
-The system MUST provide a scheduler-friendly review iteration entrypoint that processes an explicit bounded operator-configured list of repositories and change requests, and MAY expand that list from explicitly enabled provider open-change-request discovery without inferring ambient forge state.
+The system MUST provide a scheduler-friendly review iteration entrypoint that processes an explicit bounded operator-configured list of repositories and change requests, MAY expand that list from explicitly enabled provider open-change-request discovery without inferring ambient forge state, and MUST support a stricter dogfood fixture validation profile for local no-side-effect scheduler/operator status dogfood.
 
-#### Scenario: Dry-run validates configured review queue [r[code-review.scheduled-review-iteration.scenario.dry-run]]
+#### Scenario: Dogfood fixture contract rejects unsafe schedule config [r[code-review.scheduled-review-iteration.scenario.dogfood-fixture-contract]]
 
-- GIVEN scheduled review config with enabled repositories and change-request ids below configured bounds
-- WHEN the operator runs review scheduling in dry-run mode
-- THEN the system MUST write a top-level schedule report, a bounded rollup artifact, a bounded index artifact, and per-item planned entries without resolving provider tokens or calling providers
+- GIVEN a review-schedule config selected for operator-stint dogfood fixture validation
+- WHEN `changebot config lint --kind review-schedule --profile dogfood-fixture --input <config>` runs
+- THEN the CLI MUST reject configs that enable publication, provider discovery, real-looking token environment names, over-limit repository or change-request counts, invalid run or retention bounds, or missing dry-run-safe provider settings
+- AND the CLI MUST return bounded structured diagnostics with stable machine-readable codes before provider token lookup, provider calls, reasoning process execution, or schedule execution
 
-#### Scenario: Discovery expands queue only when enabled [r[code-review.scheduled-review-iteration.scenario.discovery-enabled]]
+#### Scenario: Dogfood shell lints alternate fixture before schedule execution [r[code-review.scheduled-review-iteration.scenario.dogfood-shell-contract-preflight]]
 
-- GIVEN a scheduled repository with open-change-request discovery enabled and bounded by a discovery limit
-- WHEN `review-schedule --execute` runs
-- THEN the system MUST fetch at most the configured limit of open change request ids for the configured base branch and add them to the bounded schedule queue
+- GIVEN `scripts/check-operator-stint-dogfood.sh` is run with the default fixture or an explicit `SCHEDULE_CONFIG_SOURCE`
+- WHEN the script copies the fixture into its output artifact directory
+- THEN it MUST run the dogfood fixture config-lint profile against the copied config before invoking `review-schedule`
+- AND if lint fails it MUST fail before normal schedule report, rollup, index, or last-status artifacts are created
 
-#### Scenario: Dry-run does not call providers for discovery [r[code-review.scheduled-review-iteration.scenario.discovery-dry-run-token-free]]
+#### Scenario: Dogfood fixture gate proves source, runtime, shell, and docs stay aligned [r[code-review.scheduled-review-iteration.scenario.dogfood-fixture-nix-gate]]
 
-- GIVEN a scheduled repository with discovery enabled
-- WHEN `review-schedule --dry-run` runs
-- THEN the system MUST validate the discovery config and write planned artifacts without resolving provider tokens or calling provider APIs
-
-#### Scenario: Duplicate discovered ids are deduplicated [r[code-review.scheduled-review-iteration.scenario.discovery-deduplicate]]
-
-- GIVEN the same change request id appears explicitly and through discovery
-- WHEN the schedule queue is built
-- THEN the system MUST schedule that repository/change-request pair at most once for the invocation
-
-#### Scenario: Lock prevents overlapping scheduled reviews [r[code-review.scheduled-review-iteration.scenario.lock]]
-
-- GIVEN an existing scheduler lockfile in the explicit state directory
-- WHEN another scheduled review run starts
-- THEN the system MUST fail closed before processing configured entries
-
-#### Scenario: Schedule index points at latest rollup [r[code-review.scheduled-review-iteration.scenario.latest-rollup-index]]
-
-- GIVEN scheduled review writes a schedule report and rollup artifact
-- WHEN the schedule iteration completes
-- THEN the system MUST write a top-level index artifact with latest schedule report and latest rollup paths
-- AND the index MUST include only bounded retained rollup entries
-- AND the index MUST NOT include raw diffs, provider payloads, provider positions, or secrets
-
-#### Scenario: Schedule summary reads latest index [r[code-review.scheduled-review-iteration.scenario.summary-latest-index]]
-
-- GIVEN `review-schedule-index.json` points to the latest schedule report and rollup artifact
-- WHEN an operator runs `review-schedule summarize --state-dir <dir>`
-- THEN the CLI MUST read the index and latest rollup without scanning `runs/`
-- AND the output MUST include bounded status, finding, escalation, anchor, comment, reason-code, failure-code, and latest artifact path fields
-- AND the output MUST NOT include raw diffs, provider payloads, provider-specific positions, or secrets
-
-#### Scenario: Schedule summary fail-on thresholds [r[code-review.scheduled-review-iteration.scenario.summary-fail-on]]
-
-- GIVEN the latest schedule rollup contains failed runs or matching `failure_code_counts` rows
-- WHEN an operator runs `review-schedule summarize --fail-on failed`, `--fail-on <failure_code>`, or `review-schedule summarize --config <config>` with configured schedule/repository fail-on defaults
-- THEN the CLI MUST exit nonzero when any selected outcome is present
-- AND explicit CLI selectors MUST override configured defaults
-- AND the selector set MUST be bounded to `failed`, `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
-- AND unsupported selectors MUST fail closed before returning a success summary
-
-#### Scenario: Schedule status reads root artifacts [r[code-review.scheduled-review-iteration.scenario.status-root-artifacts]]
-
-- GIVEN a schedule state directory with `review-schedule-index.json` pointing at the latest rollup artifact
-- WHEN an operator runs `review-schedule status --state-dir <dir>`
-- THEN the CLI MUST read only the root index and latest rollup-derived summary data
-- AND it MUST emit bounded stable JSON by default plus optional one-line text
-- AND it MUST report stable health fields derived from failed runs and configured or explicit fail-on threshold selectors
-- AND it MUST NOT scan retained child run directories, raw provider payloads, raw diffs, provider positions, tokens, or secrets
-
-#### Scenario: Pre-run failure artifact feeds schedule status [r[code-review.scheduled-review-iteration.scenario.pre-run-failure-status]]
-
-- GIVEN `review-schedule --state-dir <dir>` fails before normal schedule report, rollup, and index artifacts are completed
-- WHEN the state directory is known
-- THEN the CLI MUST best-effort write bounded `review-schedule-pre-run-failure.json` with stable `failure_code`, `status`, `health`, and bounded error text
-- AND `review-schedule status --state-dir <dir>` MUST surface that artifact as `health=alert` when the normal index/rollup summary is unavailable
-- AND status output MUST include bounded `pre_run_failure_count` and MUST allow `--fail-on pre_run_failure` to mark setup-failure status as alerting and return nonzero for cron gating
-- AND the artifact and status output MUST NOT include raw provider payloads, raw diffs, provider positions, tokens, or secrets
-
-#### Scenario: Schedule rollup aggregates child dashboards [r[code-review.scheduled-review-iteration.scenario.rollup-dashboard-counts]]
-
-- GIVEN scheduled review execution produces one or more child `review-dashboard.json` artifacts
-- WHEN the scheduled review run completes
-- THEN the system MUST write `review-schedule-rollup.json`
-- AND the rollup MUST include bounded totals for run statuses, dashboard count, findings, effects, failure codes, escalation reason codes, inline-anchor coverage, posted comments, and publication routing reason codes
-- AND the rollup MUST NOT include raw diffs, provider payloads, provider-specific positions, or credentials
-
-#### Scenario: Schedule failure codes classify failures [r[code-review.scheduled-review-iteration.scenario.failure-codes]]
-
-- GIVEN scheduled review detects config, lock, provider, child review, or unknown failures
-- WHEN the schedule report, rollup, or summary is written
-- THEN the artifacts MUST include bounded machine-readable failure-code counts
-- AND the failure-code values MUST use stable codes `config_error`, `lock_contention`, `provider_failure`, `child_review_failure`, and `other`
-- AND cron notifications MUST be able to distinguish those categories without parsing human error text
-- AND the artifacts MUST NOT include raw provider payloads, provider-specific positions, diffs, credentials, or token values
-
-#### Scenario: Retention prunes old run directories [r[code-review.scheduled-review-iteration.scenario.retention]]
-
-- GIVEN a configured retention count and old child run directories under the schedule runs directory
-- WHEN a scheduled review run completes
-- THEN the system MUST remove only excess oldest child run directories and MUST record removed paths in the schedule report
+- GIVEN the repository exposes a Nix dogfood fixture contract check
+- WHEN the check runs
+- THEN it MUST typecheck the Nickel fixture source, verify checked-in JSON freshness against Nickel export, run Rust dogfood fixture lint, run the operator-stint dogfood script, and assert operator docs name the fixture/script/override surface
+- AND the check MUST fail when any one of those source-of-truth, runtime-contract, shell-execution, or documentation surfaces drifts
 
 ### Requirement: Review schedule last status artifact [r[code-review.scheduled-review-iteration.last-status-artifact]]
 

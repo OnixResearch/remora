@@ -133,9 +133,15 @@ The script copies
 directory, runs `operator-stint sample`, `operator-stint --dry-run`,
 `review-schedule --dry-run`, and `review-schedule status`, then fails closed if
 required resume, rollup, index, or last-status artifacts are missing or alerting.
+The script lints the copied fixture with
+`changebot config lint --kind review-schedule --profile dogfood-fixture` before
+it calls the scheduler. The JSON fixture is exported from the Nickel source at
+`config/changebot/dogfood-review-schedule-config.ncl`; keep the exported
+`config/changebot/dogfood-review-schedule-config.json` fresh with that source.
 Use `SCHEDULE_CONFIG_SOURCE=/path/to/alternate.json` only when validating an
-explicit alternate fixture; keep the default fixture token-free and publication
-disabled for routine dogfood runs.
+explicit alternate fixture; the same Rust contract lint applies to overrides.
+Keep the default fixture token-free and publication disabled for routine dogfood
+runs.
 
 For Hermes cron, prefer `orchestrate` when a run should persist deterministic
 stage artifacts. It writes `plan.json`, `apply-report.json`, optional
