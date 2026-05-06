@@ -29,6 +29,8 @@ scripts/check-nickel-pipeline-configs.sh
 changebot pipeline run --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json \
   --junit-output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.xml
+changebot pipeline summarize --input /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json \
+  --output /tmp/changebot-pipeline-demo/configs/pipeline-run-summary.txt
 changebot pipeline run --resume --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-run-resume-report.json
 changebot pipeline lint --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
@@ -212,6 +214,8 @@ changebot config lint --kind radar-correlate --input /tmp/radar-correlation-conf
 changebot pipeline run --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json \
   --junit-output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.xml
+changebot pipeline summarize --input /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json \
+  --output /tmp/changebot-pipeline-demo/configs/pipeline-run-summary.txt
 changebot pipeline run --resume --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-run-resume-report.json
 changebot pipeline lint --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
@@ -232,7 +236,7 @@ report before returning nonzero on failure. Error reports include stable
 structured diagnostics with `code`, `field`, `artifact_role`, optional `path`,
 `severity`, and `message` fields so operators can route issues such as
 `artifact_kind_mismatch`, `artifact_path_unavailable`, and `stale_policy_field`
-without parsing prose. `pipeline lint` composes these same validators over a Nickel-exported manifest: it reads only the manifest's explicit `config_exports` and `lint_order`, runs the per-kind checks in dependency order, emits one aggregate `pipeline lint` report, and rejects manifest drift such as unsupported schema versions, duplicate/unknown kinds, or order/export mismatches without inferring replacement paths. `pipeline run` uses the same manifest, lints each stage immediately before execution or resume skip, runs extraction/Tiger Style/radar correlation with Hermes dry-run semantics, runs external-analysis import read-only, writes per-stage artifacts under the manifest `state_dir`, and emits a bounded receipt with the embedded lint report plus stage report paths. When `--junit-output <report.xml>` is present, it also writes a derived CI-friendly JUnit XML testsuite with one testcase per stage; JSON stdout or `--output` remains the authoritative structured receipt. With explicit `--resume`, already completed stages whose deterministic report artifact exists, parses with the expected report shape, and is not older than that stage config are recorded as `status=skipped` and counted in `skipped_stage_count`; without `--resume`, existing artifacts do not change normal execution semantics. Lint still fails closed on stale fields such as Tiger
+without parsing prose. `pipeline lint` composes these same validators over a Nickel-exported manifest: it reads only the manifest's explicit `config_exports` and `lint_order`, runs the per-kind checks in dependency order, emits one aggregate `pipeline lint` report, and rejects manifest drift such as unsupported schema versions, duplicate/unknown kinds, or order/export mismatches without inferring replacement paths. `pipeline run` uses the same manifest, lints each stage immediately before execution or resume skip, runs extraction/Tiger Style/radar correlation with Hermes dry-run semantics, runs external-analysis import read-only, writes per-stage artifacts under the manifest `state_dir`, and emits a bounded receipt with the embedded lint report plus stage report paths. When `--junit-output <report.xml>` is present, it also writes a derived CI-friendly JUnit XML testsuite with one testcase per stage; JSON stdout or `--output` remains the authoritative structured receipt. `pipeline summarize --input <pipeline-run-report.json>` reads that authoritative receipt without re-running stages and emits compact text by default or a bounded JSON summary with `--format json`; it returns nonzero after writing the summary when the run status is not `ok`. With explicit `--resume`, already completed stages whose deterministic report artifact exists, parses with the expected report shape, and is not older than that stage config are recorded as `status=skipped` and counted in `skipped_stage_count`; without `--resume`, existing artifacts do not change normal execution semantics. Lint still fails closed on stale fields such as Tiger
 Style `fail_on_error_count` / `fail_on_warning_count` before running scanners,
 tools, reasoning backends, or radar correlation. For fully custom policies, the
 same config shape can be written by hand:

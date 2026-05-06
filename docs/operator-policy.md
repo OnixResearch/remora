@@ -304,13 +304,14 @@ scripts/check-nickel-pipeline-configs.sh
 That script typechecks `config/changebot/pipeline-default.ncl`, exports a
 manifest plus the four stage configs, runs `changebot pipeline run --manifest`
 to lint each stage immediately before execution and write one bounded run
-receipt plus optional JUnit XML export, reruns `changebot pipeline run --resume` to verify deterministic report
+receipt plus optional JUnit XML export, runs `changebot pipeline summarize --input`
+to write compact operator text from the authoritative JSON receipt, reruns `changebot pipeline run --resume` to verify deterministic report
 artifacts are skipped only after report-shape and config-freshness validation, with structured `skipped_stage_count` evidence, runs
 `changebot pipeline lint --manifest` for one aggregate post-run
 report, and asserts negative Nickel fixtures fail for stale policy keys, bad
 paths, bad source kinds, bad digests, and bad bounds. Nickel catches shape/path
 drift before export; operators must still keep Rust `changebot config lint`,
-`changebot pipeline run`, aggregate `changebot pipeline lint`, and runtime
+`changebot pipeline run`, `changebot pipeline summarize`, aggregate `changebot pipeline lint`, and runtime
 validation in the handoff because Rust remains the final authority over artifact
 kinds, provenance, and execution behavior.
 
@@ -320,6 +321,8 @@ Operators can run or lint existing/tuned pipeline configs:
 changebot pipeline run --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \
   --output /var/lib/changebot/pipeline/project-set/pipeline-run-report.json \
   --junit-output /var/lib/changebot/pipeline/project-set/pipeline-run-report.xml
+changebot pipeline summarize --input /var/lib/changebot/pipeline/project-set/pipeline-run-report.json \
+  --output /var/lib/changebot/pipeline/project-set/pipeline-run-summary.txt
 changebot pipeline run --resume --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \
   --output /var/lib/changebot/pipeline/project-set/pipeline-run-resume-report.json
 changebot pipeline lint --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \

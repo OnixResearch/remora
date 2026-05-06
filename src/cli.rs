@@ -511,6 +511,30 @@ struct PipelineRunStageReport {
     diagnostics: Vec<ConfigLintDiagnostic>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunSummary {
+    command: String,
+    mode: String,
+    input_path: String,
+    source_command: String,
+    source_status: String,
+    manifest_path: String,
+    stage_count: u32,
+    skipped_stage_count: u32,
+    failed_stage_count: u32,
+    diagnostic_count: u32,
+    stages: Vec<PipelineRunStageSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PipelineRunStageSummary {
+    kind: String,
+    status: String,
+    config_path: String,
+    report_path: Option<String>,
+    diagnostic_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct PipelineLintManifest {
     schema_version: String,
@@ -2418,12 +2442,106 @@ fn run_pipeline(args: &[String]) -> Result<String> {
         Some("sample") => run_radar_demo(rest_args(args)?),
         Some("lint") => run_pipeline_lint(rest_args(args)?),
         Some("run") => run_pipeline_run(rest_args(args)?),
+        Some("summarize") => run_pipeline_summarize(rest_args(args)?),
         Some(unknown) => invalid_policy(
             "pipeline.command",
             format!("unsupported pipeline command `{unknown}`"),
         ),
         None => invalid_policy("pipeline.command", "missing pipeline command"),
     }
+}
+
+fn run_pipeline_summarize(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let output_path = options.path_value("--output")?;
+    let format = pipeline_summary_format(options.string_value("--format").unwrap_or("text"))?;
+    let report: PipelineRunReport = read_json_file(&input_path)?;
+    let summary = pipeline_run_summary(&input_path, &report)?;
+    let rendered = match format {
+        "json" => to_json(&summary)?,
+        "text" => pipeline_run_summary_text(&summary),
+        _ => unreachable!("validated pipeline summary format"),
+    };
+    if let Some(path) = &output_path {
+        match format {
+            "json" => write_json_file(path, &summary)?,
+            "text" => write_bounded_text_file(path, "pipeline_summary_output", &rendered)?,
+            _ => unreachable!("validated pipeline summary format"),
+        }
+    }
+    if summary.source_status != "ok" {
+        return invalid_policy("pipeline_summarize.status", rendered);
+    }
+    Ok(rendered)
+}
+
+fn pipeline_summary_format(value: &str) -> Result<&'static str> {
+    match value {
+        "json" => Ok("json"),
+        "text" => Ok("text"),
+        _ => invalid_policy(
+            "pipeline_summarize.format",
+            format!("unsupported summary format `{value}`"),
+        ),
+    }
+}
+
+fn pipeline_run_summary(
+    input_path: &Path,
+    report: &PipelineRunReport,
+) -> Result<PipelineRunSummary> {
+    let stages = report
+        .stages
+        .iter()
+        .map(|stage| PipelineRunStageSummary {
+            kind: stage.kind.clone(),
+            status: stage.status.clone(),
+            config_path: stage.config_path.clone(),
+            report_path: stage.report_path.clone(),
+            diagnostic_count: stage.diagnostic_count,
+        })
+        .collect::<Vec<_>>();
+    let failed_stage_count = bounded_u32(
+        stages
+            .iter()
+            .filter(|stage| stage.status != "ok" && stage.status != "skipped")
+            .count(),
+    )?;
+    Ok(PipelineRunSummary {
+        command: "pipeline summarize".to_owned(),
+        mode: "read-only".to_owned(),
+        input_path: input_path.display().to_string(),
+        source_command: report.command.clone(),
+        source_status: report.status.clone(),
+        manifest_path: report.manifest_path.clone(),
+        stage_count: report.stage_count,
+        skipped_stage_count: report.skipped_stage_count,
+        failed_stage_count,
+        diagnostic_count: report.diagnostic_count,
+        stages,
+    })
+}
+
+fn pipeline_run_summary_text(summary: &PipelineRunSummary) -> String {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "pipeline run: status={} stages={} skipped={} failed={} diagnostics={}\n",
+        summary.source_status,
+        summary.stage_count,
+        summary.skipped_stage_count,
+        summary.failed_stage_count,
+        summary.diagnostic_count
+    ));
+    text.push_str(&format!("manifest: {}\n", summary.manifest_path));
+    for stage in &summary.stages {
+        let report_path = stage.report_path.as_deref().unwrap_or("-");
+        text.push_str(&format!(
+            "stage {}: status={} diagnostics={} report={} config={}\n",
+            stage.kind, stage.status, stage.diagnostic_count, report_path, stage.config_path
+        ));
+    }
+    text
 }
 
 fn run_pipeline_lint(args: &[String]) -> Result<String> {
@@ -7913,7 +8031,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  pipeline summarize --input <pipeline-run-report.json> [--format json|text] [--output <summary>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -9426,6 +9544,37 @@ mod tests {
             junit.contains("<testcase classname=\"changebot.pipeline\" name=\"extraction-radar\"")
         );
         assert!(junit.contains("<property name=\"manifest_path\""));
+
+        let text_summary = run_cli(&string_args(&[
+            "pipeline",
+            "summarize",
+            "--input",
+            &report_path.display().to_string(),
+        ]))?;
+        assert!(
+            text_summary
+                .contains("pipeline run: status=ok stages=4 skipped=0 failed=0 diagnostics=0")
+        );
+        assert!(text_summary.contains("stage extraction-radar: status=ok"));
+        let json_summary_output = run_cli(&string_args(&[
+            "pipeline",
+            "summarize",
+            "--input",
+            &report_path.display().to_string(),
+            "--format",
+            "json",
+        ]))?;
+        let json_summary: PipelineRunSummary =
+            serde_json::from_str(&json_summary_output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.pipeline_run_summary_json",
+                    reason: error.to_string(),
+                }
+            })?;
+        assert_eq!(json_summary.command, "pipeline summarize");
+        assert_eq!(json_summary.source_status, "ok");
+        assert_eq!(json_summary.stage_count, 4);
+        assert_eq!(json_summary.failed_stage_count, 0);
         Ok(())
     }
 
@@ -9502,6 +9651,17 @@ mod tests {
         })?;
         assert!(resume_junit.contains("tests=\"4\" failures=\"0\" skipped=\"4\""));
         assert_eq!(resume_junit.matches("<skipped message=").count(), 4);
+        let resume_summary = run_cli(&string_args(&[
+            "pipeline",
+            "summarize",
+            "--input",
+            &resume_report_path.display().to_string(),
+        ]))?;
+        assert!(
+            resume_summary
+                .contains("pipeline run: status=ok stages=4 skipped=4 failed=0 diagnostics=0")
+        );
+        assert_eq!(resume_summary.matches("status=skipped").count(), 4);
 
         let plain_output = run_cli(&string_args(&[
             "pipeline",
@@ -9695,6 +9855,30 @@ mod tests {
         })?;
         assert!(junit.contains("tests=\"1\" failures=\"1\" skipped=\"0\""));
         assert!(junit.contains("<failure message=\"lint-error\""));
+        let summary_path = root.join("configs/pipeline-run-lint-failure-summary.txt");
+        let summarize_result = run_cli(&string_args(&[
+            "pipeline",
+            "summarize",
+            "--input",
+            &report_path.display().to_string(),
+            "--output",
+            &summary_path.display().to_string(),
+        ]));
+        let Err(summary_error) = summarize_result else {
+            return invalid_policy(
+                "test.pipeline_run_failure_summary_status",
+                "summarize unexpectedly succeeded for failed run",
+            );
+        };
+        assert!(summary_error.to_string().contains("status=error"));
+        let summary_text = fs::read_to_string(&summary_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_failure_summary_read",
+                reason: error.to_string(),
+            }
+        })?;
+        assert!(summary_text.contains("pipeline run: status=error stages=1 skipped=0 failed=1"));
+        assert!(summary_text.contains("stage extraction-radar: status=lint-error"));
         assert!(
             !root
                 .join("state/extraction/extraction-report.json")

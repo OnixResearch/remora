@@ -42,6 +42,16 @@ assert '<testsuite name="changebot.pipeline.run" tests="4" failures="0" skipped=
 assert '<testcase classname="changebot.pipeline" name="extraction-radar"' in junit, junit
 PY
 
+cargo run -p changebot --quiet -- pipeline summarize --input "$ROOT/configs/pipeline-run-report.json" --output "$ROOT/configs/pipeline-run-summary.txt" >/dev/null
+python - "$ROOT" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+summary = (root / "configs" / "pipeline-run-summary.txt").read_text()
+assert "pipeline run: status=ok stages=4 skipped=0 failed=0 diagnostics=0" in summary, summary
+assert "stage extraction-radar: status=ok" in summary, summary
+assert "stage radar-correlate: status=ok" in summary, summary
+PY
+
 echo "[run] resume skips completed Nickel-exported stages"
 cargo run -p changebot --quiet -- pipeline run --manifest "$ROOT/configs/pipeline-manifest.json" --resume --output "$ROOT/configs/pipeline-run-resume-report.json" >/dev/null
 python - "$ROOT" <<'PY'
