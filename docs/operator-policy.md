@@ -118,6 +118,25 @@ Cron gates can route on stable selectors: `missing_receipts`,
 `budget_exceeded_mutation_attempt`, in addition to existing schedule selectors
 such as `failed`, `pre_run_failure`, and `failure_code:<code>`.
 
+Before editing operator policy or cron wiring, dogfood the checked-in dry-run
+fixture so operator-only and scheduler-backed status paths stay aligned:
+
+```bash
+cd /path/to/changebot
+OUT_DIR=/tmp/changebot-operator-stint-dogfood \
+  ROOT="$PWD" \
+  scripts/check-operator-stint-dogfood.sh
+```
+
+The script copies
+`config/changebot/dogfood-review-schedule-config.json` into the output artifact
+directory, runs `operator-stint sample`, `operator-stint --dry-run`,
+`review-schedule --dry-run`, and `review-schedule status`, then fails closed if
+required resume, rollup, index, or last-status artifacts are missing or alerting.
+Use `SCHEDULE_CONFIG_SOURCE=/path/to/alternate.json` only when validating an
+explicit alternate fixture; keep the default fixture token-free and publication
+disabled for routine dogfood runs.
+
 For Hermes cron, prefer `orchestrate` when a run should persist deterministic
 stage artifacts. It writes `plan.json`, `apply-report.json`, optional
 `scan-report.json`, optional `hermes-requests.json`, optional
