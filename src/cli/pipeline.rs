@@ -135,6 +135,7 @@ fn pipeline_run_stage_state_dir(state_root: &Path, kind: ConfigLintKind) -> Path
         ConfigLintKind::ExternalAnalysis => state_root.join("external"),
         ConfigLintKind::RadarCorrelate => state_root.join("radar"),
         ConfigLintKind::ReviewSchedule => state_root.join("review-schedule"),
+        ConfigLintKind::ForgeProvider => state_root.join("forge-provider"),
     }
 }
 
@@ -145,6 +146,7 @@ fn pipeline_run_stage_report_path(state_dir: &Path, kind: ConfigLintKind) -> Pat
         ConfigLintKind::ExternalAnalysis => state_dir.join("external-analysis-report.json"),
         ConfigLintKind::RadarCorrelate => state_dir.join("radar-correlation-report.json"),
         ConfigLintKind::ReviewSchedule => state_dir.join("review-schedule-report.json"),
+        ConfigLintKind::ForgeProvider => state_dir.join("forge-provider-report.json"),
     }
 }
 
@@ -250,6 +252,7 @@ fn resume_stage_dependency_paths(kind: ConfigLintKind, config_path: &Path) -> Op
             Some(paths)
         }
         ConfigLintKind::ReviewSchedule => Some(vec![config_path.to_path_buf()]),
+        ConfigLintKind::ForgeProvider => Some(vec![config_path.to_path_buf()]),
     }
 }
 
@@ -310,6 +313,10 @@ fn resume_stage_report_has_expected_schema(kind: ConfigLintKind, report_path: &P
         ConfigLintKind::ReviewSchedule => {
             report.get("command").and_then(|value| value.as_str()) == Some("review-schedule")
         }
+        ConfigLintKind::ForgeProvider => {
+            report.get("command").and_then(|value| value.as_str()) == Some("config lint")
+                && report.get("kind").and_then(|value| value.as_str()) == Some("forge-provider")
+        }
     }
 }
 
@@ -318,6 +325,22 @@ fn run_pipeline_stage(
     config_path: &Path,
     state_dir: &Path,
 ) -> Result<PathBuf> {
+    let report_path = pipeline_run_stage_report_path(state_dir, kind);
+    if kind == ConfigLintKind::ForgeProvider {
+        let args = vec![
+            "config".to_owned(),
+            "lint".to_owned(),
+            "--kind".to_owned(),
+            kind.as_str().to_owned(),
+            "--input".to_owned(),
+            config_path.display().to_string(),
+            "--output".to_owned(),
+            report_path.display().to_string(),
+        ];
+        let _output = run_cli(&args)?;
+        return Ok(report_path);
+    }
+
     let mut args = vec![
         kind.as_str().to_owned(),
         "--config".to_owned(),
@@ -334,7 +357,7 @@ fn run_pipeline_stage(
         args.push("--hermes-dry-run".to_owned());
     }
     let _output = run_cli(&args)?;
-    Ok(pipeline_run_stage_report_path(state_dir, kind))
+    Ok(report_path)
 }
 
 fn pipeline_lint_report_from_manifest(

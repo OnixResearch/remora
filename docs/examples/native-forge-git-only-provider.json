@@ -1,0 +1,17 @@
+{
+  "provider_family": "GitOnly",
+  "transport": "Ssh",
+  "forge_kind": "PlainGit",
+  "capabilities": {
+    "draft_change_requests": false,
+    "labels": false,
+    "reviewers": false,
+    "status_checks": false,
+    "comments": false,
+    "inline_review_comments": false,
+    "review_submission": false,
+    "auto_merge": false,
+    "patch_series": true
+  },
+  "requires_object_id_mapping": false
+}

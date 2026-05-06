@@ -844,6 +844,88 @@
     }
 
     #[test]
+    fn config_lint_accepts_native_forge_provider_examples() -> Result<()> {
+        let root = test_temp_path("native-forge-provider-config-lint");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.native_forge_provider_dir",
+            reason: error.to_string(),
+        })?;
+        for (kind, descriptor) in [
+            (
+                "http",
+                ForgeProviderDescriptor::http_api(ForgeKind::GitHub, GitTransportKind::Https)?,
+            ),
+            ("aspen", ForgeProviderDescriptor::aspen(GitTransportKind::AspenRemoteHelper)),
+            ("git-only", ForgeProviderDescriptor::git_only(GitTransportKind::Ssh)),
+        ] {
+            let path = root.join(format!("{kind}.json"));
+            write_json_file(&path, &descriptor)?;
+            let output = run_cli(&string_args(&[
+                "config",
+                "lint",
+                "--kind",
+                "forge-provider",
+                "--input",
+                &path.display().to_string(),
+            ]))?;
+            let report: ConfigLintReport = serde_json::from_str(&output).map_err(|error| {
+                changebot_core::Error::InvalidPolicy {
+                    field: "test.native_forge_config_lint_report",
+                    reason: error.to_string(),
+                }
+            })?;
+            assert_eq!(report.kind, "forge-provider");
+            assert_eq!(report.status, "ok");
+            assert_eq!(report.diagnostic_count, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn config_lint_rejects_http_provider_requiring_aspen_mapping() -> Result<()> {
+        let root = test_temp_path("http-provider-aspen-mapping-rejection");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test.http_provider_rejection_dir",
+            reason: error.to_string(),
+        })?;
+        let mut descriptor =
+            ForgeProviderDescriptor::http_api(ForgeKind::Forgejo, GitTransportKind::Https)?;
+        descriptor.requires_object_id_mapping = true;
+        let path = root.join("http-provider-invalid.json");
+        let report_path = root.join("report.json");
+        write_json_file(&path, &descriptor)?;
+
+        let result = run_cli(&string_args(&[
+            "config",
+            "lint",
+            "--kind",
+            "forge-provider",
+            "--input",
+            &path.display().to_string(),
+            "--output",
+            &report_path.display().to_string(),
+        ]));
+        let Err(error) = result else {
+            return invalid_policy(
+                "test.http_provider_requiring_aspen_mapping",
+                "HTTP provider requiring Aspen mapping unexpectedly passed config lint",
+            );
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("HTTP API providers must not require Aspen object mapping")
+        );
+        let report: ConfigLintReport = read_json_file(&report_path)?;
+        assert_eq!(report.kind, "forge-provider");
+        assert_eq!(report.status, "error");
+        assert_eq!(report.diagnostic_count, 1);
+        Ok(())
+    }
+
+    #[test]
     fn pipeline_lint_accepts_demo_manifest() -> Result<()> {
         let root = test_temp_path("changebot-pipeline-lint-demo-fixture");
         let _ = fs::remove_dir_all(&root);

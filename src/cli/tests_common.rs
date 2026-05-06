@@ -1,7 +1,8 @@
     use super::*;
     use changebot_core::{
         ChangeRequestRef, DependencyName, DiffFileObservation, DiffObservation, Ecosystem,
-        LineRange, ReviewFinding, ReviewFindingSource, ReviewInlineAnchor, ReviewInlineSide,
+        ForgeProviderDescriptor, GitTransportKind, LineRange, ReviewFinding, ReviewFindingSource,
+        ReviewInlineAnchor, ReviewInlineSide,
         ReviewPolicy, ReviewSeverity, RiskLevel, UpdateKind, VersionText,
     };
     use changebot_std::{

@@ -1,0 +1,17 @@
+{
+  "provider_family": "HttpApi",
+  "transport": "Https",
+  "forge_kind": "GitHub",
+  "capabilities": {
+    "draft_change_requests": true,
+    "labels": true,
+    "reviewers": true,
+    "status_checks": true,
+    "comments": true,
+    "inline_review_comments": true,
+    "review_submission": true,
+    "auto_merge": true,
+    "patch_series": false
+  },
+  "requires_object_id_mapping": false
+}

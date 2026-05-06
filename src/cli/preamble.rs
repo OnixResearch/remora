@@ -9,7 +9,7 @@ use changebot_core::{
     DisposableForgeLaneMode, DisposableForgeLaneReadinessReport, DisposableForgeLaneStatus, Effect,
     ExternalAnalysisArtifact, ExternalAnalysisBounds,
     ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
-    ForgeCapabilities, ForgeKind, HermesRequest, OperatorBounds, OperatorStint,
+    ForgeCapabilities, ForgeKind, ForgeProviderDescriptor, HermesRequest, OperatorBounds, OperatorStint,
     ParentVerificationStatus, PlanningInput, PostRunReviewSummary, PublicationMode,
     RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
     RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
@@ -691,6 +691,7 @@ enum ConfigLintKind {
     ExternalAnalysis,
     RadarCorrelate,
     ReviewSchedule,
+    ForgeProvider,
 }
 
 impl ConfigLintKind {
@@ -701,6 +702,7 @@ impl ConfigLintKind {
             Self::ExternalAnalysis => "external-analysis",
             Self::RadarCorrelate => "radar-correlate",
             Self::ReviewSchedule => "review-schedule",
+            Self::ForgeProvider => "forge-provider",
         }
     }
 
@@ -711,6 +713,7 @@ impl ConfigLintKind {
             Self::ExternalAnalysis => "configs.external_analysis",
             Self::RadarCorrelate => "configs.radar_correlate",
             Self::ReviewSchedule => "configs.review_schedule",
+            Self::ForgeProvider => "configs.forge_provider",
         }
     }
 }

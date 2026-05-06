@@ -3030,6 +3030,7 @@ fn parse_config_lint_kind(value: &str) -> Result<ConfigLintKind> {
         "external-analysis" => Ok(ConfigLintKind::ExternalAnalysis),
         "radar-correlate" => Ok(ConfigLintKind::RadarCorrelate),
         "review-schedule" => Ok(ConfigLintKind::ReviewSchedule),
+        "forge-provider" => Ok(ConfigLintKind::ForgeProvider),
         _ => invalid_policy(
             "config_lint.kind",
             format!("unsupported config lint kind `{value}`"),
@@ -3082,6 +3083,10 @@ fn lint_config_file(kind: ConfigLintKind, profile: Option<&str>, input_path: &Pa
                 validate_dogfood_review_schedule_fixture(&config)?;
             }
             Ok(())
+        }
+        ConfigLintKind::ForgeProvider => {
+            let descriptor: ForgeProviderDescriptor = read_json_file(input_path)?;
+            descriptor.validate_capability_matrix()
         }
     }
 }

@@ -224,6 +224,9 @@ changebot config lint --kind extraction-radar --input /tmp/extraction-radar-conf
 changebot config lint --kind tigerstyle-radar --input /tmp/tigerstyle-radar-config.json
 changebot config lint --kind external-analysis --input /tmp/external-analysis-config.json
 changebot config lint --kind radar-correlate --input /tmp/radar-correlation-config.json
+changebot config lint --kind forge-provider --input docs/examples/native-forge-http-provider.json
+changebot config lint --kind forge-provider --input docs/examples/native-forge-aspen-provider.json
+changebot config lint --kind forge-provider --input docs/examples/native-forge-git-only-provider.json
 changebot pipeline run --manifest /tmp/changebot-pipeline-demo/configs/pipeline-manifest.json \
   --output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.json \
   --junit-output /tmp/changebot-pipeline-demo/configs/pipeline-run-report.xml
@@ -240,7 +243,13 @@ changebot pipeline lint --manifest /tmp/changebot-pipeline-demo/configs/pipeline
 `config lint` deserializes the selected config kind through Changebot's typed Rust
 validators and bounds checks, then reads only the explicit artifact paths named
 by that config to catch missing files and artifact-kind/schema mismatches before
-a pipeline run. For example, radar correlation lint requires extraction
+a pipeline run. The `forge-provider` lint kind validates native provider
+descriptors without credentials: HTTP API forges stay HTTP-native and reject
+Aspen object mapping requirements, Aspen descriptors advertise the Aspen provider
+family plus mapping requirement, and Git-only descriptors keep publication
+capabilities disabled while allowing patch-series artifacts. See
+[`docs/examples/native-forge-providers.md`](docs/examples/native-forge-providers.md)
+for token-free HTTP, Aspen, and Git-only descriptors. For example, radar correlation lint requires extraction
 candidates to be `changebot.extraction-candidates.v1`, Tiger Style findings to
 be `changebot.tigerstyle-findings.v1`, and external-analysis handoffs to be
 either validated `changebot.external-analysis.v1` artifacts or valid

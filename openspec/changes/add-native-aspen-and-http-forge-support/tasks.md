@@ -18,11 +18,11 @@
 
 ## Phase 4: HTTP Provider Parity
 
-- [ ] [parallel] Add regression coverage proving GitHub/Forgejo/Gitea publication and review paths do not require Aspen mapping fields.
-- [ ] [parallel] Add config lint examples for HTTP-native, Aspen-native, and Git-only repositories.
-- [ ] [parallel] Update operator docs to explain native provider families and transport/provider separation.
+- [x] [parallel] Add regression coverage proving GitHub/Forgejo/Gitea publication and review paths do not require Aspen mapping fields.
+- [x] [parallel] Add config lint examples for HTTP-native, Aspen-native, and Git-only repositories.
+- [x] [parallel] Update operator docs to explain native provider families and transport/provider separation.
 
 ## Phase 5: Verification and Archive
 
-- [ ] [serial] Run focused Rust tests, provider smoke/config-lint checks, strict OpenSpec validation, and `git diff --check`.
+- [x] [serial] Run focused Rust tests, provider smoke/config-lint checks, strict OpenSpec validation, and `git diff --check`.
 - [ ] [serial] Archive the change after all implementation tasks are complete and validate touched canonical specs.
