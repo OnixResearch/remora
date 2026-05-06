@@ -285,6 +285,39 @@
         Ok(())
     }
 
+    #[test]
+    fn plain_git_publication_fails_closed_with_local_artifact_guidance() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::PlainGit),
+            forgejo: None,
+            github: None,
+        };
+
+        let error = validate_operator_config(&config)
+            .err()
+            .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                field: "test.plain_git_publication",
+                reason: "expected plain Git publication to fail closed".to_owned(),
+            })?;
+
+        assert!(error.to_string().contains("missing-forge-capability"));
+        assert!(error.to_string().contains("manual review"));
+        Ok(())
+    }
+
+    #[test]
+    fn disabled_plain_git_config_validates_for_manual_patch_series_runs() -> Result<()> {
+        let config = sample_operator_config();
+
+        validate_operator_config(&config)?;
+        assert_eq!(config.update_policy.publication_mode, PublicationMode::PatchSeries);
+        assert_eq!(config.forge_capabilities, ForgeCapabilities::plain_git());
+        assert!(!config.publication.enabled);
+        Ok(())
+    }
+
     fn sample_enabled_publication_config() -> OperatorConfig {
         let mut config = sample_operator_config();
         config.forge_capabilities = ForgeCapabilities::full_review_forge();

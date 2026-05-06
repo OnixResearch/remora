@@ -1262,6 +1262,7 @@ fn discover_scheduled_change_request_ids(
             let client = GithubForgeClient::new(adapter_config, transport);
             client.list_open_change_request_ids(base_branch, limit, config.bounds)
         }
+        ProviderKind::PlainGit => missing_forge_capability("schedule.discovery"),
     }
 }
 
@@ -1289,6 +1290,7 @@ fn scheduled_provider_config(
                         .to_owned(),
                 })
         }
+        ProviderKind::PlainGit => missing_forge_capability("schedule.repositories.plain_git"),
     }
 }
 
@@ -1317,11 +1319,11 @@ fn run_scheduled_review_entry(
         provider: Some(entry.repository.provider),
         forgejo: match entry.repository.provider {
             ProviderKind::Forgejo | ProviderKind::Gitea => Some(entry.provider_config.clone()),
-            ProviderKind::GitHub => None,
+            ProviderKind::GitHub | ProviderKind::PlainGit => None,
         },
         github: match entry.repository.provider {
             ProviderKind::GitHub => Some(entry.provider_config.clone()),
-            ProviderKind::Forgejo | ProviderKind::Gitea => None,
+            ProviderKind::Forgejo | ProviderKind::Gitea | ProviderKind::PlainGit => None,
         },
     };
     if let Some(reasoning) = entry.repository.reasoning.as_ref() {
@@ -1939,6 +1941,7 @@ fn fetch_review_input_from_provider(
                 observed_at_unix_ms,
             )
         }
+        ProviderKind::PlainGit => missing_forge_capability("review_fetch.provider"),
     }
 }
 
@@ -2134,6 +2137,7 @@ fn publish_review_effects_execute(
                 false,
             )
         }
+        ProviderKind::PlainGit => missing_forge_capability("review_publish.provider"),
     }
 }
 
@@ -2670,7 +2674,15 @@ fn require_provider_config(
                     reason: "enabled GitHub publication requires explicit configuration".to_owned(),
                 })
         }
+        ProviderKind::PlainGit => missing_forge_capability("publication.plain_git"),
     }
+}
+
+fn missing_forge_capability<T>(field: &'static str) -> Result<T> {
+    invalid_policy(
+        field,
+        "missing-forge-capability: plain Git repositories preserve local branch/commit/diff/check artifacts for manual review and do not support change request publication",
+    )
 }
 
 fn forge_kind_for_provider(provider: ProviderKind) -> ForgeKind {
@@ -2678,6 +2690,7 @@ fn forge_kind_for_provider(provider: ProviderKind) -> ForgeKind {
         ProviderKind::Forgejo => ForgeKind::Forgejo,
         ProviderKind::Gitea => ForgeKind::Gitea,
         ProviderKind::GitHub => ForgeKind::GitHub,
+        ProviderKind::PlainGit => ForgeKind::PlainGit,
     }
 }
 
@@ -2740,6 +2753,7 @@ fn validate_provider_publication_readiness(
         ProviderKind::Forgejo | ProviderKind::Gitea | ProviderKind::GitHub => {
             validate_remote_head_branch_evidence(config, execution_report)
         }
+        ProviderKind::PlainGit => missing_forge_capability("publication.change_request"),
     }
 }
 
@@ -3756,6 +3770,9 @@ fn validate_review_schedule_policy(config: &OperatorConfig) -> Result<()> {
                 }
                 validate_provider_publication_config("publication.github", provider_config)?;
             }
+            ProviderKind::PlainGit => {
+                return missing_forge_capability("schedule.repositories.plain_git");
+            }
         }
         if repository.change_requests.is_empty() && !repository.discover_open_change_requests {
             return invalid_policy(
@@ -3817,12 +3834,24 @@ fn validate_provider_publication_policy(policy: &ProviderPublicationPolicy) -> R
             "enabled publication requires a provider",
         );
     };
-    let config = require_provider_config(policy, provider)?;
     match provider {
         ProviderKind::Forgejo | ProviderKind::Gitea => {
+            let config = require_provider_config(policy, provider)?;
             validate_provider_publication_config("publication.forgejo", config)
         }
-        ProviderKind::GitHub => validate_provider_publication_config("publication.github", config),
+        ProviderKind::GitHub => {
+            let config = require_provider_config(policy, provider)?;
+            validate_provider_publication_config("publication.github", config)
+        }
+        ProviderKind::PlainGit => {
+            if policy.forgejo.is_some() || policy.github.is_some() {
+                return invalid_policy(
+                    "publication.plain_git",
+                    "plain Git publication must not include forge provider configuration",
+                );
+            }
+            missing_forge_capability("publication.change_request")
+        }
     }
 }
 

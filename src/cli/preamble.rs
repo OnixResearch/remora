@@ -1146,6 +1146,7 @@ enum ProviderKind {
     Forgejo,
     Gitea,
     GitHub,
+    PlainGit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1442,6 +1443,9 @@ fn publish_from_apply_report(
         }
     })?;
     let provider = require_enabled_publication(&config.publication)?;
+    if provider == ProviderKind::PlainGit {
+        return missing_forge_capability("publication.change_request");
+    }
     let provider_config = require_provider_config(&config.publication, provider)?;
     let repository = repository_from_publication(provider, provider_config);
     validate_provider_publication_readiness(provider, provider_config, execution_report)?;
@@ -1472,6 +1476,7 @@ fn publish_from_apply_report(
                 let forge = GithubForgeClient::new(adapter_config, transport);
                 publish_prepared_change_requests(&repository, execution_report, &forge)?
             }
+            ProviderKind::PlainGit => missing_forge_capability("publication.change_request")?,
         }
     };
     Ok(PublishReport {

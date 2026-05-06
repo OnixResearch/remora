@@ -387,14 +387,10 @@ fn prepare_isolated_git_commit(
     if summary.changed_file_count == 0 {
         return Ok(None);
     }
-    if !plan
-        .effects
-        .iter()
-        .any(|effect| effect.change_request_draft.is_some())
-    {
+    if !plan.effects.iter().any(effect_prepares_review_artifact) {
         return Ok(None);
     }
-    let branch_name = first_change_request_branch(plan)?;
+    let branch_name = first_prepared_artifact_branch(plan)?;
     let subject = generated_commit_subject(plan)?;
     let root = Path::new(&isolation.worktree_root);
     validate_existing_root(root)?;
@@ -481,6 +477,13 @@ fn push_prepared_git_commit(
                 .to_owned(),
         });
     }
+    verify_pushed_git_ref(
+        root,
+        remote,
+        branch_name,
+        commit_id,
+        limits.max_stdout_bytes,
+    )?;
     Ok(PreparedGitPush {
         remote: remote.to_owned(),
         ref_name,
@@ -490,42 +493,109 @@ fn push_prepared_git_commit(
     })
 }
 
-fn first_change_request_branch(plan: &CommandExecutionPlan) -> Result<String> {
+fn verify_pushed_git_ref(
+    root: &Path,
+    remote: &str,
+    branch_name: &str,
+    commit_id: &str,
+    max_stdout_bytes: u32,
+) -> Result<()> {
+    let output = git_output_text(
+        root,
+        &["ls-remote", "--heads", remote, branch_name],
+        max_stdout_bytes,
+    )?;
+    let expected_ref = format!("refs/heads/{branch_name}");
+    if output.lines().any(|line| {
+        line.split_whitespace()
+            .eq([commit_id, expected_ref.as_str()])
+    }) {
+        return Ok(());
+    }
+    Err(Error::InvalidPolicy {
+        field: "git.push.verify_ref",
+        reason: "post-push remote ref verification did not find the prepared commit".to_owned(),
+    })
+}
+
+fn first_prepared_artifact_branch(plan: &CommandExecutionPlan) -> Result<String> {
     let mut branch_name = None;
     for effect in &plan.effects {
-        let Some(draft) = &effect.change_request_draft else {
+        let candidate = prepared_artifact_branch(effect)?;
+        let Some(candidate) = candidate else {
             continue;
         };
-        validate_non_empty("change_request.branch_name", &draft.branch_name)?;
         if let Some(existing) = &branch_name {
-            if existing != &draft.branch_name {
+            if existing != &candidate {
                 return Err(Error::InvalidPolicy {
-                    field: "change_request.branch_name",
-                    reason: "multiple change request branches in one execution report".to_owned(),
+                    field: "prepared_artifact.branch_name",
+                    reason: "multiple prepared artifact branches in one execution report"
+                        .to_owned(),
                 });
             }
         } else {
-            branch_name = Some(draft.branch_name.clone());
+            branch_name = Some(candidate);
         }
     }
     branch_name.ok_or_else(|| Error::InvalidPolicy {
-        field: "change_request.branch_name",
-        reason: "missing change request draft for commit preparation".to_owned(),
+        field: "prepared_artifact.branch_name",
+        reason: "missing change request or patch-series branch for commit preparation".to_owned(),
     })
 }
 
 fn generated_commit_subject(plan: &CommandExecutionPlan) -> Result<String> {
     for effect in &plan.effects {
-        let Some(draft) = &effect.change_request_draft else {
-            continue;
-        };
-        validate_non_empty("change_request.title", &draft.title)?;
-        return Ok(format!("changebot: {}", draft.title));
+        if let Some(draft) = &effect.change_request_draft {
+            validate_non_empty("change_request.title", &draft.title)?;
+            return Ok(format!("changebot: {}", draft.title));
+        }
+        if effect.effect_kind == "ProducePatchSeries" {
+            let branch_name =
+                prepared_artifact_branch(effect)?.ok_or_else(|| Error::InvalidPolicy {
+                    field: "patch_series.branch_name",
+                    reason: "missing patch-series branch for commit message".to_owned(),
+                })?;
+            return Ok(format!("changebot: prepare patch series for {branch_name}"));
+        }
     }
     Err(Error::InvalidPolicy {
-        field: "change_request.title",
-        reason: "missing change request draft for commit message".to_owned(),
+        field: "prepared_artifact.title",
+        reason: "missing change request draft or patch series for commit message".to_owned(),
     })
+}
+
+fn effect_prepares_review_artifact(effect: &ExecutableEffectPlan) -> bool {
+    effect.change_request_draft.is_some() || effect.effect_kind == "ProducePatchSeries"
+}
+
+fn prepared_artifact_branch(effect: &ExecutableEffectPlan) -> Result<Option<String>> {
+    if let Some(draft) = &effect.change_request_draft {
+        validate_non_empty("change_request.branch_name", &draft.branch_name)?;
+        return Ok(Some(draft.branch_name.clone()));
+    }
+    if effect.effect_kind != "ProducePatchSeries" {
+        return Ok(None);
+    }
+    let Some(command) = effect.commands.first() else {
+        return Err(Error::InvalidPolicy {
+            field: "patch_series.command",
+            reason: "missing patch-series command for commit preparation".to_owned(),
+        });
+    };
+    let Some(description) = command.description.strip_prefix("write patch series for `") else {
+        return Err(Error::InvalidPolicy {
+            field: "patch_series.description",
+            reason: "missing patch-series branch evidence".to_owned(),
+        });
+    };
+    let Some(branch_name) = description.strip_suffix('`') else {
+        return Err(Error::InvalidPolicy {
+            field: "patch_series.description",
+            reason: "missing patch-series branch terminator".to_owned(),
+        });
+    };
+    validate_non_empty("patch_series.branch_name", branch_name)?;
+    Ok(Some(branch_name.to_owned()))
 }
 
 fn run_git_checked(root: &Path, args: &[&str], max_stderr_bytes: u32) -> Result<()> {
@@ -2249,6 +2319,98 @@ mod tests {
     }
 
     #[test]
+    fn isolated_patch_series_execution_prepares_manual_review_commit()
+    -> std::result::Result<(), String> {
+        let root =
+            create_test_directory("isolated_patch_series_execution_prepares_manual_review_commit")?;
+        initialize_git_repository_with_commit(&root)?;
+        let worktree_root = root.with_extension("patch-series-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let plan = ready_isolated_test_plan(
+            &root,
+            &worktree_root,
+            vec![
+                ExecutableEffectPlan {
+                    effect_index: 0,
+                    effect_kind: "WriteUpdateBranch".to_owned(),
+                    commands: vec![
+                        ExecutableCommand {
+                            program: "git".to_owned(),
+                            args: vec![
+                                "checkout".to_owned(),
+                                "-B".to_owned(),
+                                "changebot/local-review".to_owned(),
+                            ],
+                            working_directory: worktree_root.to_string_lossy().into_owned(),
+                            description: "test create local review branch".to_owned(),
+                            mutates_workspace: true,
+                        },
+                        test_shell_command(
+                            &worktree_root,
+                            "printf 'manual review fixture\\n' > README.md",
+                            true,
+                        ),
+                    ],
+                    deferred_reason: None,
+                    change_request_draft: None,
+                },
+                ExecutableEffectPlan {
+                    effect_index: 1,
+                    effect_kind: "RunChecks".to_owned(),
+                    commands: vec![test_shell_command(&worktree_root, "true", false)],
+                    deferred_reason: None,
+                    change_request_draft: None,
+                },
+                ExecutableEffectPlan {
+                    effect_index: 2,
+                    effect_kind: "ProducePatchSeries".to_owned(),
+                    commands: vec![ExecutableCommand {
+                        program: "git".to_owned(),
+                        args: vec![
+                            "diff".to_owned(),
+                            "--binary".to_owned(),
+                            "--output".to_owned(),
+                            worktree_root
+                                .join("changebot-local-review.patch")
+                                .to_string_lossy()
+                                .into_owned(),
+                        ],
+                        working_directory: worktree_root.to_string_lossy().into_owned(),
+                        description: "write patch series for `changebot/local-review`".to_owned(),
+                        mutates_workspace: false,
+                    }],
+                    deferred_reason: None,
+                    change_request_draft: None,
+                },
+            ],
+            true,
+        );
+
+        let report =
+            execute_command_execution_plan(&plan, CommandRunnerLimits::conservative_default())
+                .map_err(|error| error.to_string())?;
+
+        assert_eq!(report.status, CommandExecutionRunStatus::Succeeded);
+        let Some(summary) = report.workspace_summary.as_ref() else {
+            return Err("missing local Git workspace summary".to_owned());
+        };
+        assert_eq!(summary.changed_files, vec!["README.md".to_owned()]);
+        let Some(commit) = report.prepared_commit.as_ref() else {
+            return Err("missing local Git prepared commit".to_owned());
+        };
+        assert_eq!(commit.branch_name, "changebot/local-review");
+        assert_eq!(commit.committed_file_count, 1);
+        assert_eq!(
+            commit.subject,
+            "changebot: prepare patch series for changebot/local-review"
+        );
+        assert!(report.change_request_drafts.is_empty());
+        assert!(!worktree_root.exists());
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
     fn rejects_commit_preparation_for_multiple_draft_branches() -> std::result::Result<(), String> {
         let root = create_test_directory("rejects_commit_preparation_for_multiple_draft_branches")?;
         let plan = ready_isolated_test_plan(
@@ -2299,7 +2461,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(Error::InvalidPolicy {
-                field: "change_request.branch_name",
+                field: "prepared_artifact.branch_name",
                 ..
             })
         ));
