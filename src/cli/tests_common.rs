@@ -1,9 +1,9 @@
     use super::*;
     use changebot_core::{
         ChangeRequestRef, DependencyName, DiffFileObservation, DiffObservation, Ecosystem,
-        ForgeProviderDescriptor, GitTransportKind, LineRange, ReviewFinding, ReviewFindingSource,
-        ReviewInlineAnchor, ReviewInlineSide,
-        ReviewPolicy, ReviewSeverity, RiskLevel, UpdateKind, VersionText,
+        ForgeProviderDescriptor, GitTransportKind, LineRange, ProviderNativeObjectKind,
+        ProviderObjectIdMappingEvidence, ReviewFinding, ReviewFindingSource, ReviewInlineAnchor,
+        ReviewInlineSide, ReviewPolicy, ReviewSeverity, RiskLevel, UpdateKind, VersionText,
     };
     use changebot_std::{
         CommandExecutionPhase, CommandExecutionResult, CommandExecutionRunStatus,
@@ -471,6 +471,118 @@
             }
         })?;
         Ok(path)
+    }
+
+    fn sample_aspen_mapping(
+        repository_id: &str,
+        source_object_id: &str,
+        target_object_id: &str,
+    ) -> ProviderObjectIdMappingEvidence {
+        ProviderObjectIdMappingEvidence {
+            repository_id: repository_id.to_owned(),
+            source_kind: ProviderNativeObjectKind::GitSha1,
+            source_object_id: source_object_id.to_owned(),
+            target_kind: ProviderNativeObjectKind::AspenBlake3,
+            target_object_id: target_object_id.to_owned(),
+            provenance: "test bridge mapping".to_owned(),
+        }
+    }
+
+    fn sample_aspen_patch_dry_run_input() -> AspenPatchDryRunInput {
+        AspenPatchDryRunInput {
+            repository: RepositoryRef {
+                forge: ForgeKind::Aspen,
+                owner: "aspen-owner".to_owned(),
+                name: "aspen-repo".to_owned(),
+                default_branch: BranchName {
+                    value: "main".to_owned(),
+                },
+            },
+            draft: ChangeRequestDraft {
+                title: "Update serde".to_owned(),
+                body: "Prepared by Changebot.".to_owned(),
+                branch_name: "changebot/update".to_owned(),
+                mode: PublicationMode::DraftChangeRequest,
+            },
+            config: AspenAdapterConfig {
+                repository_id: "aspen-repo-1".to_owned(),
+                provider_endpoint: "fixture://aspen".to_owned(),
+                base_git_sha1: "1111111111111111111111111111111111111111".to_owned(),
+                head_git_sha1: "2222222222222222222222222222222222222222".to_owned(),
+                base_mapping: sample_aspen_mapping(
+                    "aspen-repo-1",
+                    "1111111111111111111111111111111111111111",
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                ),
+                head_mapping: sample_aspen_mapping(
+                    "aspen-repo-1",
+                    "2222222222222222222222222222222222222222",
+                    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                ),
+                max_patch_handle_bytes: 512,
+                max_diagnostic_bytes: 512,
+            },
+        }
+    }
+
+    #[test]
+    fn aspen_patch_dry_run_records_request_without_token_lookup() -> Result<()> {
+        let input_path = write_temp_json("aspen-patch-input.json", &sample_aspen_patch_dry_run_input())?;
+        let output_dir = test_temp_path("aspen-patch-output");
+        let output = run_cli(&string_args(&[
+            "aspen-patch-dry-run",
+            "--input",
+            &input_path.display().to_string(),
+            "--output-dir",
+            &output_dir.display().to_string(),
+        ]))?;
+        let report: AspenPatchDryRunReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.aspen_patch_dry_run_report",
+                reason: error.to_string(),
+            }
+        })?;
+
+        assert_eq!(report.status, "ready");
+        assert_eq!(report.request.repository_id, "aspen-repo-1");
+        assert_eq!(report.request.base_branch, "main");
+        assert_eq!(report.request.head_branch, "changebot/update");
+        assert!(report.result.url.starts_with("aspen://aspen-repo-1/patches/"));
+        assert!(output_dir.join("aspen-patch-request.json").exists());
+        assert!(output_dir.join("aspen-patch-result.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn aspen_patch_dry_run_rejects_bad_mapping_before_success_artifacts() -> Result<()> {
+        let mut input = sample_aspen_patch_dry_run_input();
+        input.config.head_mapping.source_object_id = "3333333333333333333333333333333333333333".to_owned();
+        let input_path = write_temp_json("aspen-patch-bad-input.json", &input)?;
+        let output_dir = test_temp_path("aspen-patch-bad-output");
+        let result = run_cli(&string_args(&[
+            "aspen-patch-dry-run",
+            "--input",
+            &input_path.display().to_string(),
+            "--output-dir",
+            &output_dir.display().to_string(),
+        ]));
+
+        assert!(result.is_err(), "bad Aspen mapping should fail closed");
+        let error = match result {
+            Ok(output) => {
+                return Err(changebot_core::Error::InvalidPolicy {
+                    field: "test.aspen_patch_dry_run_bad_mapping",
+                    reason: format!(
+                        "bad Aspen mapping unexpectedly succeeded: {output}"
+                    ),
+                });
+            }
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("mapping"));
+        assert!(!output_dir.join("aspen-patch-request.json").exists());
+        assert!(!output_dir.join("aspen-patch-result.json").exists());
+        Ok(())
     }
 
     #[test]

@@ -106,6 +106,14 @@
             mkdir -p $out
             cp -R "$OUT_DIR"/. $out/
           '';
+          aspen-patch-dry-run = pkgs.runCommand "changebot-aspen-patch-dry-run" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/aspen-patch-dry-run
+            bash ${self}/scripts/check-aspen-patch-dry-run.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

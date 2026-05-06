@@ -19,6 +19,9 @@ use changebot_core::{
     TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
     plan_code_review_run, plan_update_run,
 };
+use changebot_std::aspen::{
+    AspenAdapterConfig, AspenForgeClient, AspenPatchCreateRequest, RecordingAspenPatchPublisher,
+};
 use changebot_std::github::{
     GithubAdapterConfig, GithubForgeClient, GithubTokenSource,
     UreqHttpTransport as GithubUreqHttpTransport,
@@ -108,6 +111,24 @@ struct DisposableForgeDogfoodReport {
     publication_result_path: Option<String>,
     publication_block_path: Option<String>,
     readiness: DisposableForgeLaneReadinessReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AspenPatchDryRunInput {
+    repository: RepositoryRef,
+    draft: ChangeRequestDraft,
+    config: AspenAdapterConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AspenPatchDryRunReport {
+    command: String,
+    mode: String,
+    status: String,
+    request_path: String,
+    result_path: String,
+    request: AspenPatchCreateRequest,
+    result: ChangeRequestResult,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1287,6 +1308,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
+        "aspen-patch-dry-run" => run_aspen_patch_dry_run(rest_args(args)?),
         "disposable-forge-dogfood" => run_disposable_forge_dogfood(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
@@ -1539,6 +1561,45 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn run_aspen_patch_dry_run(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let input_path = require_path(&options, "--input")?;
+    let output_dir = options
+        .path_value("--output-dir")?
+        .unwrap_or_else(|| PathBuf::from("aspen-patch-dry-run"));
+    let input: AspenPatchDryRunInput = read_json_file(&input_path)?;
+    let publisher = RecordingAspenPatchPublisher::default();
+    let client = AspenForgeClient::new(input.config, publisher);
+    let result = client.open_change_request(&input.repository, &input.draft)?;
+    let requests = client.publisher.requests()?;
+    let request = requests
+        .first()
+        .cloned()
+        .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+            field: "aspen_patch.request",
+            reason: "dry-run publisher did not record a Patch request".to_owned(),
+        })?;
+
+    fs::create_dir_all(&output_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "aspen_patch.output_dir",
+        reason: error.to_string(),
+    })?;
+    let request_path = output_dir.join("aspen-patch-request.json");
+    let result_path = output_dir.join("aspen-patch-result.json");
+    write_json_file(&request_path, &request)?;
+    write_json_file(&result_path, &result)?;
+
+    to_json(&AspenPatchDryRunReport {
+        command: "aspen-patch-dry-run".to_owned(),
+        mode: "dry-run".to_owned(),
+        status: "ready".to_owned(),
+        request_path: request_path.display().to_string(),
+        result_path: result_path.display().to_string(),
+        request,
+        result,
+    })
 }
 
 fn run_disposable_forge_dogfood(args: &[String]) -> Result<String> {

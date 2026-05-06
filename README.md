@@ -60,7 +60,19 @@ config, require disposable-target markers plus an allowlisted API base URL, and
 write per-stage readiness receipts before a dry-run or explicitly allowed live
 publication attempt; see
 [`docs/examples/disposable-forge-dogfood-lane.md`](docs/examples/disposable-forge-dogfood-lane.md)
-and `scripts/check-disposable-forge-dogfood-lane.sh`. Add `--hermes-dry-run`
+and `scripts/check-disposable-forge-dogfood-lane.sh`. The native Aspen path also
+has a token-free Patch request smoke:
+
+```bash
+changebot aspen-patch-dry-run \
+  --input docs/examples/aspen-patch-dry-run-input.json \
+  --output-dir /tmp/changebot-aspen-patch-dry-run
+```
+
+It records `aspen-patch-request.json` and `aspen-patch-result.json` through the
+bounded recording publisher seam; see
+[`docs/examples/aspen-patch-dry-run.md`](docs/examples/aspen-patch-dry-run.md)
+and `scripts/check-aspen-patch-dry-run.sh`. Add `--hermes-dry-run`
 to validate extracted `AskHermes` requests during orchestration without invoking
 a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
 and persist validated typed responses before apply/publish artifacts. The
