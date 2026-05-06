@@ -92,9 +92,24 @@ def binary_path(root: Path) -> str | None:
     env_path = os.environ.get("CHANGEBOT_BIN")
     if env_path:
         return env_path
-    candidate = root / "target" / "debug" / "changebot"
-    if candidate.exists():
-        return str(candidate)
+
+    target_dirs: list[Path] = []
+    cargo_target_dir = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target_dir:
+        configured = Path(cargo_target_dir)
+        target_dirs.append(configured if configured.is_absolute() else root / configured)
+    target_dirs.append(root / "target")
+
+    seen: set[Path] = set()
+    for target_dir in target_dirs:
+        resolved = target_dir.resolve() if target_dir.exists() else target_dir
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        for profile in ("debug", "release"):
+            candidate = target_dir / profile / "changebot"
+            if candidate.exists():
+                return str(candidate)
     return None
 
 

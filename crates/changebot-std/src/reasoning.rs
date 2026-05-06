@@ -796,7 +796,7 @@ mod tests {
     #[test]
     fn std_runner_writes_prompt_to_stdin_not_argv() -> Result<()> {
         let output = run_command_with_bounded_output(&ReasoningCommandInvocation {
-            program: String::from("/bin/cat"),
+            program: String::from("cat"),
             args: Vec::new(),
             stdin: String::from("secret prompt"),
             timeout_secs: 5,

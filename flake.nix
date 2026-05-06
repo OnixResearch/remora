@@ -52,6 +52,15 @@
               --tigerstyle-findings config/changebot/dogfood-tigerstyle-clean.json \
               --external-analysis-artifact config/changebot/dogfood-external-clean.json \
               --output dogfood-review-report.json
+            unset CHANGEBOT_BIN
+            mkdir -p fake-cargo-target/debug
+            ln -s ${package}/bin/changebot fake-cargo-target/debug/changebot
+            CARGO_TARGET_DIR=$PWD/fake-cargo-target python ${self}/scripts/check-dogfood-review-gaps.py \
+              --root ${self} \
+              --baseline config/changebot/dogfood-review-baseline.json \
+              --tigerstyle-findings config/changebot/dogfood-tigerstyle-clean.json \
+              --external-analysis-artifact config/changebot/dogfood-external-clean.json \
+              --output dogfood-review-cargo-target-report.json
             if python ${self}/scripts/check-dogfood-review-gaps.py \
               --root ${self} \
               --baseline config/changebot/dogfood-review-baseline.json \
@@ -63,7 +72,7 @@
               exit 1
             fi
             mkdir -p $out
-            cp dogfood-review-report.json dogfood-review-negative-report.json $out/
+            cp dogfood-review-report.json dogfood-review-cargo-target-report.json dogfood-review-negative-report.json $out/
           '';
         };
         devShells.default = pkgs.mkShell {
