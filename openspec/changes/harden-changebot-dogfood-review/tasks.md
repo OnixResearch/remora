@@ -1,0 +1,13 @@
+## Phase 1: Dogfood review gate foundation
+
+- [x] Create OpenSpec package for dogfood review hardening.
+- [x] Add repo-local static/black-box dogfood review checker with structured output and bounded baseline debt.
+- [x] Wire the dogfood review checker into Nix checks.
+- [ ] Add follow-up remediation slices that lower baseline counts for reasoning argv/tempfile and command-output execution risks.
+- [ ] Add external-analysis/Tiger Style rule ingestion so dogfood can consume non-local analyzer findings.
+
+## Phase 2: Verification
+
+- [x] Run the dogfood review checker directly.
+- [x] Run focused Rust tests/clippy and OpenSpec validation.
+- [x] Run the new Nix check and update evidence in the implementation summary.

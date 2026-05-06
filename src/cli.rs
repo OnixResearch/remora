@@ -1235,6 +1235,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
 
     match command {
         "help" | "--help" | "-h" => Ok(help_text()),
+        "--version" | "-V" | "version" => Ok(version_text()),
         "scan" => run_scan(rest_args(args)?),
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
@@ -2532,6 +2533,7 @@ fn radar_correlate_sample_from_options(
 
 fn run_pipeline(args: &[String]) -> Result<String> {
     match args.first().map(String::as_str) {
+        Some("help" | "--help" | "-h") | None => Ok(pipeline_help_text()),
         Some("sample") => run_radar_demo(rest_args(args)?),
         Some("lint") => run_pipeline_lint(rest_args(args)?),
         Some("run") => run_pipeline_run(rest_args(args)?),
@@ -2541,7 +2543,6 @@ fn run_pipeline(args: &[String]) -> Result<String> {
             "pipeline.command",
             format!("unsupported pipeline command `{unknown}`"),
         ),
-        None => invalid_policy("pipeline.command", "missing pipeline command"),
     }
 }
 
@@ -7273,6 +7274,12 @@ impl changebot_std::ForgeClient for DryRunForge {
 }
 
 fn run_config(args: &[String]) -> Result<String> {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "help" | "--help" | "-h"))
+    {
+        return Ok(config_help_text());
+    }
     if args.first().is_some_and(|arg| arg == "lint") {
         return run_config_lint(rest_args(args)?);
     }
@@ -8297,6 +8304,20 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
     })
 }
 
+fn version_text() -> String {
+    format!("changebot {}", env!("CARGO_PKG_VERSION"))
+}
+
+fn pipeline_help_text() -> String {
+    "changebot pipeline commands:\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--resume] [--output <report.json>] [--junit-output <report.xml>] [--sarif-output <report.sarif>]\n  pipeline summarize --input <pipeline-run-report.json> [--format <text|json>] [--output <summary>]\n  pipeline sarif --input <pipeline-run-report.json> [--output <report.sarif>]"
+        .to_owned()
+}
+
+fn config_help_text() -> String {
+    "changebot config commands:\n  config --input <operator-config.json>\n  config lint --input <config.json> --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> [--output <report.json>]"
+        .to_owned()
+}
+
 fn help_text() -> String {
     "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  pipeline summarize --input <pipeline-run-report.json> [--format json|text] [--output <summary>]\n  pipeline sarif --input <config-lint|pipeline-lint|pipeline-run-report.json> [--output <report.sarif>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
@@ -8756,6 +8777,37 @@ mod tests {
         assert!(output.contains("review --input"));
         assert!(output.contains("hermes --request"));
         Ok(())
+    }
+
+    #[test]
+    fn version_and_nested_help_are_operator_discoverable() -> Result<()> {
+        let version = run_cli(&string_args(&["--version"]))?;
+        assert!(version.starts_with("changebot "));
+
+        let pipeline_help = run_cli(&string_args(&["pipeline", "--help"]))?;
+        assert!(pipeline_help.contains("pipeline run --manifest"));
+
+        let config_help = run_cli(&string_args(&["config", "--help"]))?;
+        assert!(config_help.contains("config lint --input"));
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_without_subcommand_prints_nested_help() -> Result<()> {
+        let output = run_cli(&string_args(&["pipeline"]))?;
+        assert!(output.contains("changebot pipeline commands:"));
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_top_level_option_fails_closed() {
+        let result = run_cli(&string_args(&["--versoin"]));
+        assert!(result.is_err(), "unknown option should fail");
+        let error = result
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("unsupported command `--versoin`"));
     }
 
     #[test]

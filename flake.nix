@@ -44,6 +44,15 @@
               partitionType = "count";
             }
           );
+          dogfood-review-gaps = pkgs.runCommand "changebot-dogfood-review-gaps" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            python ${self}/scripts/check-dogfood-review-gaps.py \
+              --root ${self} \
+              --baseline config/changebot/dogfood-review-baseline.json \
+              --output dogfood-review-report.json
+            mkdir -p $out
+            cp dogfood-review-report.json $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

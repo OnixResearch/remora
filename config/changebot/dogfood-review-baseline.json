@@ -1,0 +1,41 @@
+{
+  "schema_version": "changebot.dogfood-review-baseline.v1",
+  "rules": {
+    "reasoning-prompt-in-argv": {
+      "max_count": 1,
+      "severity": "high"
+    },
+    "reasoning-predictable-temp-output": {
+      "max_count": 2,
+      "severity": "high"
+    },
+    "command-wait-with-output": {
+      "max_count": 2,
+      "severity": "high"
+    },
+    "run-checks-shell-c": {
+      "max_count": 1,
+      "severity": "high"
+    },
+    "credentialed-http-allowed": {
+      "max_count": 1,
+      "severity": "medium"
+    },
+    "cli-god-module-budget": {
+      "max_count": 1,
+      "severity": "medium"
+    },
+    "fixed-tempdir-tests": {
+      "max_count": 1,
+      "severity": "low"
+    },
+    "pipeline-resume-config-only-freshness": {
+      "max_count": 1,
+      "severity": "high"
+    },
+    "cli-process-ux-gap": {
+      "max_count": 0,
+      "severity": "medium"
+    }
+  }
+}
