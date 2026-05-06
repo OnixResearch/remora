@@ -90,6 +90,14 @@
             mkdir -p $out
             cp -R "$OUT_DIR"/. $out/
           '';
+          service-cron-deployment-loop = pkgs.runCommand "changebot-service-cron-deployment-loop" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/service-cron-deployment-loop
+            bash ${self}/scripts/check-service-cron-deployment-loop.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

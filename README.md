@@ -422,9 +422,11 @@ so cron can gate on classified outcomes without custom JSON parsing. Status uses
 the same selectors to report `health=alert` and to fail closed when selectors match. Each successfully constructed status invocation writes bounded `review-schedule-last-status.json` at the state root with selector names, matched selector names, health, alerting, and source artifact paths so dashboards can explain status exits without parsing stderr. `review-schedule summarize --config <operator-config.json>` uses configured `schedule.summary_fail_on` and per-repository `schedule.repositories[].summary_fail_on` defaults when explicit CLI `--fail-on` selectors are absent; explicit CLI selectors override config defaults. Schedule reports, rollups, summaries, and status artifacts include bounded
 `failure_code_counts` rows for `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`, allowing cron alerts to
-route without parsing human error text. A copyable cron/operator sequence with
-stable artifact paths and failure behavior lives in
-`docs/examples/review-schedule-cron.md`.
+route without parsing human error text. Copyable cron/systemd operator sequences and a token-free dry-run sample config
+with stable artifact paths and failure behavior live in
+`docs/examples/review-schedule-cron.md`,
+`docs/examples/review-schedule-systemd.md`, and
+`docs/examples/review-schedule-dry-run-config.json`.
 Per-repository discovery is disabled by default;
 when `discover_open_change_requests = true`, `--execute` fetches one bounded page
 of open CRs/PRs for the configured or overridden base branch using

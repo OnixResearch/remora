@@ -568,8 +568,11 @@ payloads. Every successfully constructed status invocation writes bounded `revie
 `failure_code_counts` using stable codes: `config_error`, `lock_contention`,
 `provider_failure`, `child_review_failure`, and `other`; cron notifications
 should route on those codes rather than parsing `error` strings. See
-`docs/examples/review-schedule-cron.md` for a copyable cron sequence, stable
-artifact paths, and failure/alert behavior. Retention removes only excess child
+`docs/examples/review-schedule-cron.md`,
+`docs/examples/review-schedule-systemd.md`, and
+`docs/examples/review-schedule-dry-run-config.json` for copyable cron/systemd
+sequences, a token-free dry-run sample config, stable artifact paths, and
+failure/alert behavior. Retention removes only excess child
 directories under `runs/` and records removed paths.
 
 Until concrete Git/forge/check clients are configured, `apply --execute` MUST use an explicit isolated worktree. Direct workspace mutation remains rejected.
