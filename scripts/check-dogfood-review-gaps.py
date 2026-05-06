@@ -115,6 +115,12 @@ def collect_findings(root: Path, include_cli_ux: bool) -> list[Finding]:
     fixed_temp_matches = re.findall(r"std::env::temp_dir\(\)\.join\(\"changebot-[^\"]+\"\)", cli_text)
     if fixed_temp_matches:
         findings.append(Finding("fixed-tempdir-tests", "low", "src/cli.rs", 8695, f"tests use {len(fixed_temp_matches)} fixed std::env::temp_dir paths", fixed_temp_matches[0]))
+    nickel_script = root / "scripts/check-nickel-pipeline-configs.sh"
+    if nickel_script.exists():
+        for idx, line in enumerate(read_lines(nickel_script), start=1):
+            if re.search(r"/tmp/changebot-[A-Za-z0-9_.-]+", line):
+                findings.append(Finding("fixed-tempdir-tests", "low", "scripts/check-nickel-pipeline-configs.sh", idx, "Nickel pipeline check uses fixed /tmp changebot paths", line.strip()))
+                break
 
     lines = read_lines(root / "src/cli.rs") if (root / "src/cli.rs").exists() else []
     resume_function = "\n".join(lines[3155:3238])

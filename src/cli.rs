@@ -8423,8 +8423,22 @@ mod tests {
         WorkspacePreflightReport,
     };
 
+    static TEMP_PATH_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     fn string_args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn test_temp_path(name: &str) -> PathBuf {
+        let counter = TEMP_PATH_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "changebot-test-{}-{nanos}-{counter}-{name}",
+            std::process::id()
+        ))
     }
 
     fn sample_operator_config() -> OperatorConfig {
@@ -8798,7 +8812,7 @@ mod tests {
     }
 
     fn write_temp_json<T: Serialize>(name: &str, value: &T) -> Result<PathBuf> {
-        let path = std::env::temp_dir().join(name);
+        let path = test_temp_path(name);
         fs::write(&path, to_json(value)?).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
                 field: "test_file",
@@ -8896,9 +8910,9 @@ mod tests {
 
     #[test]
     fn external_analysis_import_writes_report_only_artifacts() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-external-analysis-state");
-        let artifact_path = std::env::temp_dir().join("changebot-external-analysis-artifact.json");
-        let config_path = std::env::temp_dir().join("changebot-external-analysis-config.json");
+        let state_dir = test_temp_path("changebot-external-analysis-state");
+        let artifact_path = test_temp_path("changebot-external-analysis-artifact.json");
+        let config_path = test_temp_path("changebot-external-analysis-config.json");
         let _ = fs::remove_dir_all(&state_dir);
         let artifact = sample_external_analysis_artifact_json("VericoderMvp");
         fs::write(&artifact_path, artifact.to_string()).map_err(|error| {
@@ -8944,11 +8958,9 @@ mod tests {
 
     #[test]
     fn external_analysis_import_rejects_unsupported_tool_kind() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-external-analysis-invalid-state");
-        let artifact_path =
-            std::env::temp_dir().join("changebot-external-analysis-invalid-artifact.json");
-        let config_path =
-            std::env::temp_dir().join("changebot-external-analysis-invalid-config.json");
+        let state_dir = test_temp_path("changebot-external-analysis-invalid-state");
+        let artifact_path = test_temp_path("changebot-external-analysis-invalid-artifact.json");
+        let config_path = test_temp_path("changebot-external-analysis-invalid-config.json");
         let _ = fs::remove_dir_all(&state_dir);
         let artifact = sample_external_analysis_artifact_json("Unsupported");
         fs::write(&artifact_path, artifact.to_string()).map_err(|error| {
@@ -9037,9 +9049,9 @@ mod tests {
 
     #[test]
     fn extraction_radar_writes_fixed_report_only_artifacts() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-extraction-radar-artifacts");
-        let scanner_path = std::env::temp_dir().join("changebot-extraction-scanner.json");
-        let config_path = std::env::temp_dir().join("changebot-extraction-radar-config.json");
+        let state_dir = test_temp_path("changebot-extraction-radar-artifacts");
+        let scanner_path = test_temp_path("changebot-extraction-scanner.json");
+        let config_path = test_temp_path("changebot-extraction-radar-config.json");
         let _ = fs::remove_dir_all(&state_dir);
         let scanner_output = serde_json::json!({
             "schema_version": "changebot.extraction-scanner.v1",
@@ -9168,11 +9180,9 @@ mod tests {
 
     #[test]
     fn extraction_radar_hermes_dry_run_writes_reasoning_report() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-extraction-radar-hermes-state");
-        let scanner_path =
-            std::env::temp_dir().join("changebot-extraction-radar-hermes-scanner.json");
-        let config_path =
-            std::env::temp_dir().join("changebot-extraction-radar-hermes-config.json");
+        let state_dir = test_temp_path("changebot-extraction-radar-hermes-state");
+        let scanner_path = test_temp_path("changebot-extraction-radar-hermes-scanner.json");
+        let config_path = test_temp_path("changebot-extraction-radar-hermes-config.json");
         let _ = fs::remove_dir_all(&state_dir);
         let scanner_output = serde_json::json!({
             "schema_version": "changebot.extraction-scanner.v1",
@@ -9244,9 +9254,9 @@ mod tests {
 
     #[test]
     fn tigerstyle_radar_writes_fixed_report_only_artifacts() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-tigerstyle-radar-root");
-        let state_dir = std::env::temp_dir().join("changebot-tigerstyle-radar-state");
-        let config_path = std::env::temp_dir().join("changebot-tigerstyle-radar-config.json");
+        let root = test_temp_path("changebot-tigerstyle-radar-root");
+        let state_dir = test_temp_path("changebot-tigerstyle-radar-state");
+        let config_path = test_temp_path("changebot-tigerstyle-radar-config.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(root.join("src")).map_err(|error| {
@@ -9353,7 +9363,7 @@ mod tests {
 
     #[test]
     fn radar_demo_writes_end_to_end_fixture_directory() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-demo-fixture");
+        let root = test_temp_path("changebot-radar-demo-fixture");
         let _ = fs::remove_dir_all(&root);
 
         let output = run_cli(&string_args(&[
@@ -9443,7 +9453,7 @@ mod tests {
 
     #[test]
     fn radar_demo_run_executes_end_to_end_pipeline() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-demo-run-fixture");
+        let root = test_temp_path("changebot-radar-demo-run-fixture");
         let _ = fs::remove_dir_all(&root);
         let output = run_cli(&string_args(&[
             "radar-demo",
@@ -9499,7 +9509,7 @@ mod tests {
 
     #[test]
     fn radar_demo_vericoder_wrapper_run_executes_wrapper_handoff() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-demo-vericoder-run-fixture");
+        let root = test_temp_path("changebot-radar-demo-vericoder-run-fixture");
         let _ = fs::remove_dir_all(&root);
         let output = run_cli(&string_args(&[
             "radar-demo",
@@ -9613,7 +9623,7 @@ mod tests {
 
     #[test]
     fn config_lint_accepts_demo_radar_pipeline_configs() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-config-lint-demo-fixture");
+        let root = test_temp_path("changebot-config-lint-demo-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -9662,7 +9672,7 @@ mod tests {
 
     #[test]
     fn pipeline_lint_accepts_demo_manifest() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-lint-demo-fixture");
+        let root = test_temp_path("changebot-pipeline-lint-demo-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -9705,7 +9715,7 @@ mod tests {
 
     #[test]
     fn pipeline_lint_rejects_manifest_order_export_mismatch() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-lint-mismatch-manifest");
+        let root = test_temp_path("changebot-pipeline-lint-mismatch-manifest");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("configs")).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
@@ -9784,7 +9794,7 @@ mod tests {
 
     #[test]
     fn pipeline_lint_rejects_unsupported_manifest_schema() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-lint-unsupported-schema");
+        let root = test_temp_path("changebot-pipeline-lint-unsupported-schema");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("configs")).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
@@ -9839,7 +9849,7 @@ mod tests {
 
     #[test]
     fn pipeline_lint_preserves_stage_diagnostics() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-lint-stage-diagnostic");
+        let root = test_temp_path("changebot-pipeline-lint-stage-diagnostic");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -9898,7 +9908,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_executes_demo_manifest_in_order() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-demo-fixture");
+        let root = test_temp_path("changebot-pipeline-run-demo-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10008,7 +10018,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_resume_skips_existing_stage_reports() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-fixture");
+        let root = test_temp_path("changebot-pipeline-run-resume-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10116,7 +10126,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_resume_reexecutes_invalid_stage_report() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-invalid-fixture");
+        let root = test_temp_path("changebot-pipeline-run-resume-invalid-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10131,6 +10141,7 @@ mod tests {
             &manifest_path.display().to_string(),
         ]))?;
 
+        std::thread::sleep(std::time::Duration::from_secs(1));
         fs::write(
             root.join("state/extraction/extraction-report.json"),
             "{\"command\":\"wrong-stage\"}\n",
@@ -10190,7 +10201,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_resume_reexecutes_stale_stage_report() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-stale-fixture");
+        let root = test_temp_path("changebot-pipeline-run-resume-stale-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10250,7 +10261,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_resume_reexecutes_when_stage_input_artifact_is_newer() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-resume-stale-input-fixture");
+        let root = test_temp_path("changebot-pipeline-run-resume-stale-input-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10339,7 +10350,7 @@ mod tests {
 
     #[test]
     fn pipeline_run_lint_failure_prevents_stage_execution() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-run-lint-failure");
+        let root = test_temp_path("changebot-pipeline-run-lint-failure");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10466,7 +10477,7 @@ mod tests {
 
     #[test]
     fn config_lint_rejects_stale_tigerstyle_policy_fields() -> Result<()> {
-        let config_path = std::env::temp_dir().join("changebot-config-lint-stale-tigerstyle.json");
+        let config_path = test_temp_path("changebot-config-lint-stale-tigerstyle.json");
         fs::write(
             &config_path,
             serde_json::json!({
@@ -10506,7 +10517,7 @@ mod tests {
 
     #[test]
     fn config_lint_rejects_radar_artifact_kind_mismatch() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-config-lint-mismatch-fixture");
+        let root = test_temp_path("changebot-config-lint-mismatch-fixture");
         let _ = fs::remove_dir_all(&root);
         run_cli(&string_args(&[
             "radar-demo",
@@ -10598,7 +10609,7 @@ mod tests {
 
     #[test]
     fn pipeline_sample_alias_writes_demo_fixture() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-pipeline-sample-fixture");
+        let root = test_temp_path("changebot-pipeline-sample-fixture");
         let _ = fs::remove_dir_all(&root);
         let output = run_cli(&string_args(&[
             "pipeline",
@@ -10619,7 +10630,7 @@ mod tests {
 
     #[test]
     fn tigerstyle_radar_sample_stdout_emits_valid_config() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-tigerstyle-sample-root");
+        let root = test_temp_path("changebot-tigerstyle-sample-root");
         let fixture_path = root.join("tigerstyle.ndjson");
         let output = run_cli(&string_args(&[
             "tigerstyle-radar",
@@ -10671,9 +10682,9 @@ mod tests {
 
     #[test]
     fn tigerstyle_radar_sample_output_file_round_trips_into_tigerstyle_radar() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-tigerstyle-sample-roundtrip-root");
-        let state_dir = std::env::temp_dir().join("changebot-tigerstyle-sample-roundtrip-state");
-        let config_path = std::env::temp_dir().join("changebot-tigerstyle-sample-config.json");
+        let root = test_temp_path("changebot-tigerstyle-sample-roundtrip-root");
+        let state_dir = test_temp_path("changebot-tigerstyle-sample-roundtrip-state");
+        let config_path = test_temp_path("changebot-tigerstyle-sample-config.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -10748,10 +10759,9 @@ mod tests {
 
     #[test]
     fn tigerstyle_radar_dry_run_writes_reasoning_report() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-root");
-        let state_dir = std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-state");
-        let config_path =
-            std::env::temp_dir().join("changebot-cli-tigerstyle-reasoning-config.json");
+        let root = test_temp_path("changebot-cli-tigerstyle-reasoning-root");
+        let state_dir = test_temp_path("changebot-cli-tigerstyle-reasoning-state");
+        let config_path = test_temp_path("changebot-cli-tigerstyle-reasoning-config.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -10837,9 +10847,9 @@ mod tests {
 
     #[test]
     fn radar_correlate_writes_fixed_artifacts_and_preserves_inputs() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-correlate-root");
-        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-state");
-        let config_path = std::env::temp_dir().join("changebot-radar-correlate-config.json");
+        let root = test_temp_path("changebot-radar-correlate-root");
+        let state_dir = test_temp_path("changebot-radar-correlate-state");
+        let config_path = test_temp_path("changebot-radar-correlate-config.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -11002,9 +11012,9 @@ mod tests {
 
     #[test]
     fn radar_correlate_sample_output_config_is_accepted() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-correlate-sample-root");
-        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-sample-state");
-        let config_path = std::env::temp_dir().join("changebot-radar-correlate-sample.json");
+        let root = test_temp_path("changebot-radar-correlate-sample-root");
+        let state_dir = test_temp_path("changebot-radar-correlate-sample-state");
+        let config_path = test_temp_path("changebot-radar-correlate-sample.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -11072,9 +11082,9 @@ mod tests {
 
     #[test]
     fn radar_correlate_writes_reasoning_dry_run_artifacts() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-correlate-reasoning-root");
-        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-reasoning-state");
-        let config_path = std::env::temp_dir().join("changebot-radar-correlate-reasoning.json");
+        let root = test_temp_path("changebot-radar-correlate-reasoning-root");
+        let state_dir = test_temp_path("changebot-radar-correlate-reasoning-state");
+        let config_path = test_temp_path("changebot-radar-correlate-reasoning.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -11156,9 +11166,9 @@ mod tests {
 
     #[test]
     fn radar_correlate_provider_failure_preserves_deterministic_artifacts() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-radar-correlate-failure-root");
-        let state_dir = std::env::temp_dir().join("changebot-radar-correlate-failure-state");
-        let config_path = std::env::temp_dir().join("changebot-radar-correlate-failure.json");
+        let root = test_temp_path("changebot-radar-correlate-failure-root");
+        let state_dir = test_temp_path("changebot-radar-correlate-failure-state");
+        let config_path = test_temp_path("changebot-radar-correlate-failure.json");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&config_path);
@@ -11299,9 +11309,8 @@ mod tests {
 
     #[test]
     fn operator_stint_dry_run_writes_bounded_artifacts_without_input_leak() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-cli-operator-stint-state");
-        let input_path =
-            std::env::temp_dir().join("changebot-cli-operator-stint-secret-token-input.json");
+        let state_dir = test_temp_path("changebot-cli-operator-stint-state");
+        let input_path = test_temp_path("changebot-cli-operator-stint-secret-token-input.json");
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&input_path);
         let stint = sample_operator_stint(DirtyState::Clean, BudgetDecision::Continue);
@@ -11342,8 +11351,8 @@ mod tests {
 
     #[test]
     fn operator_stint_sample_generates_valid_input_and_output_file() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-cli-operator-stint-sample-state");
-        let sample_path = std::env::temp_dir().join("changebot-cli-operator-stint-sample.json");
+        let state_dir = test_temp_path("changebot-cli-operator-stint-sample-state");
+        let sample_path = test_temp_path("changebot-cli-operator-stint-sample.json");
         let _ = fs::remove_dir_all(&state_dir);
         let _ = fs::remove_file(&sample_path);
 
@@ -11426,10 +11435,9 @@ mod tests {
 
     #[test]
     fn review_schedule_status_reports_operator_summary_and_fail_on_selectors() -> Result<()> {
-        let schedule_state_dir =
-            std::env::temp_dir().join("changebot-cli-review-schedule-operator-status");
-        let operator_state_dir = std::env::temp_dir().join("changebot-cli-operator-status-source");
-        let input_path = std::env::temp_dir().join("changebot-cli-operator-status-input.json");
+        let schedule_state_dir = test_temp_path("changebot-cli-review-schedule-operator-status");
+        let operator_state_dir = test_temp_path("changebot-cli-operator-status-source");
+        let input_path = test_temp_path("changebot-cli-operator-status-input.json");
         let _ = fs::remove_dir_all(&schedule_state_dir);
         let _ = fs::remove_dir_all(&operator_state_dir);
         let _ = fs::remove_file(&input_path);
@@ -11508,9 +11516,9 @@ mod tests {
     #[test]
     fn review_schedule_status_reports_operator_only_without_schedule_state() -> Result<()> {
         let schedule_state_dir =
-            std::env::temp_dir().join("changebot-cli-review-schedule-operator-only-status");
-        let operator_state_dir = std::env::temp_dir().join("changebot-cli-operator-only-source");
-        let input_path = std::env::temp_dir().join("changebot-cli-operator-only-input.json");
+            test_temp_path("changebot-cli-review-schedule-operator-only-status");
+        let operator_state_dir = test_temp_path("changebot-cli-operator-only-source");
+        let input_path = test_temp_path("changebot-cli-operator-only-input.json");
         let _ = fs::remove_dir_all(&schedule_state_dir);
         let _ = fs::remove_dir_all(&operator_state_dir);
         let _ = fs::remove_file(&input_path);
@@ -11587,11 +11595,9 @@ mod tests {
     #[test]
     fn review_schedule_status_operator_only_fail_on_missing_receipts() -> Result<()> {
         let schedule_state_dir =
-            std::env::temp_dir().join("changebot-cli-review-schedule-operator-only-fail-on");
-        let operator_state_dir =
-            std::env::temp_dir().join("changebot-cli-operator-only-fail-on-source");
-        let input_path =
-            std::env::temp_dir().join("changebot-cli-operator-only-fail-on-input.json");
+            test_temp_path("changebot-cli-review-schedule-operator-only-fail-on");
+        let operator_state_dir = test_temp_path("changebot-cli-operator-only-fail-on-source");
+        let input_path = test_temp_path("changebot-cli-operator-only-fail-on-input.json");
         let _ = fs::remove_dir_all(&schedule_state_dir);
         let _ = fs::remove_dir_all(&operator_state_dir);
         let _ = fs::remove_file(&input_path);
@@ -11642,7 +11648,7 @@ mod tests {
 
     #[test]
     fn review_schedule_dry_run_writes_planned_items_and_retains_runs() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-cli-review-schedule-state");
+        let state_dir = test_temp_path("changebot-cli-review-schedule-state");
         let _ = fs::remove_dir_all(&state_dir);
         let config_path = write_temp_json(
             "changebot-cli-review-schedule-config.json",
@@ -11719,8 +11725,7 @@ mod tests {
 
     #[test]
     fn review_schedule_dry_run_validates_discovery_without_token() -> Result<()> {
-        let state_dir =
-            std::env::temp_dir().join("changebot-cli-review-schedule-discovery-dry-run");
+        let state_dir = test_temp_path("changebot-cli-review-schedule-discovery-dry-run");
         let _ = fs::remove_dir_all(&state_dir);
         let mut config = sample_schedule_config();
         let repository = config.schedule.repositories.first_mut().ok_or(
@@ -11755,8 +11760,7 @@ mod tests {
 
     #[test]
     fn review_schedule_repository_reasoning_override_is_reported_in_dry_run() -> Result<()> {
-        let state_dir =
-            std::env::temp_dir().join("changebot-cli-review-schedule-reasoning-override");
+        let state_dir = test_temp_path("changebot-cli-review-schedule-reasoning-override");
         let _ = fs::remove_dir_all(&state_dir);
         let mut config = sample_schedule_config();
         let repository = config.schedule.repositories.first_mut().ok_or(
@@ -11817,7 +11821,7 @@ mod tests {
 
     #[test]
     fn review_schedule_lock_rejects_overlap() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-cli-review-schedule-lock");
+        let state_dir = test_temp_path("changebot-cli-review-schedule-lock");
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -12158,7 +12162,7 @@ mod tests {
 
     #[test]
     fn review_orchestrate_from_input_writes_fixed_artifacts() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-review-orchestrate-artifacts");
+        let state_dir = test_temp_path("changebot-review-orchestrate-artifacts");
         let _ = fs::remove_dir_all(&state_dir);
         let input_path = write_temp_json(
             "changebot-cli-review-orchestrate-input.json",
@@ -12227,7 +12231,7 @@ mod tests {
 
     #[test]
     fn review_schedule_rollup_aggregates_child_dashboard_counts() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-review-schedule-rollup");
+        let state_dir = test_temp_path("changebot-review-schedule-rollup");
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test.state_dir",
@@ -12313,7 +12317,7 @@ mod tests {
 
     #[test]
     fn review_schedule_index_retains_bounded_latest_rollups() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-review-schedule-index");
+        let state_dir = test_temp_path("changebot-review-schedule-index");
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test.state_dir",
@@ -12437,7 +12441,7 @@ mod tests {
 
     #[test]
     fn review_schedule_summarize_reads_latest_index_rollup() -> Result<()> {
-        let state_dir = std::env::temp_dir().join("changebot-review-schedule-summarize");
+        let state_dir = test_temp_path("changebot-review-schedule-summarize");
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test.state_dir",
@@ -12776,7 +12780,7 @@ mod tests {
             "changebot-cli-review-orchestrate-conflict-config.json",
             &sample_operator_config(),
         )?;
-        let state_dir = std::env::temp_dir().join("changebot-review-orchestrate-conflict");
+        let state_dir = test_temp_path("changebot-review-orchestrate-conflict");
         let result = run_cli(&string_args(&[
             "review-orchestrate",
             "--config",
@@ -13085,7 +13089,7 @@ mod tests {
 
     #[test]
     fn scan_discovers_cargo_manifest() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-scan");
+        let root = test_temp_path("changebot-cli-scan");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -13115,7 +13119,7 @@ mod tests {
 
     #[test]
     fn apply_requires_explicit_mode() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-apply-plan.json");
+        let temp_path = test_temp_path("changebot-cli-apply-plan.json");
         let input = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
@@ -13135,7 +13139,7 @@ mod tests {
 
     #[test]
     fn apply_rejects_push_remote_without_execute_isolation() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-apply-push-plan.json");
+        let temp_path = test_temp_path("changebot-cli-apply-push-plan.json");
         let input = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
@@ -13163,8 +13167,8 @@ mod tests {
 
     #[test]
     fn orchestrate_dry_run_persists_stage_artifacts() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-orchestrate-root");
-        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-state");
+        let root = test_temp_path("changebot-cli-orchestrate-root");
+        let state_dir = test_temp_path("changebot-cli-orchestrate-state");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
@@ -13221,8 +13225,8 @@ mod tests {
 
     #[test]
     fn orchestrate_hermes_dry_run_persists_request_and_report_artifacts() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-root");
-        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-state");
+        let root = test_temp_path("changebot-cli-orchestrate-hermes-root");
+        let state_dir = test_temp_path("changebot-cli-orchestrate-hermes-state");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
@@ -13290,8 +13294,8 @@ mod tests {
 
     #[test]
     fn orchestrate_rejects_conflicting_hermes_stage_modes() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-mode-root");
-        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-hermes-mode-state");
+        let root = test_temp_path("changebot-cli-orchestrate-hermes-mode-root");
+        let state_dir = test_temp_path("changebot-cli-orchestrate-hermes-mode-state");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
@@ -13342,8 +13346,8 @@ mod tests {
 
     #[test]
     fn orchestrate_rejects_publish_stage_without_execute_apply() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-orchestrate-publish-root");
-        let state_dir = std::env::temp_dir().join("changebot-cli-orchestrate-publish-state");
+        let root = test_temp_path("changebot-cli-orchestrate-publish-root");
+        let state_dir = test_temp_path("changebot-cli-orchestrate-publish-state");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
@@ -13401,7 +13405,7 @@ mod tests {
 
     #[test]
     fn config_validates_exported_operator_policy() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-config.json");
+        let temp_path = test_temp_path("changebot-cli-config.json");
         let json = to_json(&sample_operator_config())?;
         fs::write(&temp_path, json).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_file",
@@ -13428,7 +13432,7 @@ mod tests {
 
     #[test]
     fn config_rejects_unbounded_review_confidence() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-bad-config.json");
+        let temp_path = test_temp_path("changebot-cli-bad-config.json");
         let mut config = sample_operator_config();
         config.review.min_confidence_to_comment = 101;
         let json = to_json(&config)?;
@@ -13609,7 +13613,7 @@ mod tests {
 
     #[test]
     fn apply_dry_run_reports_executable_update_commands() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-apply-executable");
+        let root = test_temp_path("changebot-cli-apply-executable");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -13648,7 +13652,7 @@ mod tests {
 
     #[test]
     fn apply_dry_run_reports_isolated_worktree_plan() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-apply-isolated");
+        let root = test_temp_path("changebot-cli-apply-isolated");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -13693,7 +13697,7 @@ mod tests {
 
     #[test]
     fn apply_execute_requires_isolated_worktree() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-apply-execute-direct.json");
+        let temp_path = test_temp_path("changebot-cli-apply-execute-direct.json");
         let input = changebot_core::UpdatePlan {
             repository: default_repository(),
             groups: Vec::new(),
@@ -13719,7 +13723,7 @@ mod tests {
 
     #[test]
     fn apply_execute_runs_empty_isolated_plan_and_cleans_up() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-apply-execute-isolated");
+        let root = test_temp_path("changebot-cli-apply-execute-isolated");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -13976,7 +13980,7 @@ mod tests {
 
     #[test]
     fn report_summarizes_plan() -> Result<()> {
-        let temp_path = std::env::temp_dir().join("changebot-cli-report-plan.json");
+        let temp_path = test_temp_path("changebot-cli-report-plan.json");
         let plan = plan_update_run(PlanningInput {
             repository: default_repository(),
             candidates: vec![sample_candidate()],
@@ -14000,7 +14004,7 @@ mod tests {
 
     #[test]
     fn external_analysis_wrap_vericoder_writes_valid_artifact() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-wrap-vericoder");
+        let root = test_temp_path("changebot-cli-wrap-vericoder");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",
@@ -14082,7 +14086,7 @@ mod tests {
 
     #[test]
     fn external_analysis_wrap_vericoder_rejects_wrong_schema() -> Result<()> {
-        let root = std::env::temp_dir().join("changebot-cli-wrap-vericoder-bad-schema");
+        let root = test_temp_path("changebot-cli-wrap-vericoder-bad-schema");
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
             field: "test_dir",

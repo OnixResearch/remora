@@ -4,6 +4,12 @@ set -euo pipefail
 ROOT=${1:-target/nickel-pipeline-demo}
 PIPELINE=config/changebot/pipeline-default.ncl
 CHANGE=${CHANGE:-add-nickel-pipeline-config-generation}
+SCRATCH_ROOT=${TMPDIR:-/tmp}
+SCRATCH=$(mktemp -d "${SCRATCH_ROOT%/}/changebot-nickel-pipeline.XXXXXX")
+cleanup() {
+  rm -rf "$SCRATCH"
+}
+trap cleanup EXIT
 
 echo "[nickel] typecheck default pipeline"
 nickel typecheck "$PIPELINE"
@@ -12,7 +18,7 @@ rm -rf "$ROOT"
 mkdir -p "$ROOT/configs"
 
 echo "[fixture] generate live radar demo state"
-cargo run -p changebot --quiet -- radar-demo --output-dir "$ROOT" >/tmp/changebot-nickel-radar-demo.json
+cargo run -p changebot --quiet -- radar-demo --output-dir "$ROOT" >"$SCRATCH/radar-demo.json"
 
 echo "[nickel] export manifest and stage configs"
 nickel export "$PIPELINE" --field manifest -o "$ROOT/configs/pipeline-manifest.json"
@@ -114,7 +120,7 @@ config = json.loads((root / "configs" / "radar-correlate.json").read_text())
 config["extraction_candidates_path"] = str(root / "state" / "tigerstyle" / "tigerstyle-findings.json")
 radar_path.write_text(json.dumps(config, indent=2) + "\n")
 PY
-if cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate-mismatch.json" --output "$ROOT/configs/radar-correlate-mismatch-lint.json" >/dev/null 2>/tmp/changebot-nickel-mismatch.err; then
+if cargo run -p changebot --quiet -- config lint --kind radar-correlate --input "$ROOT/configs/radar-correlate-mismatch.json" --output "$ROOT/configs/radar-correlate-mismatch-lint.json" >/dev/null 2>"$SCRATCH/mismatch.err"; then
   echo "expected radar-correlate mismatch lint failure" >&2
   exit 1
 fi
