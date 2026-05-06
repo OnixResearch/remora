@@ -10,11 +10,11 @@
       "severity": "high"
     },
     "command-wait-with-output": {
-      "max_count": 2,
+      "max_count": 0,
       "severity": "high"
     },
     "run-checks-shell-c": {
-      "max_count": 1,
+      "max_count": 0,
       "severity": "high"
     },
     "credentialed-http-allowed": {

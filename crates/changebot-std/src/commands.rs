@@ -1,5 +1,8 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -670,26 +673,130 @@ fn execute_one_command(
             field: "command.spawn",
             reason: error.to_string(),
         })?;
-    let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
+    let output_cap_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout_reader = spawn_bounded_reader(
+        "stdout",
+        child.stdout.take(),
+        limits.max_stdout_bytes,
+        Arc::clone(&output_cap_exceeded),
+    )?;
+    let stderr_reader = spawn_bounded_reader(
+        "stderr",
+        child.stderr.take(),
+        limits.max_stderr_bytes,
+        Arc::clone(&output_cap_exceeded),
+    )?;
+    let wait = wait_for_child(&mut child, limits.timeout_ms, &output_cap_exceeded)?;
+    let captured = collect_command_output(stdout_reader, stderr_reader)?;
+    let (status, exit_code) = match wait {
+        ChildWaitStatus::Exited(status) if output_cap_exceeded.load(Ordering::SeqCst) => {
+            (CommandExecutionStatus::OutputExceeded, status.code())
+        }
+        ChildWaitStatus::Exited(status) if status.success() => {
+            (CommandExecutionStatus::Succeeded, status.code())
+        }
+        ChildWaitStatus::Exited(status) => (CommandExecutionStatus::Failed, status.code()),
+        ChildWaitStatus::TimedOut => (CommandExecutionStatus::TimedOut, None),
+        ChildWaitStatus::OutputExceeded(status) => (
+            CommandExecutionStatus::OutputExceeded,
+            status.and_then(|value| value.code()),
+        ),
+    };
+    command_result(
+        command,
+        status,
+        exit_code,
+        captured.stdout,
+        captured.stderr,
+        limits,
+    )
+}
+
+struct CapturedCommandOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+enum ChildWaitStatus {
+    Exited(ExitStatus),
+    TimedOut,
+    OutputExceeded(Option<ExitStatus>),
+}
+
+fn spawn_bounded_reader(
+    stream_name: &'static str,
+    stream: Option<impl Read + Send + 'static>,
+    max_bytes: u32,
+    output_cap_exceeded: Arc<AtomicBool>,
+) -> Result<thread::JoinHandle<Result<Vec<u8>>>> {
+    let Some(mut stream) = stream else {
+        return Err(Error::InvalidPolicy {
+            field: stream_name,
+            reason: "command stream was not piped".to_owned(),
+        });
+    };
+    let max_len = usize::try_from(max_bytes).map_err(|_error| Error::BoundExceeded {
+        field: stream_name,
+        actual: u32::MAX,
+        max: max_bytes,
+    })?;
+    Ok(thread::spawn(move || {
+        let mut output = Vec::with_capacity(max_len.min(4096));
+        let mut buffer = [0_u8; 1024];
+        loop {
+            let bytes_read = stream
+                .read(&mut buffer)
+                .map_err(|error| Error::InvalidPolicy {
+                    field: stream_name,
+                    reason: error.to_string(),
+                })?;
+            if bytes_read == 0 {
+                return Ok(output);
+            }
+            let remaining = max_len.saturating_sub(output.len());
+            let to_keep = remaining.min(bytes_read);
+            if to_keep > 0 {
+                let Some(bytes) = buffer.get(..to_keep) else {
+                    return Err(Error::InvalidPolicy {
+                        field: stream_name,
+                        reason: "reader buffer slice was out of bounds".to_owned(),
+                    });
+                };
+                output.extend_from_slice(bytes);
+            }
+            if bytes_read > remaining {
+                output_cap_exceeded.store(true, Ordering::SeqCst);
+                output.push(0);
+                return Ok(output);
+            }
+        }
+    }))
+}
+
+fn wait_for_child(
+    child: &mut Child,
+    timeout_ms: u64,
+    output_cap_exceeded: &AtomicBool,
+) -> Result<ChildWaitStatus> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         match child.try_wait() {
-            Ok(Some(_status)) => break,
+            Ok(Some(status)) => return Ok(ChildWaitStatus::Exited(status)),
+            Ok(None) if output_cap_exceeded.load(Ordering::SeqCst) => {
+                let _kill_result = child.kill();
+                let status = child.wait().map_err(|error| Error::InvalidPolicy {
+                    field: "command.wait",
+                    reason: error.to_string(),
+                })?;
+                return Ok(ChildWaitStatus::OutputExceeded(Some(status)));
+            }
             Ok(None) if Instant::now() >= deadline => {
                 let _kill_result = child.kill();
-                let output = child
-                    .wait_with_output()
-                    .map_err(|error| Error::InvalidPolicy {
-                        field: "command.wait",
-                        reason: error.to_string(),
-                    })?;
-                return command_result(
-                    command,
-                    CommandExecutionStatus::TimedOut,
-                    None,
-                    output.stdout,
-                    output.stderr,
-                    limits,
-                );
+                child.wait().map_err(|error| Error::InvalidPolicy {
+                    field: "command.wait",
+                    reason: error.to_string(),
+                })?;
+                return Ok(ChildWaitStatus::TimedOut);
             }
             Ok(None) => thread::sleep(Duration::from_millis(10)),
             Err(error) => {
@@ -700,25 +807,26 @@ fn execute_one_command(
             }
         }
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| Error::InvalidPolicy {
-            field: "command.wait",
-            reason: error.to_string(),
-        })?;
-    let status = if output.status.success() {
-        CommandExecutionStatus::Succeeded
-    } else {
-        CommandExecutionStatus::Failed
-    };
-    command_result(
-        command,
-        status,
-        output.status.code(),
-        output.stdout,
-        output.stderr,
-        limits,
-    )
+}
+
+fn collect_command_output(
+    stdout_reader: thread::JoinHandle<Result<Vec<u8>>>,
+    stderr_reader: thread::JoinHandle<Result<Vec<u8>>>,
+) -> Result<CapturedCommandOutput> {
+    Ok(CapturedCommandOutput {
+        stdout: join_reader("stdout", stdout_reader)?,
+        stderr: join_reader("stderr", stderr_reader)?,
+    })
+}
+
+fn join_reader(
+    stream_name: &'static str,
+    reader: thread::JoinHandle<Result<Vec<u8>>>,
+) -> Result<Vec<u8>> {
+    reader.join().map_err(|_error| Error::InvalidPolicy {
+        field: stream_name,
+        reason: "command output reader panicked".to_owned(),
+    })?
 }
 
 fn command_result(
@@ -1027,13 +1135,11 @@ fn plan_executable_effect(
             validate_count("check_count", checks.len(), limits.max_checks_per_effect)?;
             let mut commands = Vec::with_capacity(checks.len());
             for check in checks {
-                validate_non_empty("check.command", &check.command)?;
-                commands.push(shell_command(
+                commands.push(check_command(
                     root,
                     &check.command,
                     format!("run checks on `{branch_name}`"),
-                    false,
-                ));
+                )?);
             }
             Ok(ExecutableEffectPlan {
                 effect_index,
@@ -1362,19 +1468,46 @@ fn deferred(effect_index: u32, effect_kind: &str, reason: &str) -> Result<Execut
     })
 }
 
-fn shell_command(
-    root: &Path,
-    command: &str,
-    description: String,
-    mutates_workspace: bool,
-) -> ExecutableCommand {
-    ExecutableCommand {
-        program: "sh".to_owned(),
-        args: vec!["-c".to_owned(), command.to_owned()],
+fn check_command(root: &Path, command: &str, description: String) -> Result<ExecutableCommand> {
+    let mut parts = split_check_command(command)?;
+    let Some(program) = parts.first().cloned() else {
+        return Err(Error::InvalidPolicy {
+            field: "check.command",
+            reason: "check command must include a program".to_owned(),
+        });
+    };
+    parts.remove(0);
+    Ok(ExecutableCommand {
+        program,
+        args: parts,
         working_directory: root.to_string_lossy().into_owned(),
         description,
-        mutates_workspace,
+        mutates_workspace: false,
+    })
+}
+
+fn split_check_command(command: &str) -> Result<Vec<String>> {
+    validate_non_empty("check.command", command)?;
+    if command.chars().any(|character| {
+        matches!(
+            character,
+            '|' | '&' | ';' | '<' | '>' | '$' | '`' | '\\' | '\n' | '\r'
+        )
+    }) {
+        return Err(Error::InvalidPolicy {
+            field: "check.command",
+            reason: "check commands must be direct argv commands without shell metacharacters"
+                .to_owned(),
+        });
     }
+    let parts: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
+    if parts.is_empty() {
+        return Err(Error::InvalidPolicy {
+            field: "check.command",
+            reason: "check command must include a program".to_owned(),
+        });
+    }
+    Ok(parts)
 }
 
 fn safe_relative_path(root: &Path, relative: &str) -> Result<PathBuf> {
@@ -2390,7 +2523,15 @@ mod tests {
         let Some(check_command) = check_plan.commands.first() else {
             return Err("missing check command".to_owned());
         };
-        assert_eq!(check_command.program, "sh");
+        assert_eq!(check_command.program, "cargo");
+        assert_eq!(
+            check_command.args,
+            vec![
+                "check".to_owned(),
+                "--workspace".to_owned(),
+                "--all-targets".to_owned()
+            ]
+        );
         let Some(forge_plan) = plans.get(1) else {
             return Err("missing forge plan".to_owned());
         };
@@ -2399,6 +2540,27 @@ mod tests {
         assert!(forge_plan.deferred_reason.is_none());
         assert!(forge_plan.change_request_draft.is_some());
 
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_shell_metacharacters_in_check_commands() -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_shell_metacharacters_in_check_commands")?;
+        let effects = vec![Effect::RunChecks {
+            branch_name: "changebot/check".to_owned(),
+            checks: vec![CheckCommand {
+                command: "cargo test; rm -rf target".to_owned(),
+            }],
+        }];
+
+        let result = plan_executable_effects(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        );
+
+        assert!(result.is_err());
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
