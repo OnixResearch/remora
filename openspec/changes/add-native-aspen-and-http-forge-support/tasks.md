@@ -11,10 +11,10 @@
 
 ## Phase 3: Aspen Provider Shell
 
-- [ ] [serial] Add an Aspen provider adapter behind `ForgeClient` for draft Patch COB creation from prepared ChangeRequest evidence.
-- [ ] [serial] Require explicit base/head SHA-1 to BLAKE3 mapping evidence before Aspen Patch creation.
-- [ ] [parallel] Add token-free Aspen fixture tests using a fake/bounded Aspen publication seam.
-- [ ] [parallel] Add operator-facing Aspen provider result handles and redacted/bounded diagnostics.
+- [x] [serial] Add an Aspen provider adapter behind `ForgeClient` for draft Patch COB creation from prepared ChangeRequest evidence.
+- [x] [serial] Require explicit base/head SHA-1 to BLAKE3 mapping evidence before Aspen Patch creation.
+- [x] [parallel] Add token-free Aspen fixture tests using a fake/bounded Aspen publication seam.
+- [x] [parallel] Add operator-facing Aspen provider result handles and redacted/bounded diagnostics.
 
 ## Phase 4: HTTP Provider Parity
 

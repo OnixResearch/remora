@@ -1,3 +1,4 @@
+pub mod aspen;
 pub mod cargo;
 pub mod commands;
 pub mod external_analysis_artifacts;
@@ -15,6 +16,7 @@ pub mod tigerstyle_scanner;
 #[cfg(test)]
 mod test_support;
 
+pub use aspen::*;
 pub use cargo::*;
 pub use commands::*;
 pub use external_analysis_artifacts::*;
