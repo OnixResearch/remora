@@ -13,3 +13,9 @@ The shell-boundary implementation MUST be covered by deterministic dogfood revie
 - GIVEN a follow-up remediation removes a known risky pattern
 - WHEN the dogfood review baseline is updated
 - THEN the maximum count for the affected rule MUST decrease or the rule MUST be removed from known debt
+
+#### Scenario: Non-local analyzer findings are ingested [r[architecture.shell-risk-dogfood-rules.scenario.external-analyzer-ingestion]]
+- GIVEN Tiger Style or external-analysis artifacts from a non-local analyzer are supplied to the dogfood checker
+- WHEN those artifacts contain findings, observations, or diagnostics
+- THEN the dogfood review gate MUST convert them into stable dogfood rule findings
+- AND the gate MUST fail when the imported finding counts exceed the tracked baseline

@@ -9,7 +9,7 @@
 - [x] Lower dogfood baseline count for credentialed plaintext HTTP transport by requiring HTTPS provider API base URLs.
 - [x] Lower dogfood baseline count for fixed test/shell temp paths by generating unique temp paths.
 - [x] Lower dogfood baseline count for CLI god-module debt by splitting CLI implementation into bounded include modules.
-- [ ] Add external-analysis/Tiger Style rule ingestion so dogfood can consume non-local analyzer findings.
+- [x] Add external-analysis/Tiger Style rule ingestion so dogfood can consume non-local analyzer findings.
 
 ## Phase 2: Verification
 

@@ -25,7 +25,7 @@ Changebot already has strong Rust unit coverage and OpenSpec validation, but the
 
 **Alternative:** Only add documentation or TODOs. Rejected because it would not dogfood future changes.
 
-**Implementation:** The checker scans tracked source files for narrowly-scoped patterns: prompt-in-argv, predictable tempdir output paths, `wait_with_output`, shell `sh -c` check execution, plaintext credentialed provider URL acceptance, silent unknown-option risk markers, fixed tempdir tests, large module budgets, and pipeline resume freshness heuristics.
+**Implementation:** The checker scans tracked source files for narrowly-scoped patterns: prompt-in-argv, predictable tempdir output paths, `wait_with_output`, shell `sh -c` check execution, plaintext credentialed provider URL acceptance, silent unknown-option risk markers, fixed tempdir tests, large module budgets, and pipeline resume freshness heuristics. It also optionally ingests bounded `changebot.tigerstyle-findings.v1`, `changebot.external-analysis.v1`, and external-analysis import report artifacts so non-local analyzer observations become ordinary baseline-enforced dogfood findings.
 
 ### 2. Black-box CLI UX smoke
 

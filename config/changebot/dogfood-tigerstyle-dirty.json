@@ -1,0 +1,22 @@
+{
+  "schema_version": "changebot.tigerstyle-findings.v1",
+  "command": "tigerstyle-radar",
+  "finding_count": 1,
+  "findings": [
+    {
+      "finding_id": "dogfood-tigerstyle-1",
+      "lint": "no_unwrap",
+      "group": "Safety",
+      "severity": "Error",
+      "file_path": "src/lib.rs",
+      "line": 7,
+      "column": 1,
+      "message": "avoid unwrap",
+      "suggestion": "use ?",
+      "fixability": "MachineApplicable",
+      "principle": "Handle All Errors",
+      "crate_name": "changebot",
+      "rank_score": 1200
+    }
+  ]
+}

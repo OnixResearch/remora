@@ -1,0 +1,44 @@
+{
+  "schema_version": "changebot.external-analysis.v1",
+  "artifact_id": "dogfood-external-dirty",
+  "provenance": {
+    "tool_kind": "VericoderMvp",
+    "tool_version": "fixture",
+    "invocation_id": "dogfood-dirty",
+    "backend_id": "fixture",
+    "profile_id": "dogfood",
+    "capabilities": ["ReadOnlyAnalysis", "StaticAnalysis"]
+  },
+  "source_artifacts": [],
+  "observations": [
+    {
+      "observation_id": "obs-1",
+      "kind": "QualityFinding",
+      "span": {
+        "repository_id": "changebot",
+        "file_path": "src/lib.rs",
+        "start_line": 9,
+        "end_line": 9,
+        "selected_text_digest": "sha256:dogfood"
+      },
+      "evidence_refs": [],
+      "confidence_ppm": 900000,
+      "reason_code": "quality-finding",
+      "summary": "external analyzer saw risky unwrap",
+      "bounded_snippet": null
+    }
+  ],
+  "diagnostics": [
+    {
+      "severity": "Warning",
+      "reason_code": "fixture-diagnostic",
+      "message": "external analyzer diagnostic surfaced",
+      "evidence_ref": null
+    }
+  ],
+  "no_mutation": {
+    "status": "Verified",
+    "evidence_refs": [],
+    "reason_code": null
+  }
+}

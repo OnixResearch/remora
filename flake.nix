@@ -49,9 +49,21 @@
             python ${self}/scripts/check-dogfood-review-gaps.py \
               --root ${self} \
               --baseline config/changebot/dogfood-review-baseline.json \
+              --tigerstyle-findings config/changebot/dogfood-tigerstyle-clean.json \
+              --external-analysis-artifact config/changebot/dogfood-external-clean.json \
               --output dogfood-review-report.json
+            if python ${self}/scripts/check-dogfood-review-gaps.py \
+              --root ${self} \
+              --baseline config/changebot/dogfood-review-baseline.json \
+              --no-cli-ux \
+              --tigerstyle-findings config/changebot/dogfood-tigerstyle-dirty.json \
+              --external-analysis-artifact config/changebot/dogfood-external-dirty.json \
+              --output dogfood-review-negative-report.json; then
+              echo "expected dirty external analyzer dogfood fixture to fail" >&2
+              exit 1
+            fi
             mkdir -p $out
-            cp dogfood-review-report.json $out/
+            cp dogfood-review-report.json dogfood-review-negative-report.json $out/
           '';
         };
         devShells.default = pkgs.mkShell {

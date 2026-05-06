@@ -36,6 +36,26 @@
     "cli-process-ux-gap": {
       "max_count": 0,
       "severity": "medium"
+    },
+    "external-tigerstyle-finding": {
+      "max_count": 0,
+      "severity": "high"
+    },
+    "external-analysis-observation": {
+      "max_count": 0,
+      "severity": "medium"
+    },
+    "external-analysis-diagnostic": {
+      "max_count": 0,
+      "severity": "medium"
+    },
+    "external-analyzer-input-invalid": {
+      "max_count": 0,
+      "severity": "high"
+    },
+    "external-analyzer-input-truncated": {
+      "max_count": 0,
+      "severity": "medium"
     }
   }
 }
