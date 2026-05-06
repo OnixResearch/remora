@@ -19,6 +19,7 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR/operator-state" "$OUT_DIR/schedule-state"
 
 SAMPLE_JSON="$OUT_DIR/operator-stint-input.json"
+SCHEDULE_CONFIG_SOURCE=${SCHEDULE_CONFIG_SOURCE:-$ROOT/config/changebot/dogfood-review-schedule-config.json}
 SCHEDULE_CONFIG_JSON="$OUT_DIR/review-schedule-config.json"
 SAMPLE_REPORT="$OUT_DIR/operator-stint-sample-report.json"
 STINT_REPORT="$OUT_DIR/operator-stint-report.json"
@@ -43,89 +44,8 @@ STATUS_JSON="$OUT_DIR/review-schedule-status.json"
   --state-dir "$OUT_DIR/operator-state" \
   --dry-run \
   >"$STINT_REPORT"
+cp "$SCHEDULE_CONFIG_SOURCE" "$SCHEDULE_CONFIG_JSON"
 
-python - "$SCHEDULE_CONFIG_JSON" <<'PY'
-import json
-import sys
-
-config_path = sys.argv[1]
-bounds = {
-    "max_repositories": 16,
-    "max_manifests": 64,
-    "max_candidates": 128,
-    "max_update_batch_size": 4,
-    "max_retry_attempts": 2,
-    "max_repair_attempts": 1,
-    "max_release_note_context_bytes": 65536,
-    "max_generated_diff_bytes": 524288,
-    "max_review_files": 64,
-    "max_review_hunks": 256,
-    "max_review_lines": 4096,
-    "max_review_comments": 32,
-    "max_ci_log_context_bytes": 65536,
-    "max_queued_change_requests": 16,
-}
-full_review_forge = {
-    "draft_change_requests": True,
-    "labels": True,
-    "reviewers": True,
-    "status_checks": True,
-    "comments": True,
-    "inline_review_comments": True,
-    "review_submission": True,
-    "auto_merge": True,
-    "patch_series": False,
-}
-github = {
-    "api_base_url": "https://api.github.com",
-    "owner": "local",
-    "repository": "changebot",
-    "base_branch": "main",
-    "head_branch": "changebot/dogfood",
-    "token_env": "CHANGEBOT_GITHUB_TOKEN_NOT_SET",
-    "max_response_bytes": 16384,
-}
-config = {
-    "bounds": bounds,
-    "update_policy": {
-        "publication_mode": "DraftChangeRequest",
-        "require_hermes_for_major": True,
-        "isolate_security_updates": True,
-        "required_checks": [{"command": "cargo check --workspace --all-targets"}],
-    },
-    "forge_capabilities": full_review_forge,
-    "publication": {"enabled": False, "provider": None, "forgejo": None, "github": None},
-    "reasoning": {"cli": "hermes", "binary": "hermes"},
-    "review": {
-        "tone": "concise, evidence-backed, forge-neutral",
-        "min_confidence_to_comment": 80,
-        "escalate_on_low_confidence": True,
-    },
-    "grouping": {"separate_security_updates": True, "max_updates_per_change_request": 4},
-    "schedule": {
-        "enabled": True,
-        "max_runs_per_invocation": 1,
-        "retention_run_count": 2,
-        "summary_fail_on": [],
-        "repositories": [
-            {
-                "provider": "GitHub",
-                "forgejo": None,
-                "github": github,
-                "reasoning": None,
-                "summary_fail_on": [],
-                "discover_open_change_requests": False,
-                "discovery_base_branch": None,
-                "discovery_limit": 0,
-                "change_requests": ["dogfood-1"],
-            }
-        ],
-    },
-}
-with open(config_path, "w", encoding="utf-8") as fh:
-    json.dump(config, fh, indent=2, sort_keys=True)
-    fh.write("\n")
-PY
 
 "$CHANGEBOT_BIN" review-schedule \
   --config "$SCHEDULE_CONFIG_JSON" \

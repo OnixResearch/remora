@@ -1,0 +1,87 @@
+{
+  "bounds": {
+    "max_candidates": 128,
+    "max_ci_log_context_bytes": 65536,
+    "max_generated_diff_bytes": 524288,
+    "max_manifests": 64,
+    "max_queued_change_requests": 16,
+    "max_release_note_context_bytes": 65536,
+    "max_repair_attempts": 1,
+    "max_repositories": 16,
+    "max_retry_attempts": 2,
+    "max_review_comments": 32,
+    "max_review_files": 64,
+    "max_review_hunks": 256,
+    "max_review_lines": 4096,
+    "max_update_batch_size": 4
+  },
+  "forge_capabilities": {
+    "auto_merge": true,
+    "comments": true,
+    "draft_change_requests": true,
+    "inline_review_comments": true,
+    "labels": true,
+    "patch_series": false,
+    "review_submission": true,
+    "reviewers": true,
+    "status_checks": true
+  },
+  "grouping": {
+    "max_updates_per_change_request": 4,
+    "separate_security_updates": true
+  },
+  "publication": {
+    "enabled": false,
+    "forgejo": null,
+    "github": null,
+    "provider": null
+  },
+  "reasoning": {
+    "binary": "hermes",
+    "cli": "hermes"
+  },
+  "review": {
+    "escalate_on_low_confidence": true,
+    "min_confidence_to_comment": 80,
+    "tone": "concise, evidence-backed, forge-neutral"
+  },
+  "schedule": {
+    "enabled": true,
+    "max_runs_per_invocation": 1,
+    "repositories": [
+      {
+        "change_requests": [
+          "dogfood-1"
+        ],
+        "discover_open_change_requests": false,
+        "discovery_base_branch": null,
+        "discovery_limit": 0,
+        "forgejo": null,
+        "github": {
+          "api_base_url": "https://api.github.com",
+          "base_branch": "main",
+          "head_branch": "changebot/dogfood",
+          "max_response_bytes": 16384,
+          "owner": "local",
+          "repository": "changebot",
+          "token_env": "CHANGEBOT_GITHUB_TOKEN_NOT_SET"
+        },
+        "provider": "GitHub",
+        "reasoning": null,
+        "summary_fail_on": []
+      }
+    ],
+    "retention_run_count": 2,
+    "summary_fail_on": []
+  },
+  "update_policy": {
+    "isolate_security_updates": true,
+    "publication_mode": "DraftChangeRequest",
+    "require_hermes_for_major": true,
+    "required_checks": [
+      {
+        "command": "cargo check --workspace --all-targets"
+      }
+    ]
+  }
+}
