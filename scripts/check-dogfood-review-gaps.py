@@ -102,7 +102,9 @@ def collect_findings(root: Path, include_cli_ux: bool) -> list[Finding]:
     add_regex(findings, root, "crates/changebot-std/src/reasoning.rs", "reasoning-predictable-temp-output", "high", r"std::env::temp_dir\(\)", "reasoning output capture uses predictable temp directory paths")
     add_regex(findings, root, "crates/changebot-std/src/commands.rs", "command-wait-with-output", "high", r"\.wait_with_output\(\)", "command output is captured before enforcing configured output caps")
     add_regex(findings, root, "crates/changebot-std/src/commands.rs", "run-checks-shell-c", "high", r"args:\s*vec!\[\"-c\"\.to_owned\(\),\s*command\.to_owned\(\)\]", "RunChecks converts check strings into sh -c execution", production_only=True)
-    add_regex(findings, root, "src/cli.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"https://\"\) \|\| config\.api_base_url\.starts_with\(\"http://\"\)", "credentialed provider API base URL accepts plaintext HTTP")
+    add_regex(findings, root, "src/cli.rs", "credentialed-http-allowed", "medium", r"api_base_url\.starts_with\(\"http://\"\)|http:// or https://", "credentialed provider API base URL accepts plaintext HTTP")
+    add_regex(findings, root, "crates/changebot-std/src/forgejo.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed Forgejo API base URL accepts plaintext HTTP")
+    add_regex(findings, root, "crates/changebot-std/src/github.rs", "credentialed-http-allowed", "medium", r"starts_with\(\"http://\"\)|http:// or https://", "credentialed GitHub API base URL accepts plaintext HTTP")
 
     cli_lines = count_lines(root / "src/cli.rs")
     if cli_lines > 5000:

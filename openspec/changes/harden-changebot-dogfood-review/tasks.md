@@ -6,6 +6,7 @@
 - [x] Lower dogfood baseline counts for reasoning argv/tempfile risks by moving prompts to stdin and removing predictable temp capture files.
 - [x] Add follow-up remediation slices that lower baseline counts for command-output execution risks.
 - [x] Lower dogfood baseline count for pipeline resume freshness by checking report artifacts against stage input artifacts as well as configs.
+- [x] Lower dogfood baseline count for credentialed plaintext HTTP transport by requiring HTTPS provider API base URLs.
 - [ ] Add external-analysis/Tiger Style rule ingestion so dogfood can consume non-local analyzer findings.
 
 ## Phase 2: Verification

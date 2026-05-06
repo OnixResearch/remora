@@ -18,7 +18,7 @@
       "severity": "high"
     },
     "credentialed-http-allowed": {
-      "max_count": 1,
+      "max_count": 0,
       "severity": "medium"
     },
     "cli-god-module-budget": {

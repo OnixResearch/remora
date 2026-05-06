@@ -8227,11 +8227,10 @@ fn validate_provider_publication_config(
     config: &ForgejoPublicationConfig,
 ) -> Result<()> {
     validate_non_empty_cli(api_base_url_field(field_prefix), &config.api_base_url)?;
-    if !(config.api_base_url.starts_with("https://") || config.api_base_url.starts_with("http://"))
-    {
+    if !config.api_base_url.starts_with("https://") {
         return invalid_policy(
             api_base_url_field(field_prefix),
-            "API base URL must start with http:// or https://",
+            "API base URL must start with https://",
         );
     }
     if config.api_base_url.contains('?') || config.api_base_url.contains('#') {
@@ -13484,6 +13483,75 @@ mod tests {
         };
 
         validate_operator_config(&config)
+    }
+
+    #[test]
+    fn config_rejects_plaintext_http_publication_api_base_url() -> Result<()> {
+        let mut config = sample_operator_config();
+        config.publication = ProviderPublicationPolicy {
+            enabled: true,
+            provider: Some(ProviderKind::Forgejo),
+            forgejo: Some(ForgejoPublicationConfig {
+                api_base_url: "http://forge.example".to_owned(),
+                owner: "acme".to_owned(),
+                repository: "project".to_owned(),
+                base_branch: "main".to_owned(),
+                head_branch: "changebot/update".to_owned(),
+                token_env: "CHANGEBOT_FORGEJO_TOKEN".to_owned(),
+                max_response_bytes: 16384,
+            }),
+            github: None,
+        };
+
+        let error = validate_operator_config(&config).err().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "expected plaintext provider API URL to fail".to_owned(),
+            }
+        })?;
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.forgejo.api_base_url",
+                reason: "API base URL must start with https://".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn config_rejects_plaintext_http_scheduled_provider_api_base_url() -> Result<()> {
+        let mut config = sample_schedule_config();
+        let repository = config.schedule.repositories.first_mut().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_schedule",
+                reason: "missing scheduled repository".to_owned(),
+            }
+        })?;
+        let github =
+            repository
+                .github
+                .as_mut()
+                .ok_or_else(|| changebot_core::Error::InvalidPolicy {
+                    field: "test_schedule.github",
+                    reason: "missing scheduled GitHub config".to_owned(),
+                })?;
+        github.api_base_url = "http://api.github.example".to_owned();
+
+        let error = validate_operator_config(&config).err().ok_or_else(|| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_config",
+                reason: "expected plaintext scheduled provider API URL to fail".to_owned(),
+            }
+        })?;
+        assert_eq!(
+            error,
+            changebot_core::Error::InvalidPolicy {
+                field: "publication.github.api_base_url",
+                reason: "API base URL must start with https://".to_owned(),
+            }
+        );
+        Ok(())
     }
 
     #[test]

@@ -677,8 +677,8 @@ fn validate_api_base_url(value: &str) -> Result<()> {
             "must be non-empty without surrounding whitespace",
         );
     }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return invalid_policy("github.api_base_url", "must start with http:// or https://");
+    if !trimmed.starts_with("https://") {
+        return invalid_policy("github.api_base_url", "must start with https://");
     }
     if trimmed.contains('?') || trimmed.contains('#') {
         return invalid_policy("github.api_base_url", "must not include query or fragment");
@@ -1582,6 +1582,25 @@ mod tests {
             Error::InvalidPolicy {
                 field: "github.owner",
                 reason: "must be a single URL path segment".to_owned(),
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn github_config_rejects_plaintext_http_api_base_url() -> core::result::Result<(), String> {
+        let mut config = config();
+        config.api_base_url = "http://api.github.example".to_owned();
+
+        let error = config
+            .validate()
+            .err()
+            .ok_or_else(|| "expected plaintext API URL to fail".to_owned())?;
+        assert_eq!(
+            error,
+            Error::InvalidPolicy {
+                field: "github.api_base_url",
+                reason: "must start with https://".to_owned(),
             }
         );
         Ok(())
