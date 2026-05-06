@@ -5,7 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
     BranchName, BudgetDecision, ChangeRequestDraft, CheckCommand, CodeReviewInput, CodeReviewPlan,
-    DelegationReceipt, DirtyState, Effect, ExternalAnalysisArtifact, ExternalAnalysisBounds,
+    DelegationReceipt, DirtyState, DisposableForgeLaneConfig, DisposableForgeLaneEvidence,
+    DisposableForgeLaneMode, DisposableForgeLaneReadinessReport, DisposableForgeLaneStatus, Effect,
+    ExternalAnalysisArtifact, ExternalAnalysisBounds,
     ExtractionCandidate, ExtractionExclusionReason, ExtractionRadarBounds, ExtractionRadarReport,
     ForgeCapabilities, ForgeKind, HermesRequest, OperatorBounds, OperatorStint,
     ParentVerificationStatus, PlanningInput, PostRunReviewSummary, PublicationMode,
@@ -93,6 +95,35 @@ struct PublishReport {
     provider: ProviderKind,
     repository: RepositoryRef,
     publication: PreparedPublicationReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DisposableForgeDogfoodReport {
+    command: String,
+    mode: String,
+    status: String,
+    state_dir: String,
+    provider_readiness_path: String,
+    final_status_path: String,
+    publication_result_path: Option<String>,
+    publication_block_path: Option<String>,
+    readiness: DisposableForgeLaneReadinessReport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DisposableForgeReceipt {
+    command: String,
+    status: String,
+    detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DisposableForgeFinalStatus {
+    command: String,
+    mode: String,
+    status: String,
+    block_reasons: Vec<String>,
+    receipts: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1253,6 +1284,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "plan" => run_plan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
+        "disposable-forge-dogfood" => run_disposable_forge_dogfood(rest_args(args)?),
         "orchestrate" => run_orchestrate(rest_args(args)?),
         "review-fetch" => run_review_fetch(rest_args(args)?),
         "review-orchestrate" => run_review_orchestrate(rest_args(args)?),
@@ -1501,6 +1533,187 @@ fn validate_publish_mode(is_dry_run: bool, should_execute: bool) -> Result<()> {
         return invalid_policy(
             "publish_mode",
             "publish requires exactly one of --dry-run or --execute",
+        );
+    }
+    Ok(())
+}
+
+fn run_disposable_forge_dogfood(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let is_dry_run = options.has_flag("--dry-run");
+    let should_execute = options.has_flag("--execute");
+    validate_publish_mode(is_dry_run, should_execute)?;
+    let lane_config_path = require_path(&options, "--lane-config")?;
+    let operator_config_path = require_path(&options, "--config")?;
+    let execution_report_path = require_path(&options, "--execution-report")?;
+    let state_dir = require_path(&options, "--state-dir")?;
+    fs::create_dir_all(&state_dir).map_err(|error| changebot_core::Error::InvalidPolicy {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+
+    let mut lane_config: DisposableForgeLaneConfig = read_json_file(&lane_config_path)?;
+    lane_config.mode = if should_execute {
+        DisposableForgeLaneMode::Execute
+    } else {
+        DisposableForgeLaneMode::DryRun
+    };
+    let operator_config: OperatorConfig = read_json_file(&operator_config_path)?;
+    validate_operator_config(&operator_config)?;
+    let apply_report: ApplyReport = read_json_file(&execution_report_path)?;
+    let execution_report = apply_report.execution_report.as_ref().ok_or_else(|| {
+        changebot_core::Error::InvalidPolicy {
+            field: "disposable_forge.execution_report",
+            reason: "disposable forge dogfood requires apply execution_report evidence".to_owned(),
+        }
+    })?;
+
+    validate_disposable_lane_matches_publication(&lane_config, &operator_config)?;
+    let publication_ready = validate_provider_publication_readiness(
+        operator_config.publication.provider.ok_or(changebot_core::Error::InvalidPolicy {
+            field: "publication.provider",
+            reason: "enabled publication requires a provider".to_owned(),
+        })?,
+        require_provider_config(&operator_config.publication, operator_config.publication.provider.ok_or(changebot_core::Error::InvalidPolicy {
+            field: "publication.provider",
+            reason: "enabled publication requires a provider".to_owned(),
+        })?)?,
+        execution_report,
+    )
+    .is_ok();
+    let evidence = DisposableForgeLaneEvidence {
+        clean_worktree: execution_report.preflight.status == changebot_std::PreflightStatus::Ready,
+        pushed_ref: execution_report
+            .prepared_commit
+            .as_ref()
+            .and_then(|commit| commit.pushed_ref.as_ref())
+            .is_some(),
+        bounded_checks: execution_report
+            .results
+            .iter()
+            .all(|result| result.result.status == changebot_std::CommandExecutionStatus::Succeeded),
+        publication_ready,
+        provider_mutation_allowed: should_execute && options.has_flag("--allow-provider-mutation"),
+    };
+    let readiness = changebot_core::validate_disposable_forge_lane_readiness(&lane_config, &evidence)?;
+
+    let input_config_path = state_dir.join("input-config.json");
+    let git_preparation_path = state_dir.join("git-preparation.json");
+    let pushed_ref_path = state_dir.join("pushed-ref.json");
+    let checks_path = state_dir.join("checks.json");
+    let provider_readiness_path = state_dir.join("provider-readiness.json");
+    let final_status_path = state_dir.join("final-status.json");
+    let publication_result_path = state_dir.join("publication-result.json");
+    let publication_block_path = state_dir.join("publication-block.json");
+
+    write_json_file(&input_config_path, &lane_config)?;
+    write_json_file(
+        &git_preparation_path,
+        &DisposableForgeReceipt {
+            command: "disposable-forge-dogfood".to_owned(),
+            status: if evidence.clean_worktree { "ready" } else { "blocked" }.to_owned(),
+            detail: "clean worktree preflight evidence".to_owned(),
+        },
+    )?;
+    write_json_file(
+        &pushed_ref_path,
+        &DisposableForgeReceipt {
+            command: "disposable-forge-dogfood".to_owned(),
+            status: if evidence.pushed_ref { "ready" } else { "blocked" }.to_owned(),
+            detail: "prepared commit pushed-ref evidence".to_owned(),
+        },
+    )?;
+    write_json_file(
+        &checks_path,
+        &DisposableForgeReceipt {
+            command: "disposable-forge-dogfood".to_owned(),
+            status: if evidence.bounded_checks { "ready" } else { "blocked" }.to_owned(),
+            detail: "bounded command/check result evidence".to_owned(),
+        },
+    )?;
+    write_json_file(&provider_readiness_path, &readiness)?;
+
+    let mut receipts = BTreeMap::new();
+    receipts.insert("input_config".to_owned(), input_config_path.display().to_string());
+    receipts.insert("git_preparation".to_owned(), git_preparation_path.display().to_string());
+    receipts.insert("pushed_ref".to_owned(), pushed_ref_path.display().to_string());
+    receipts.insert("checks".to_owned(), checks_path.display().to_string());
+    receipts.insert(
+        "provider_readiness".to_owned(),
+        provider_readiness_path.display().to_string(),
+    );
+
+    let mut publication_result = None;
+    let mut publication_block = None;
+    if readiness.status == DisposableForgeLaneStatus::Ready {
+        let publish_report = publish_from_apply_report(&apply_report, &operator_config, is_dry_run)?;
+        write_json_file(&publication_result_path, &publish_report)?;
+        receipts.insert(
+            "publication_result".to_owned(),
+            publication_result_path.display().to_string(),
+        );
+        publication_result = Some(publication_result_path.display().to_string());
+    } else {
+        write_json_file(
+            &publication_block_path,
+            &DisposableForgeReceipt {
+                command: "disposable-forge-dogfood".to_owned(),
+                status: "blocked".to_owned(),
+                detail: readiness.block_reasons.join(","),
+            },
+        )?;
+        receipts.insert(
+            "publication_block".to_owned(),
+            publication_block_path.display().to_string(),
+        );
+        publication_block = Some(publication_block_path.display().to_string());
+    }
+
+    let status = if readiness.status == DisposableForgeLaneStatus::Ready {
+        "ready"
+    } else {
+        "blocked"
+    };
+    write_json_file(
+        &final_status_path,
+        &DisposableForgeFinalStatus {
+            command: "disposable-forge-dogfood".to_owned(),
+            mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
+            status: status.to_owned(),
+            block_reasons: readiness.block_reasons.clone(),
+            receipts,
+        },
+    )?;
+
+    to_json(&DisposableForgeDogfoodReport {
+        command: "disposable-forge-dogfood".to_owned(),
+        mode: if is_dry_run { "dry-run" } else { "execute" }.to_owned(),
+        status: status.to_owned(),
+        state_dir: state_dir.display().to_string(),
+        provider_readiness_path: provider_readiness_path.display().to_string(),
+        final_status_path: final_status_path.display().to_string(),
+        publication_result_path: publication_result,
+        publication_block_path: publication_block,
+        readiness,
+    })
+}
+
+fn validate_disposable_lane_matches_publication(
+    lane_config: &DisposableForgeLaneConfig,
+    operator_config: &OperatorConfig,
+) -> Result<()> {
+    let provider = require_enabled_publication(&operator_config.publication)?;
+    let provider_config = require_provider_config(&operator_config.publication, provider)?;
+    if forge_kind_for_provider(provider) != lane_config.provider
+        || provider_config.api_base_url != lane_config.api_base_url
+        || provider_config.owner != lane_config.owner
+        || provider_config.repository != lane_config.repository
+        || provider_config.base_branch != lane_config.base_branch
+        || provider_config.head_branch != lane_config.head_branch
+    {
+        return invalid_policy(
+            "disposable_forge.publication",
+            "lane config must match enabled provider publication config exactly",
         );
     }
     Ok(())

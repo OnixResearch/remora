@@ -98,6 +98,14 @@
             mkdir -p $out
             cp -R "$OUT_DIR"/. $out/
           '';
+          disposable-forge-dogfood-lane = pkgs.runCommand "changebot-disposable-forge-dogfood-lane" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/disposable-forge-dogfood-lane
+            bash ${self}/scripts/check-disposable-forge-dogfood-lane.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
+          '';
         };
         devShells.default = pkgs.mkShell {
           packages = with pkgs; [

@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+pub mod disposable_forge;
 pub mod domain;
 pub mod effect;
 pub mod error;
@@ -14,6 +15,7 @@ pub mod radar_correlation;
 pub mod review;
 pub mod tigerstyle_quality;
 
+pub use disposable_forge::*;
 pub use domain::*;
 pub use effect::*;
 pub use error::{Error, Result};

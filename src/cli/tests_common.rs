@@ -339,6 +339,34 @@
         config
     }
 
+    fn disposable_publication_config() -> OperatorConfig {
+        let mut config = sample_enabled_publication_config();
+        config.publication.forgejo = Some(ForgejoPublicationConfig {
+            api_base_url: "https://forge.example".to_owned(),
+            owner: "changebot-dogfood".to_owned(),
+            repository: "changebot-disposable-fixture".to_owned(),
+            base_branch: "main".to_owned(),
+            head_branch: "changebot/update".to_owned(),
+            token_env: "CHANGEBOT_FORGEJO_TOKEN_NOT_SET".to_owned(),
+            max_response_bytes: 16384,
+        });
+        config
+    }
+
+    fn disposable_lane_config(mode: DisposableForgeLaneMode) -> DisposableForgeLaneConfig {
+        DisposableForgeLaneConfig {
+            mode,
+            provider: ForgeKind::Forgejo,
+            api_base_url: "https://forge.example".to_owned(),
+            owner: "changebot-dogfood".to_owned(),
+            repository: "changebot-disposable-fixture".to_owned(),
+            base_branch: "main".to_owned(),
+            head_branch: "changebot/update".to_owned(),
+            allowed_api_base_urls: vec!["https://forge.example".to_owned()],
+            disposable_markers: vec!["disposable".to_owned(), "dogfood".to_owned()],
+        }
+    }
+
     fn successful_apply_report() -> ApplyReport {
         ApplyReport {
             command: "apply".to_owned(),
@@ -442,6 +470,85 @@
             }
         })?;
         Ok(path)
+    }
+
+    #[test]
+    fn disposable_forge_dogfood_dry_run_writes_receipts_without_token_lookup() -> Result<()> {
+        let config_path = write_temp_json("disposable-operator.json", &disposable_publication_config())?;
+        let lane_path = write_temp_json(
+            "disposable-lane.json",
+            &disposable_lane_config(DisposableForgeLaneMode::DryRun),
+        )?;
+        let apply_path = write_temp_json("disposable-apply.json", &successful_apply_report())?;
+        let state_dir = test_temp_path("disposable-state");
+        let output = run_cli(&string_args(&[
+            "disposable-forge-dogfood",
+            "--dry-run",
+            "--lane-config",
+            &lane_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--execution-report",
+            &apply_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let report: DisposableForgeDogfoodReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.disposable_dogfood_report",
+                reason: error.to_string(),
+            }
+        })?;
+
+        assert_eq!(report.status, "ready");
+        assert_eq!(report.readiness.status, DisposableForgeLaneStatus::Ready);
+        assert!(report.publication_result_path.is_some());
+        assert!(state_dir.join("input-config.json").exists());
+        assert!(state_dir.join("git-preparation.json").exists());
+        assert!(state_dir.join("pushed-ref.json").exists());
+        assert!(state_dir.join("checks.json").exists());
+        assert!(state_dir.join("provider-readiness.json").exists());
+        assert!(state_dir.join("final-status.json").exists());
+        assert!(state_dir.join("publication-result.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn disposable_forge_dogfood_execute_blocks_without_mutation_flag() -> Result<()> {
+        let config_path = write_temp_json("disposable-operator-blocked.json", &disposable_publication_config())?;
+        let lane_path = write_temp_json(
+            "disposable-lane-blocked.json",
+            &disposable_lane_config(DisposableForgeLaneMode::Execute),
+        )?;
+        let apply_path = write_temp_json("disposable-apply-blocked.json", &successful_apply_report())?;
+        let state_dir = test_temp_path("disposable-state-blocked");
+        let output = run_cli(&string_args(&[
+            "disposable-forge-dogfood",
+            "--execute",
+            "--lane-config",
+            &lane_path.display().to_string(),
+            "--config",
+            &config_path.display().to_string(),
+            "--execution-report",
+            &apply_path.display().to_string(),
+            "--state-dir",
+            &state_dir.display().to_string(),
+        ]))?;
+        let report: DisposableForgeDogfoodReport = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.disposable_dogfood_blocked_report",
+                reason: error.to_string(),
+            }
+        })?;
+
+        assert_eq!(report.status, "blocked");
+        assert_eq!(report.readiness.status, DisposableForgeLaneStatus::Blocked);
+        assert!(report.readiness.block_reasons.contains(&
+            "provider-mutation-not-explicitly-allowed".to_owned()
+        ));
+        assert!(report.publication_block_path.is_some());
+        assert!(state_dir.join("publication-block.json").exists());
+        Ok(())
     }
 
     fn sample_schedule_config() -> OperatorConfig {

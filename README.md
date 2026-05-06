@@ -54,7 +54,13 @@ changebot orchestrate \
 The command writes fixed JSON artifact names in the explicit state directory:
 `plan.json`, `apply-report.json`, optional `scan-report.json`, optional
 `hermes-requests.json`, optional `hermes-report.json`, optional
-`publish-report.json`, and `orchestration-report.json`. Add `--hermes-dry-run`
+`publish-report.json`, and `orchestration-report.json`. A guarded disposable
+forge dogfood lane can consume an executed apply report and provider publication
+config, require disposable-target markers plus an allowlisted API base URL, and
+write per-stage readiness receipts before a dry-run or explicitly allowed live
+publication attempt; see
+[`docs/examples/disposable-forge-dogfood-lane.md`](docs/examples/disposable-forge-dogfood-lane.md)
+and `scripts/check-disposable-forge-dogfood-lane.sh`. Add `--hermes-dry-run`
 to validate extracted `AskHermes` requests during orchestration without invoking
 a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
 and persist validated typed responses before apply/publish artifacts. The
