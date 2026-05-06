@@ -2452,6 +2452,7 @@ fn run_pipeline_run(args: &[String]) -> Result<String> {
     let options = parse_options(args)?;
     let manifest_path = require_path(&options, "--manifest")?;
     let output_path = options.path_value("--output")?;
+    let junit_output_path = options.path_value("--junit-output")?;
     let resume = options.has_flag("--resume");
 
     match pipeline_run_report_from_manifest(&manifest_path, resume) {
@@ -2459,12 +2460,18 @@ fn run_pipeline_run(args: &[String]) -> Result<String> {
             if let Some(path) = &output_path {
                 write_json_file(path, &report)?;
             }
+            if let Some(path) = &junit_output_path {
+                write_pipeline_run_junit_file(path, &report)?;
+            }
             to_json(&report)
         }
         Err(boxed) => {
             let (error, report) = *boxed;
             if let (Some(path), Some(report)) = (&output_path, &report) {
                 write_json_file(path, report)?;
+            }
+            if let (Some(path), Some(report)) = (&junit_output_path, &report) {
+                write_pipeline_run_junit_file(path, report)?;
             }
             Err(error)
         }
@@ -2630,6 +2637,117 @@ fn pipeline_run_stage_report(
         diagnostic_count: bounded_u32(diagnostics.len()).unwrap_or(u32::MAX),
         diagnostics,
     }
+}
+
+fn write_pipeline_run_junit_file(path: &Path, report: &PipelineRunReport) -> Result<()> {
+    let content = pipeline_run_junit_xml(report);
+    write_bounded_text_file(path, "junit_output_file", &content)
+}
+
+fn pipeline_run_junit_xml(report: &PipelineRunReport) -> String {
+    let tests = report.stages.len();
+    let skipped = report
+        .stages
+        .iter()
+        .filter(|stage| stage.status == "skipped")
+        .count();
+    let failures = report
+        .stages
+        .iter()
+        .filter(|stage| stage.status != "ok" && stage.status != "skipped")
+        .count();
+    let mut xml = String::new();
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    xml.push_str(&format!(
+        "<testsuite name=\"changebot.pipeline.run\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" errors=\"0\">\n",
+        tests, failures, skipped
+    ));
+    xml.push_str("  <properties>\n");
+    xml.push_str(&format!(
+        "    <property name=\"command\" value=\"{}\"/>\n",
+        xml_escape_attr(&report.command)
+    ));
+    xml.push_str(&format!(
+        "    <property name=\"status\" value=\"{}\"/>\n",
+        xml_escape_attr(&report.status)
+    ));
+    xml.push_str(&format!(
+        "    <property name=\"manifest_path\" value=\"{}\"/>\n",
+        xml_escape_attr(&report.manifest_path)
+    ));
+    xml.push_str(&format!(
+        "    <property name=\"diagnostic_count\" value=\"{}\"/>\n",
+        report.diagnostic_count
+    ));
+    xml.push_str("  </properties>\n");
+    for stage in &report.stages {
+        xml.push_str(&format!(
+            "  <testcase classname=\"changebot.pipeline\" name=\"{}\" file=\"{}\">\n",
+            xml_escape_attr(&stage.kind),
+            xml_escape_attr(&stage.config_path)
+        ));
+        if stage.status == "skipped" {
+            xml.push_str(&format!(
+                "    <skipped message=\"{}\"/>\n",
+                xml_escape_attr("stage skipped by explicit resume")
+            ));
+        } else if stage.status != "ok" {
+            xml.push_str(&format!(
+                "    <failure message=\"{}\">{}</failure>\n",
+                xml_escape_attr(&stage.status),
+                xml_escape_text(&pipeline_run_stage_failure_text(stage))
+            ));
+        }
+        if let Some(report_path) = &stage.report_path {
+            xml.push_str(&format!(
+                "    <system-out>{}</system-out>\n",
+                xml_escape_text(report_path)
+            ));
+        }
+        xml.push_str("  </testcase>\n");
+    }
+    xml.push_str("</testsuite>\n");
+    xml
+}
+
+fn pipeline_run_stage_failure_text(stage: &PipelineRunStageReport) -> String {
+    if stage.diagnostics.is_empty() {
+        return format!("stage {} finished with status {}", stage.kind, stage.status);
+    }
+    stage
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            format!(
+                "{}:{}:{}:{}",
+                diagnostic.severity, diagnostic.field, diagnostic.code, diagnostic.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn xml_escape_attr(value: &str) -> String {
+    xml_escape(value)
+}
+
+fn xml_escape_text(value: &str) -> String {
+    xml_escape(value)
+}
+
+fn xml_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '\"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
 }
 
 fn pipeline_run_stage_state_dir(state_root: &Path, kind: ConfigLintKind) -> PathBuf {
@@ -7795,7 +7913,7 @@ fn invalid_policy<T>(field: &'static str, reason: impl Into<String>) -> Result<T
 }
 
 fn help_text() -> String {
-    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
+    "changebot commands:\n  scan --root <path> [--max-depth N] [--max-manifests N]\n  plan --input <plan-input.json> [--config <operator-config.json>]\n  apply --plan <plan.json> (--dry-run | --execute) [--root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>]\n  publish --execution-report <apply-output.json> --config <operator-config.json> (--dry-run | --execute)\n  orchestrate --plan-input <plan-input.json> --config <operator-config.json> --state-dir <dir> --root <path> (--dry-run | --execute) [--scan-root <path>] [--isolated-worktree <path>] [--base-ref <ref>] [--keep-worktree] [--push-remote <remote>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-fetch --config <operator-config.json> --change-request <id> [--output <review-input.json>] [--observed-at-unix-ms <ms>]\n  review-orchestrate --config <operator-config.json> --state-dir <dir> (--input <review-input.json> | --change-request <id>) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  extraction-radar --config <extraction-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar --config <tigerstyle-radar-config.json> --state-dir <dir> [--hermes-dry-run | --hermes-execute]\n  tigerstyle-radar sample --repository-root <path> [--fixture-path <tigerstyle-report.json>] [--profile <Smoke|BoundaryFirst|InventoryOnly|HardGate>] [--max-error-findings N] [--max-warning-findings N] [--fail-on-tool-failure] [--output <tigerstyle-radar-config.json>]\n  radar-correlate --config <radar-correlation-config.json> --state-dir <dir>\n  radar-correlate sample --extraction-candidates <extraction-candidates.json> --tigerstyle-findings <tigerstyle-findings.json> [--tigerstyle-repository-id <id>] [--external-analysis <artifact-or-report.json>] [--output <radar-correlation-config.json>]\n  radar-demo --output-dir <dir> [--run]\n  pipeline sample --output-dir <dir> [--run]\n  pipeline lint --manifest <pipeline-manifest.json> [--output <report.json>]\n  pipeline run --manifest <pipeline-manifest.json> [--output <report.json>] [--resume] [--junit-output <report.xml>]\n  external-analysis --config <external-analysis-config.json> --state-dir <dir>\n  external-analysis wrap-vericoder --trajectory <record.json> --trajectory-digest sha256:<digest> --repository-id <id> --output <artifact.json> [--selected-text-digest sha256:<digest>]\n  config lint --kind <extraction-radar|tigerstyle-radar|external-analysis|radar-correlate> --input <config.json> [--output <report.json>]\n  review-schedule --config <operator-config.json> --state-dir <dir> (--dry-run | --execute) [--observed-at-unix-ms <ms>] [--hermes-dry-run | --hermes-execute] [--publish-dry-run | --publish-execute]\n  review-schedule summarize --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review-schedule status --state-dir <dir> [--config <operator-config.json>] [--format json|text] [--fail-on <selector>[,<selector>...]]\n  review --input <review-input.json> (--dry-run | --hermes-dry-run | --hermes-execute | --publish-dry-run | --publish-execute) [--config <operator-config.json>]\n  hermes --request <hermes-request.json> [--config <operator-config.json>] (--dry-run | --execute) [--binary hermes|./clankers] [--cli hermes|clankers] [--model <model>] [--provider <provider>] [--toolsets <toolsets>]\n  config --input <operator-config.json>\n  report --plan <plan.json>"
         .to_owned()
 }
 
@@ -9243,6 +9361,7 @@ mod tests {
         ]))?;
         let manifest_path = write_pipeline_lint_test_manifest(&root)?;
         let report_path = root.join("configs/pipeline-run-report.json");
+        let junit_path = root.join("configs/pipeline-run-report.xml");
 
         let output = run_cli(&string_args(&[
             "pipeline",
@@ -9251,6 +9370,8 @@ mod tests {
             &manifest_path.display().to_string(),
             "--output",
             &report_path.display().to_string(),
+            "--junit-output",
+            &junit_path.display().to_string(),
         ]))?;
         let stdout_report: PipelineRunReport = serde_json::from_str(&output).map_err(|error| {
             changebot_core::Error::InvalidPolicy {
@@ -9294,6 +9415,17 @@ mod tests {
             root.join("state/radar/radar-correlation-report.json")
                 .is_file()
         );
+        let junit = fs::read_to_string(&junit_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_junit_read",
+                reason: error.to_string(),
+            }
+        })?;
+        assert!(junit.contains("<testsuite name=\"changebot.pipeline.run\" tests=\"4\" failures=\"0\" skipped=\"0\" errors=\"0\">"));
+        assert!(
+            junit.contains("<testcase classname=\"changebot.pipeline\" name=\"extraction-radar\"")
+        );
+        assert!(junit.contains("<property name=\"manifest_path\""));
         Ok(())
     }
 
@@ -9309,6 +9441,7 @@ mod tests {
         let manifest_path = write_pipeline_lint_test_manifest(&root)?;
         let first_report_path = root.join("configs/pipeline-run-first.json");
         let resume_report_path = root.join("configs/pipeline-run-resume.json");
+        let resume_junit_path = root.join("configs/pipeline-run-resume.xml");
 
         let first_output = run_cli(&string_args(&[
             "pipeline",
@@ -9335,6 +9468,8 @@ mod tests {
             &manifest_path.display().to_string(),
             "--output",
             &resume_report_path.display().to_string(),
+            "--junit-output",
+            &resume_junit_path.display().to_string(),
             "--resume",
         ]))?;
         let resume_report: PipelineRunReport =
@@ -9359,6 +9494,14 @@ mod tests {
                 .iter()
                 .all(|stage| stage.report_path.is_some())
         );
+        let resume_junit = fs::read_to_string(&resume_junit_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_resume_junit_read",
+                reason: error.to_string(),
+            }
+        })?;
+        assert!(resume_junit.contains("tests=\"4\" failures=\"0\" skipped=\"4\""));
+        assert_eq!(resume_junit.matches("<skipped message=").count(), 4);
 
         let plain_output = run_cli(&string_args(&[
             "pipeline",
@@ -9513,6 +9656,7 @@ mod tests {
         })?;
         let manifest_path = write_pipeline_lint_test_manifest(&root)?;
         let report_path = root.join("configs/pipeline-run-lint-failure.json");
+        let junit_path = root.join("configs/pipeline-run-lint-failure.xml");
 
         let run_result = run_cli(&string_args(&[
             "pipeline",
@@ -9521,6 +9665,8 @@ mod tests {
             &manifest_path.display().to_string(),
             "--output",
             &report_path.display().to_string(),
+            "--junit-output",
+            &junit_path.display().to_string(),
         ]));
         let Err(error) = run_result else {
             return invalid_policy(
@@ -9541,6 +9687,14 @@ mod tests {
                     reason: "expected lint failure stage".to_owned(),
                 })?;
         assert_eq!(first_stage.status, "lint-error");
+        let junit = fs::read_to_string(&junit_path).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.pipeline_run_lint_failure_junit_read",
+                reason: error.to_string(),
+            }
+        })?;
+        assert!(junit.contains("tests=\"1\" failures=\"1\" skipped=\"0\""));
+        assert!(junit.contains("<failure message=\"lint-error\""));
         assert!(
             !root
                 .join("state/extraction/extraction-report.json")

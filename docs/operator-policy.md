@@ -304,7 +304,7 @@ scripts/check-nickel-pipeline-configs.sh
 That script typechecks `config/changebot/pipeline-default.ncl`, exports a
 manifest plus the four stage configs, runs `changebot pipeline run --manifest`
 to lint each stage immediately before execution and write one bounded run
-receipt, reruns `changebot pipeline run --resume` to verify deterministic report
+receipt plus optional JUnit XML export, reruns `changebot pipeline run --resume` to verify deterministic report
 artifacts are skipped only after report-shape and config-freshness validation, with structured `skipped_stage_count` evidence, runs
 `changebot pipeline lint --manifest` for one aggregate post-run
 report, and asserts negative Nickel fixtures fail for stale policy keys, bad
@@ -318,7 +318,8 @@ Operators can run or lint existing/tuned pipeline configs:
 
 ```bash
 changebot pipeline run --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \
-  --output /var/lib/changebot/pipeline/project-set/pipeline-run-report.json
+  --output /var/lib/changebot/pipeline/project-set/pipeline-run-report.json \
+  --junit-output /var/lib/changebot/pipeline/project-set/pipeline-run-report.xml
 changebot pipeline run --resume --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \
   --output /var/lib/changebot/pipeline/project-set/pipeline-run-resume-report.json
 changebot pipeline lint --manifest /var/lib/changebot/pipeline/project-set/pipeline-manifest.json \

@@ -22,7 +22,7 @@ nickel export "$PIPELINE" --field configs.external_analysis -o "$ROOT/configs/ex
 nickel export "$PIPELINE" --field configs.radar_correlate -o "$ROOT/configs/radar-correlate.json"
 
 echo "[run] execute Nickel-exported manifest with lint-before-stage receipts"
-cargo run -p changebot --quiet -- pipeline run --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-run-report.json" >/dev/null
+cargo run -p changebot --quiet -- pipeline run --manifest "$ROOT/configs/pipeline-manifest.json" --output "$ROOT/configs/pipeline-run-report.json" --junit-output "$ROOT/configs/pipeline-run-report.xml" >/dev/null
 python - "$ROOT" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -37,6 +37,9 @@ assert [stage["kind"] for stage in report["stages"]] == [
 for stage in report["stages"]:
     assert stage["status"] == "ok", stage
     assert stage["report_path"], stage
+junit = (root / "configs" / "pipeline-run-report.xml").read_text()
+assert '<testsuite name="changebot.pipeline.run" tests="4" failures="0" skipped="0" errors="0">' in junit, junit
+assert '<testcase classname="changebot.pipeline" name="extraction-radar"' in junit, junit
 PY
 
 echo "[run] resume skips completed Nickel-exported stages"
