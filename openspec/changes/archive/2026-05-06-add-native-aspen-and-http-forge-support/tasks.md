@@ -25,4 +25,4 @@
 ## Phase 5: Verification and Archive
 
 - [x] [serial] Run focused Rust tests, provider smoke/config-lint checks, strict OpenSpec validation, and `git diff --check`.
-- [ ] [serial] Archive the change after all implementation tasks are complete and validate touched canonical specs.
+- [x] [serial] Archive the change after all implementation tasks are complete and validate touched canonical specs.

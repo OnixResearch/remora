@@ -55,3 +55,15 @@ Results:
 - Regression coverage passed for HTTP providers rejecting Aspen mapping requirements, preserving GitHub/Forgejo/Gitea as HTTP-native providers.
 - Pipeline resume/report handling remains exhaustive for the new lint kind.
 - Workspace check, clippy, strict OpenSpec validation, and whitespace checks passed.
+
+Archive verification on 2026-05-06:
+
+```bash
+openspec archive add-native-aspen-and-http-forge-support --yes
+openspec validate --specs --strict
+```
+
+Results:
+- Canonical `forge-integration` spec updated.
+- Archived change moved to `openspec/changes/archive/2026-05-06-add-native-aspen-and-http-forge-support`.
+- Strict canonical spec validation passed for 5 specs.
