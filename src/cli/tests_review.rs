@@ -1968,6 +1968,37 @@
     }
 
     #[test]
+    fn scan_discovers_nix_flake_manifest() -> Result<()> {
+        let root = test_temp_path("changebot-cli-scan-nix");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_dir",
+            reason: error.to_string(),
+        })?;
+        fs::write(root.join("flake.nix"), "{}\n").map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test_file",
+                reason: error.to_string(),
+            }
+        })?;
+        fs::write(
+            root.join("flake.lock"),
+            r#"{"nodes":{"root":{},"nixpkgs":{"locked":{"rev":"0123456789abcdef0123456789abcdef01234567"}}},"root":"root","version":7}"#,
+        )
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "test_file",
+            reason: error.to_string(),
+        })?;
+        let args = string_args(&["scan", "--root", &root.display().to_string()]);
+        let output = run_cli(&args)?;
+        let _ = fs::remove_dir_all(&root);
+        assert!(output.contains("flake.nix"));
+        assert!(output.contains("nixpkgs"));
+        assert!(output.contains("Nix"));
+        Ok(())
+    }
+
+    #[test]
     fn plan_rejects_missing_input() {
         let error = run_cli(&string_args(&["plan"]));
         assert!(error.is_err());

@@ -1022,6 +1022,7 @@ pub fn preflight_isolated_git_worktree(
     let mut command_count = 0u32;
     let mut mutating_command_count = 0u32;
     let mut has_cargo_command = false;
+    let mut has_nix_command = false;
     let mut has_deferred_effect = false;
     for effect_plan in effect_plans {
         if effect_plan.deferred_reason.is_some() {
@@ -1043,6 +1044,9 @@ pub fn preflight_isolated_git_worktree(
             }
             if command.program == "cargo" {
                 has_cargo_command = true;
+            }
+            if command.program == "nix" {
+                has_nix_command = true;
             }
         }
     }
@@ -1069,6 +1073,9 @@ pub fn preflight_isolated_git_worktree(
     push_command_available_check(&mut checks, "git_available", "git");
     if has_cargo_command {
         push_command_available_check(&mut checks, "cargo_available", "cargo");
+    }
+    if has_nix_command {
+        push_command_available_check(&mut checks, "nix_available", "nix");
     }
     push_git_repository_check(&mut checks, root);
     push_ref_resolves_check(&mut checks, root, &isolation.base_ref);
@@ -1105,6 +1112,7 @@ pub fn preflight_executable_effects(
     let mut command_count = 0u32;
     let mut mutating_command_count = 0u32;
     let mut has_cargo_command = false;
+    let mut has_nix_command = false;
     let mut has_deferred_effect = false;
     for effect_plan in effect_plans {
         if effect_plan.deferred_reason.is_some() {
@@ -1127,6 +1135,9 @@ pub fn preflight_executable_effects(
             if command.program == "cargo" {
                 has_cargo_command = true;
             }
+            if command.program == "nix" {
+                has_nix_command = true;
+            }
         }
     }
 
@@ -1134,6 +1145,9 @@ pub fn preflight_executable_effects(
     push_command_available_check(&mut checks, "git_available", "git");
     if has_cargo_command {
         push_command_available_check(&mut checks, "cargo_available", "cargo");
+    }
+    if has_nix_command {
+        push_command_available_check(&mut checks, "nix_available", "nix");
     }
     push_git_repository_check(&mut checks, root);
     if mutating_command_count > 0 {
@@ -1311,7 +1325,7 @@ fn plan_update_branch(
         mutates_workspace: true,
     });
     for update in updates {
-        commands.push(cargo_update_command(root, update)?);
+        commands.push(package_update_command(root, update)?);
     }
     commands.push(ExecutableCommand {
         program: "git".to_owned(),
@@ -1330,13 +1344,19 @@ fn plan_update_branch(
     })
 }
 
-fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
-    if update.ecosystem != Ecosystem::Cargo {
-        return Err(Error::InvalidPolicy {
+fn package_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
+    match update.ecosystem {
+        Ecosystem::Cargo => cargo_update_command(root, update),
+        Ecosystem::Nix => nix_flake_update_command(root, update),
+        _ => Err(Error::InvalidPolicy {
             field: "update.ecosystem",
-            reason: "only Cargo update commands are executable in this shell slice".to_owned(),
-        });
+            reason: "only Cargo and Nix update commands are executable in this shell slice"
+                .to_owned(),
+        }),
     }
+}
+
+fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
     validate_non_empty("dependency.name", &update.dependency.value)?;
     validate_non_empty("target_version", &update.target_version.value)?;
     let manifest_path = safe_relative_path(root, &update.manifest_path)?;
@@ -1356,6 +1376,34 @@ fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<Executa
             "update Cargo dependency `{}` to `{}`",
             update.dependency.value, update.target_version.value
         ),
+        mutates_workspace: true,
+    })
+}
+
+fn nix_flake_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
+    validate_non_empty("dependency.name", &update.dependency.value)?;
+    let manifest_path = safe_relative_path(root, &update.manifest_path)?;
+    if manifest_path.file_name().and_then(|name| name.to_str()) != Some("flake.nix") {
+        return Err(Error::InvalidPolicy {
+            field: "update.manifest_path",
+            reason: "Nix update commands require a flake.nix manifest path".to_owned(),
+        });
+    }
+    let flake_directory = manifest_path.parent().ok_or_else(|| Error::InvalidPolicy {
+        field: "update.manifest_path",
+        reason: "Nix flake manifest path must have a parent directory".to_owned(),
+    })?;
+    Ok(ExecutableCommand {
+        program: "nix".to_owned(),
+        args: vec![
+            "flake".to_owned(),
+            "update".to_owned(),
+            update.dependency.value.clone(),
+            "--flake".to_owned(),
+            flake_directory.to_string_lossy().into_owned(),
+        ],
+        working_directory: root.to_string_lossy().into_owned(),
+        description: format!("update Nix flake input `{}`", update.dependency.value),
         mutates_workspace: true,
     })
 }
@@ -1827,12 +1875,51 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_cargo_update_for_executable_branch() -> std::result::Result<(), String> {
-        let root = create_test_directory("rejects_non_cargo_update_for_executable_branch")?;
+    fn plans_executable_nix_flake_update_branch_commands() -> std::result::Result<(), String> {
+        let root = create_test_directory("plans_executable_nix_flake_update_branch_commands")?;
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "changebot/nixpkgs".to_owned(),
+            updates: vec![sample_nix_update()],
+        }];
+
+        let plans = plan_executable_effects(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        let Some(plan) = plans.first() else {
+            return Err("missing executable plan".to_owned());
+        };
+        assert_eq!(plan.commands.len(), 3);
+        let Some(update_command) = plan.commands.get(1) else {
+            return Err("missing nix update command".to_owned());
+        };
+        assert_eq!(update_command.program, "nix");
+        assert_eq!(
+            update_command.args,
+            vec![
+                "flake",
+                "update",
+                "nixpkgs",
+                "--flake",
+                &root.to_string_lossy()
+            ]
+        );
+        assert!(update_command.mutates_workspace);
+
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unsupported_update_for_executable_branch() -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_unsupported_update_for_executable_branch")?;
         let mut update = sample_cargo_update();
         update.ecosystem = Ecosystem::Npm;
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "changebot/not-cargo".to_owned(),
+            branch_name: "changebot/not-supported".to_owned(),
             updates: vec![update],
         }];
 
@@ -2838,6 +2925,24 @@ mod tests {
             },
             target_version: VersionText {
                 value: "1.0.1".to_owned(),
+            },
+            update_kind: UpdateKind::Patch,
+            risk: RiskLevel::Low,
+        }
+    }
+
+    fn sample_nix_update() -> UpdateCandidate {
+        UpdateCandidate {
+            dependency: DependencyName {
+                value: "nixpkgs".to_owned(),
+            },
+            ecosystem: Ecosystem::Nix,
+            manifest_path: "flake.nix".to_owned(),
+            current_version: VersionText {
+                value: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            },
+            target_version: VersionText {
+                value: "89abcdef0123456789abcdef0123456789abcdef".to_owned(),
             },
             update_kind: UpdateKind::Patch,
             risk: RiskLevel::Low,

@@ -2440,12 +2440,19 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
 
     let mut stages = Vec::with_capacity(4);
     let scan_report_path = if let Some(scan_root) = options.path_value("--scan-root")? {
-        let limits = CargoDiscoveryLimits {
+        let cargo_limits = CargoDiscoveryLimits {
             max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
             max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
         };
-        let discovery = CargoManifestDiscovery::new(scan_root.clone(), limits)?;
-        let manifests = discovery.discover()?;
+        let nix_limits = NixFlakeDiscoveryLimits {
+            max_depth: cargo_limits.max_depth,
+            max_manifests: cargo_limits.max_manifests,
+        };
+        let cargo_discovery = CargoManifestDiscovery::new(scan_root.clone(), cargo_limits)?;
+        let nix_discovery = NixFlakeDiscovery::new(scan_root.clone(), nix_limits)?;
+        let mut manifests = cargo_discovery.discover()?;
+        manifests.extend(nix_discovery.discover()?);
+        manifests.sort_by(|left, right| left.manifest_path.cmp(&right.manifest_path));
         let report = ScanReport {
             command: "scan".to_owned(),
             root: scan_root.display().to_string(),

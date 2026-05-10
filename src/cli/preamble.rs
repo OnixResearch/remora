@@ -29,7 +29,8 @@ use changebot_std::github::{
 };
 use changebot_std::{
     CargoDiscoveryLimits, CargoManifestDiscovery, ChangeRequestResult, CommandExecutionPlan,
-    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits,
+    CommandExecutionReport, CommandRunnerLimits, ExecutablePlanLimits, NixFlakeDiscovery,
+    NixFlakeDiscoveryLimits,
     ExternalAnalysisAdapterDescriptor, ExternalAnalysisArtifactSource,
     ExternalAnalysisArtifactsConfig, ExternalAnalysisArtifactsReport, ExternalAnalysisCount,
     ForgeClient, ForgejoAdapterConfig, ForgejoForgeClient, ForgejoTokenSource, GitPushRequest,
@@ -1336,12 +1337,19 @@ fn run_scan(args: &[String]) -> Result<String> {
     let root = options
         .path_value("--root")?
         .unwrap_or_else(|| PathBuf::from("."));
-    let limits = CargoDiscoveryLimits {
+    let cargo_limits = CargoDiscoveryLimits {
         max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
         max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
     };
-    let discovery = CargoManifestDiscovery::new(root.clone(), limits)?;
-    let manifests = discovery.discover()?;
+    let nix_limits = NixFlakeDiscoveryLimits {
+        max_depth: cargo_limits.max_depth,
+        max_manifests: cargo_limits.max_manifests,
+    };
+    let cargo_discovery = CargoManifestDiscovery::new(root.clone(), cargo_limits)?;
+    let nix_discovery = NixFlakeDiscovery::new(root.clone(), nix_limits)?;
+    let mut manifests = cargo_discovery.discover()?;
+    manifests.extend(nix_discovery.discover()?);
+    manifests.sort_by(|left, right| left.manifest_path.cmp(&right.manifest_path));
     let manifest_count = bounded_u32(manifests.len())?;
     let report = ScanReport {
         command: "scan".to_owned(),
