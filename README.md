@@ -468,8 +468,10 @@ the same selectors to report `health=alert` and to fail closed when selectors ma
 route without parsing human error text. Copyable cron/systemd operator sequences and a token-free dry-run sample config
 with stable artifact paths and failure behavior live in
 `docs/examples/review-schedule-cron.md`,
-`docs/examples/review-schedule-systemd.md`, and
-`docs/examples/review-schedule-dry-run-config.json`.
+`docs/examples/review-schedule-systemd.md`,
+`docs/examples/review-schedule-dry-run-config.json`, and the Tile-specific
+Clankers observer example in
+`docs/examples/tile-clankers-review-schedule.md`.
 Per-repository discovery is disabled by default;
 when `discover_open_change_requests = true`, `--execute` fetches one bounded page
 of open CRs/PRs for the configured or overridden base branch using
