@@ -13,6 +13,7 @@ The config intentionally keeps:
 
 - `publication.enabled = false`
 - `reasoning.cli = "clankers"`
+- `reasoning.binary = "../clankers/target/debug/clankers"`
 - `schedule.repositories[0].github.owner = "brittonr"`
 - `schedule.repositories[0].github.repository = "tile"`
 - `schedule.repositories[0].discover_open_change_requests = true`
@@ -44,7 +45,7 @@ nix develop -c changebot review-schedule status \
 
 ## Production observer run
 
-Install or expose the `clankers` binary in the service environment and set `CHANGEBOT_GITHUB_TOKEN` to a read-only token with enough access to list/read Tile pull requests and checks. Then run:
+Install or build the adjacent Clankers checkout so `../clankers/target/debug/clankers` exists from `/home/brittonr/git/changebot`, and set `CHANGEBOT_GITHUB_TOKEN` to a read-only token with enough access to list/read Tile pull requests and checks. Then run:
 
 ```bash
 CONFIG_PATH=/etc/changebot/tile-clankers-review-schedule-config.json

@@ -24,7 +24,7 @@ let TileClankersReportOnly = {
   },
   reasoning = {
     cli | Exactly "clankers" "reasoning.cli=clankers",
-    binary | Exactly "clankers" "reasoning.binary=clankers",
+    binary | Exactly "../clankers/target/debug/clankers" "reasoning.binary=../clankers/target/debug/clankers",
     ..
   },
   schedule = {
@@ -62,7 +62,7 @@ let TileClankersReportOnly = {
       },
       reasoning | {
         cli | Exactly "clankers" "repository.reasoning.cli=clankers",
-        binary | Exactly "clankers" "repository.reasoning.binary=clankers",
+        binary | Exactly "../clankers/target/debug/clankers" "repository.reasoning.binary=../clankers/target/debug/clankers",
         ..
       },
       ..
@@ -116,7 +116,7 @@ in
   },
   reasoning = {
     cli = "clankers",
-    binary = "clankers",
+    binary = "../clankers/target/debug/clankers",
     model = null,
     provider = null,
     toolsets = "terminal,file",
@@ -158,7 +158,7 @@ in
         },
         reasoning = {
           cli = "clankers",
-          binary = "clankers",
+          binary = "../clankers/target/debug/clankers",
           model = null,
           provider = null,
           toolsets = "terminal,file",
