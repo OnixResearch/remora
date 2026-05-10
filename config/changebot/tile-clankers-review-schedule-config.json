@@ -41,8 +41,8 @@
         "cli": "clankers",
         "max_stderr_bytes": 16384,
         "max_stdout_bytes": 65536,
-        "model": null,
-        "provider": null,
+        "model": "openai/gpt-4o",
+        "provider": "openai",
         "timeout_secs": 600,
         "toolsets": "terminal,file"
     },
@@ -76,8 +76,8 @@
                     "cli": "clankers",
                     "max_stderr_bytes": 16384,
                     "max_stdout_bytes": 65536,
-                    "model": null,
-                    "provider": null,
+                    "model": "openai/gpt-4o",
+                    "provider": "openai",
                     "timeout_secs": 600,
                     "toolsets": "terminal,file"
                 },

@@ -14,6 +14,8 @@ The config intentionally keeps:
 - `publication.enabled = false`
 - `reasoning.cli = "clankers"`
 - `reasoning.binary = "../clankers/target/debug/clankers"`
+- `reasoning.model = "openai/gpt-4o"`
+- `reasoning.provider = "openai"`
 - `schedule.repositories[0].github.owner = "brittonr"`
 - `schedule.repositories[0].github.repository = "tile"`
 - `schedule.repositories[0].discover_open_change_requests = true`
@@ -45,7 +47,7 @@ nix develop -c changebot review-schedule status \
 
 ## Production observer run
 
-Install or build the adjacent Clankers checkout so `../clankers/target/debug/clankers` exists from `/home/brittonr/git/changebot`, and set `CHANGEBOT_GITHUB_TOKEN` to a read-only token with enough access to list/read Tile pull requests and checks. Then run:
+Install or build the adjacent Clankers checkout so `../clankers/target/debug/clankers` exists from `/home/brittonr/git/changebot`, configure OpenAI credentials for Clankers (for example `OPENAI_API_KEY`, or provider-scoped Clankers auth) for `--provider openai --model openai/gpt-4o`, and set `CHANGEBOT_GITHUB_TOKEN` to a read-only token with enough access to list/read Tile pull requests and checks. Then run:
 
 ```bash
 CONFIG_PATH=/etc/changebot/tile-clankers-review-schedule-config.json
