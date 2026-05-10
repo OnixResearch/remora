@@ -48,7 +48,7 @@ impl ReasoningCliProfile {
             },
             Self::Clankers => ReasoningCommandTemplate {
                 name: "clankers",
-                prompt_prefix_args: vec![String::from("--print")],
+                prompt_prefix_args: vec![String::from("--stdin")],
                 prompt_suffix_args: vec![
                     String::from("--mode"),
                     String::from("plain"),
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                String::from("--print"),
+                String::from("--stdin"),
                 String::from("--mode"),
                 String::from("plain"),
                 String::from("--no-daemon"),
@@ -787,7 +787,7 @@ mod tests {
 
         assert_eq!(invocation.program, "./clankers");
         assert_eq!(invocation.stdin, "json only");
-        assert_eq!(invocation.args.first().map(String::as_str), Some("--print"));
+        assert_eq!(invocation.args.first().map(String::as_str), Some("--stdin"));
         assert!(invocation.args.iter().any(|arg| arg == "--no-daemon"));
         assert!(!invocation.args.iter().any(|arg| arg == "json only"));
         Ok(())
