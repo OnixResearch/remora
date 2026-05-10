@@ -37,7 +37,7 @@
         "provider": null
     },
     "reasoning": {
-        "binary": "../clankers/target/debug/clankers",
+        "binary": "scripts/clankers-from-hermes-env.sh",
         "cli": "clankers",
         "max_stderr_bytes": 16384,
         "max_stdout_bytes": 65536,
@@ -72,7 +72,7 @@
                 },
                 "provider": "GitHub",
                 "reasoning": {
-                    "binary": "../clankers/target/debug/clankers",
+                    "binary": "scripts/clankers-from-hermes-env.sh",
                     "cli": "clankers",
                     "max_stderr_bytes": 16384,
                     "max_stdout_bytes": 65536,

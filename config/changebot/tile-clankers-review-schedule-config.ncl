@@ -24,7 +24,7 @@ let TileClankersReportOnly = {
   },
   reasoning = {
     cli | Exactly "clankers" "reasoning.cli=clankers",
-    binary | Exactly "../clankers/target/debug/clankers" "reasoning.binary=../clankers/target/debug/clankers",
+    binary | Exactly "scripts/clankers-from-hermes-env.sh" "reasoning.binary=scripts/clankers-from-hermes-env.sh",
     model | Exactly "openai/gpt-4o" "reasoning.model=openai/gpt-4o",
     provider | Exactly "openai" "reasoning.provider=openai",
     ..
@@ -64,7 +64,7 @@ let TileClankersReportOnly = {
       },
       reasoning | {
         cli | Exactly "clankers" "repository.reasoning.cli=clankers",
-        binary | Exactly "../clankers/target/debug/clankers" "repository.reasoning.binary=../clankers/target/debug/clankers",
+        binary | Exactly "scripts/clankers-from-hermes-env.sh" "repository.reasoning.binary=scripts/clankers-from-hermes-env.sh",
         model | Exactly "openai/gpt-4o" "repository.reasoning.model=openai/gpt-4o",
         provider | Exactly "openai" "repository.reasoning.provider=openai",
         ..
@@ -120,7 +120,7 @@ in
   },
   reasoning = {
     cli = "clankers",
-    binary = "../clankers/target/debug/clankers",
+    binary = "scripts/clankers-from-hermes-env.sh",
     model = "openai/gpt-4o",
     provider = "openai",
     toolsets = "terminal,file",
@@ -162,7 +162,7 @@ in
         },
         reasoning = {
           cli = "clankers",
-          binary = "../clankers/target/debug/clankers",
+          binary = "scripts/clankers-from-hermes-env.sh",
           model = "openai/gpt-4o",
           provider = "openai",
           toolsets = "terminal,file",
