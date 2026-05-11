@@ -36,7 +36,7 @@ pub fn startup_message() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::String;
+    use alloc::string::{String, ToString};
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -710,6 +710,28 @@ mod tests {
             confidence: 90,
             suggested_remediation: Some(String::from("Extract a named helper function.")),
         }
+    }
+
+    #[test]
+    fn review_severity_accepts_lowercase_reasoning_output() -> Result<()> {
+        let finding: ReviewFinding = serde_json::from_str(
+            r#"{
+                "source":"HermesAssisted",
+                "severity":"blocking",
+                "category":"correctness",
+                "message":"example",
+                "file_path":null,
+                "line_range":null,
+                "confidence":90,
+                "suggested_remediation":null
+            }"#,
+        )
+        .map_err(|error| Error::InvalidPolicy {
+            field: "review_finding_json",
+            reason: error.to_string(),
+        })?;
+        assert_eq!(finding.severity, ReviewSeverity::Blocking);
+        Ok(())
     }
 
     fn check_failure(repair_attempts: u32) -> CheckFailureObservation {

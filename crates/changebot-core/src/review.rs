@@ -49,9 +49,13 @@ pub struct DiffFileObservation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewSeverity {
+    #[serde(alias = "info")]
     Info,
+    #[serde(alias = "suggestion")]
     Suggestion,
+    #[serde(alias = "warning")]
     Warning,
+    #[serde(alias = "blocking")]
     Blocking,
 }
 
