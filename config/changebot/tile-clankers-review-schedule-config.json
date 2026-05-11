@@ -37,12 +37,12 @@
         "provider": null
     },
     "reasoning": {
-        "binary": "scripts/clankers-from-hermes-env.sh",
+        "binary": "../clankers/target/debug/clankers",
         "cli": "clankers",
         "max_stderr_bytes": 16384,
         "max_stdout_bytes": 65536,
-        "model": "openai/gpt-4o",
-        "provider": "openai",
+        "model": "openai-codex/gpt-5.3-codex",
+        "provider": "openai-codex",
         "timeout_secs": 600,
         "toolsets": "terminal,file"
     },
@@ -72,12 +72,12 @@
                 },
                 "provider": "GitHub",
                 "reasoning": {
-                    "binary": "scripts/clankers-from-hermes-env.sh",
+                    "binary": "../clankers/target/debug/clankers",
                     "cli": "clankers",
                     "max_stderr_bytes": 16384,
                     "max_stdout_bytes": 65536,
-                    "model": "openai/gpt-4o",
-                    "provider": "openai",
+                    "model": "openai-codex/gpt-5.3-codex",
+                    "provider": "openai-codex",
                     "timeout_secs": 600,
                     "toolsets": "terminal,file"
                 },

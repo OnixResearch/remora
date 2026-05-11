@@ -24,9 +24,9 @@ let TileClankersReportOnly = {
   },
   reasoning = {
     cli | Exactly "clankers" "reasoning.cli=clankers",
-    binary | Exactly "scripts/clankers-from-hermes-env.sh" "reasoning.binary=scripts/clankers-from-hermes-env.sh",
-    model | Exactly "openai/gpt-4o" "reasoning.model=openai/gpt-4o",
-    provider | Exactly "openai" "reasoning.provider=openai",
+    binary | Exactly "../clankers/target/debug/clankers" "reasoning.binary=../clankers/target/debug/clankers",
+    model | Exactly "openai-codex/gpt-5.3-codex" "reasoning.model=openai-codex/gpt-5.3-codex",
+    provider | Exactly "openai-codex" "reasoning.provider=openai-codex",
     ..
   },
   schedule = {
@@ -64,9 +64,9 @@ let TileClankersReportOnly = {
       },
       reasoning | {
         cli | Exactly "clankers" "repository.reasoning.cli=clankers",
-        binary | Exactly "scripts/clankers-from-hermes-env.sh" "repository.reasoning.binary=scripts/clankers-from-hermes-env.sh",
-        model | Exactly "openai/gpt-4o" "repository.reasoning.model=openai/gpt-4o",
-        provider | Exactly "openai" "repository.reasoning.provider=openai",
+        binary | Exactly "../clankers/target/debug/clankers" "repository.reasoning.binary=../clankers/target/debug/clankers",
+        model | Exactly "openai-codex/gpt-5.3-codex" "repository.reasoning.model=openai-codex/gpt-5.3-codex",
+        provider | Exactly "openai-codex" "repository.reasoning.provider=openai-codex",
         ..
       },
       ..
@@ -120,9 +120,9 @@ in
   },
   reasoning = {
     cli = "clankers",
-    binary = "scripts/clankers-from-hermes-env.sh",
-    model = "openai/gpt-4o",
-    provider = "openai",
+    binary = "../clankers/target/debug/clankers",
+    model = "openai-codex/gpt-5.3-codex",
+    provider = "openai-codex",
     toolsets = "terminal,file",
     timeout_secs = 600,
     max_stdout_bytes = 65536,
@@ -162,9 +162,9 @@ in
         },
         reasoning = {
           cli = "clankers",
-          binary = "scripts/clankers-from-hermes-env.sh",
-          model = "openai/gpt-4o",
-          provider = "openai",
+          binary = "../clankers/target/debug/clankers",
+          model = "openai-codex/gpt-5.3-codex",
+          provider = "openai-codex",
           toolsets = "terminal,file",
           timeout_secs = 600,
           max_stdout_bytes = 65536,
