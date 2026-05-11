@@ -26,7 +26,7 @@ changebot-core = { path = "crates/changebot-core" }
 changebot-std = { path = "crates/changebot-std" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-snafu = "0.8"
+snafu = "0.9.0"
 
 [lints]
 workspace = true
