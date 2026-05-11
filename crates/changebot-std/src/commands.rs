@@ -402,7 +402,7 @@ fn prepare_isolated_git_commit(
     let subject = generated_commit_subject(plan)?;
     let root = Path::new(&isolation.worktree_root);
     validate_existing_root(root)?;
-    run_git_checked(root, &["add", "--all"], limits.max_stderr_bytes)?;
+    stage_summary_changed_files(root, &summary.changed_files, limits)?;
     run_git_checked(
         root,
         &[
@@ -604,6 +604,36 @@ fn prepared_artifact_branch(effect: &ExecutableEffectPlan) -> Result<Option<Stri
     };
     validate_non_empty("patch_series.branch_name", branch_name)?;
     Ok(Some(branch_name.to_owned()))
+}
+
+fn stage_summary_changed_files(
+    root: &Path,
+    changed_files: &[String],
+    limits: CommandRunnerLimits,
+) -> Result<()> {
+    validate_existing_root(root)?;
+    if changed_files.is_empty() {
+        return Ok(());
+    }
+    let output = Command::new("git")
+        .arg("add")
+        .arg("--")
+        .args(changed_files)
+        .current_dir(root)
+        .output()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "git.add",
+            reason: error.to_string(),
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(Error::InvalidPolicy {
+        field: "git.add",
+        reason: bounded_output_text(output.stderr, limits.max_stderr_bytes)?
+            .trim()
+            .to_owned(),
+    })
 }
 
 fn run_git_checked(root: &Path, args: &[&str], max_stderr_bytes: u32) -> Result<()> {
@@ -2782,7 +2812,7 @@ mod tests {
                     change_request_draft: None,
                 },
             ],
-            true,
+            false,
         );
 
         let report =
@@ -2804,6 +2834,31 @@ mod tests {
             "changebot: prepare patch series for changebot/local-review"
         );
         assert!(report.change_request_drafts.is_empty());
+        let committed_files = git_stdout(
+            &worktree_root,
+            &["show", "--name-only", "--format=", "HEAD"],
+        )?;
+        assert!(committed_files.lines().any(|file| file == "README.md"));
+        assert!(
+            !committed_files
+                .lines()
+                .any(|file| file == "changebot-local-review.patch"),
+            "patch-series artifact must not be committed into the update branch"
+        );
+        let worktree_status = git_stdout(&worktree_root, &["status", "--short"])?;
+        assert!(
+            worktree_status.contains("?? changebot-local-review.patch"),
+            "patch-series artifact should remain local/untracked"
+        );
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                &worktree_root.to_string_lossy(),
+            ],
+        )?;
         assert!(!worktree_root.exists());
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
