@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -39,10 +40,12 @@ impl CargoManifestDiscovery {
         let mut manifest_paths = Vec::new();
         collect_cargo_manifests(&self.root, 0, self.limits, &mut manifest_paths)?;
         manifest_paths.sort();
+        let workspace_dependencies = read_workspace_dependencies(&self.root)?;
 
         let mut observations = Vec::with_capacity(manifest_paths.len());
         for manifest_path in &manifest_paths {
-            let observation = parse_manifest_observation(&self.root, manifest_path)?;
+            let observation =
+                parse_manifest_observation(&self.root, manifest_path, &workspace_dependencies)?;
             observations.push(observation);
         }
 
@@ -154,7 +157,11 @@ fn is_cargo_manifest(path: &Path) -> bool {
         .is_some_and(|name| name == CARGO_MANIFEST_FILE)
 }
 
-fn parse_manifest_observation(root: &Path, manifest_path: &Path) -> Result<ManifestObservation> {
+fn parse_manifest_observation(
+    root: &Path,
+    manifest_path: &Path,
+    workspace_dependencies: &BTreeMap<String, String>,
+) -> Result<ManifestObservation> {
     let content = fs::read_to_string(manifest_path).map_err(|error| Error::InvalidPolicy {
         field: "cargo_manifest_read",
         reason: error.to_string(),
@@ -163,7 +170,12 @@ fn parse_manifest_observation(root: &Path, manifest_path: &Path) -> Result<Manif
     let manifest_path_text = relative_path_text(root, manifest_path);
     let mut diagnostics = Vec::new();
     let dependencies = match content.parse::<DocumentMut>() {
-        Ok(document) => collect_dependencies(&document, &manifest_path_text, &mut diagnostics),
+        Ok(document) => collect_dependencies(
+            &document,
+            &manifest_path_text,
+            workspace_dependencies,
+            &mut diagnostics,
+        ),
         Err(error) => {
             diagnostics.push(ManifestDiagnostic {
                 manifest_path: manifest_path_text.clone(),
@@ -185,35 +197,68 @@ fn parse_manifest_observation(root: &Path, manifest_path: &Path) -> Result<Manif
 fn collect_dependencies(
     document: &DocumentMut,
     manifest_path: &str,
+    workspace_dependencies: &BTreeMap<String, String>,
     diagnostics: &mut Vec<ManifestDiagnostic>,
 ) -> Vec<DependencyDeclaration> {
     let mut dependencies = Vec::new();
+    collect_workspace_dependency_table(document, manifest_path, diagnostics, &mut dependencies);
     collect_dependency_table(
         document.get("dependencies"),
         manifest_path,
+        workspace_dependencies,
         diagnostics,
         &mut dependencies,
     );
     collect_dependency_table(
         document.get("dev-dependencies"),
         manifest_path,
+        workspace_dependencies,
         diagnostics,
         &mut dependencies,
     );
     collect_dependency_table(
         document.get("build-dependencies"),
         manifest_path,
+        workspace_dependencies,
         diagnostics,
         &mut dependencies,
     );
 
-    dependencies.sort_by(|left, right| left.name.value.cmp(&right.name.value));
+    dependencies.sort_by(|left, right| {
+        left.name
+            .value
+            .cmp(&right.name.value)
+            .then(left.current_version.value.cmp(&right.current_version.value))
+    });
+    dependencies.dedup_by(|left, right| {
+        left.name.value == right.name.value
+            && left.current_version.value == right.current_version.value
+    });
     dependencies
+}
+
+fn collect_workspace_dependency_table(
+    document: &DocumentMut,
+    manifest_path: &str,
+    diagnostics: &mut Vec<ManifestDiagnostic>,
+    dependencies: &mut Vec<DependencyDeclaration>,
+) {
+    let Some(workspace_table) = document.get("workspace").and_then(Item::as_table_like) else {
+        return;
+    };
+    collect_dependency_table(
+        workspace_table.get("dependencies"),
+        manifest_path,
+        &BTreeMap::new(),
+        diagnostics,
+        dependencies,
+    );
 }
 
 fn collect_dependency_table(
     table_item: Option<&Item>,
     manifest_path: &str,
+    workspace_dependencies: &BTreeMap<String, String>,
     diagnostics: &mut Vec<ManifestDiagnostic>,
     dependencies: &mut Vec<DependencyDeclaration>,
 ) {
@@ -222,7 +267,7 @@ fn collect_dependency_table(
     };
 
     for (name, item) in table.iter() {
-        match dependency_version_text(item) {
+        match dependency_version_text(item, name, workspace_dependencies) {
             Some(version) => dependencies.push(DependencyDeclaration {
                 name: DependencyName {
                     value: name.to_owned(),
@@ -237,14 +282,50 @@ fn collect_dependency_table(
     }
 }
 
-fn dependency_version_text(item: &Item) -> Option<String> {
+fn dependency_version_text(
+    item: &Item,
+    name: &str,
+    workspace_dependencies: &BTreeMap<String, String>,
+) -> Option<String> {
     if let Some(version) = item.as_str() {
         return Some(version.to_owned());
     }
 
     let table = item.as_table_like()?;
-    let version = table.get("version")?.as_str()?;
-    Some(version.to_owned())
+    if table
+        .get("workspace")
+        .and_then(Item::as_bool)
+        .unwrap_or(false)
+    {
+        return workspace_dependencies.get(name).cloned();
+    }
+    table.get("version")?.as_str().map(str::to_owned)
+}
+
+fn read_workspace_dependencies(root: &Path) -> Result<BTreeMap<String, String>> {
+    let root_manifest = root.join(CARGO_MANIFEST_FILE);
+    if !root_manifest.is_file() {
+        return Ok(BTreeMap::new());
+    }
+    let content = fs::read_to_string(&root_manifest).map_err(|error| Error::InvalidPolicy {
+        field: "cargo_workspace_manifest_read",
+        reason: error.to_string(),
+    })?;
+    let Ok(document) = content.parse::<DocumentMut>() else {
+        return Ok(BTreeMap::new());
+    };
+    let mut dependencies = Vec::new();
+    let mut diagnostics = Vec::new();
+    collect_workspace_dependency_table(
+        &document,
+        CARGO_MANIFEST_FILE,
+        &mut diagnostics,
+        &mut dependencies,
+    );
+    Ok(dependencies
+        .into_iter()
+        .map(|dependency| (dependency.name.value, dependency.current_version.value))
+        .collect())
 }
 
 fn lockfile_path(root: &Path, manifest_path: &Path) -> Option<String> {
@@ -290,6 +371,10 @@ serde = "1"
 toml_edit = { version = "0.22", default-features = false }
 local-only = { path = "../local-only" }
 
+[workspace.dependencies]
+snafu = "0.9"
+workspace-local = { path = "../workspace-local" }
+
 [dev-dependencies]
 proptest = "1"
 "#,
@@ -308,7 +393,7 @@ proptest = "1"
         assert_eq!(observation.ecosystem, Ecosystem::Cargo);
         assert_eq!(observation.manifest_path, CARGO_MANIFEST_FILE);
         assert_eq!(observation.lockfile_path.as_deref(), Some(CARGO_LOCK_FILE));
-        assert_eq!(observation.dependencies.len(), 3);
+        assert_eq!(observation.dependencies.len(), 4);
         assert!(
             observation
                 .dependencies
@@ -317,10 +402,65 @@ proptest = "1"
         );
         assert!(
             observation
+                .dependencies
+                .iter()
+                .any(|dependency| dependency.name.value == "snafu"
+                    && dependency.current_version.value == "0.9")
+        );
+        assert!(
+            observation
                 .diagnostics
                 .iter()
                 .any(|diagnostic| diagnostic.message.contains("local-only"))
         );
+
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_inherited_dependencies_use_root_versions() -> std::result::Result<(), String> {
+        let root = create_test_directory("workspace_inherited_dependencies_use_root_versions")?;
+        fs::create_dir_all(root.join("crates/member")).map_err(|error| error.to_string())?;
+        fs::write(
+            root.join(CARGO_MANIFEST_FILE),
+            r#"
+[workspace]
+members = ["crates/member"]
+
+[workspace.dependencies]
+snafu = "0.9"
+"#,
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(
+            root.join("crates/member").join(CARGO_MANIFEST_FILE),
+            r#"
+[package]
+name = "member"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+snafu = { workspace = true }
+"#,
+        )
+        .map_err(|error| error.to_string())?;
+
+        let discovery = CargoManifestDiscovery::new(root.clone(), CargoDiscoveryLimits::standard())
+            .map_err(|error| error.to_string())?;
+        let observations = discovery.discover().map_err(|error| error.to_string())?;
+        let Some(member) = observations
+            .iter()
+            .find(|observation| observation.manifest_path == "crates/member/Cargo.toml")
+        else {
+            return Err("missing member observation".to_owned());
+        };
+
+        assert!(member.dependencies.iter().any(|dependency| {
+            dependency.name.value == "snafu" && dependency.current_version.value == "0.9"
+        }));
+        assert!(member.diagnostics.is_empty());
 
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())

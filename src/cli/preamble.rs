@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use changebot_core::{
@@ -13,11 +14,11 @@ use changebot_core::{
     ParentVerificationStatus, PlanningInput, PostRunReviewSummary, PublicationMode,
     RadarCorrelationBounds, RadarCorrelationOverlap, RadarCorrelationPolicy,
     RadarCorrelationReport, ReceiptStatus, RepositoryRef, Result, ReviewCommentDraft,
-    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RunBounds,
+    ReviewInlineSide, ReviewPatchDraft, ReviewPolicy, ReviewSummaryDraft, RiskLevel, RunBounds,
     SideEffectKind, SideEffectReceipt, StintOutcome, TigerstyleAlertStatus, TigerstyleFinding,
     TigerstyleQualityReport, TigerstyleRadarBounds, TigerstyleRolloutProfile,
-    TigerstyleThresholdPolicy, UpdateCandidate, UpdatePolicy, VerifiedCommitReceipt,
-    plan_code_review_run, plan_update_run,
+    TigerstyleThresholdPolicy, UpdateCandidate, UpdateKind, UpdatePolicy, VerifiedCommitReceipt,
+    VersionText, plan_code_review_run, plan_update_run,
 };
 use changebot_std::aspen::{
     AspenAdapterConfig, AspenForgeClient, AspenPatchCreateRequest,
@@ -72,6 +73,8 @@ struct ScanReport {
     root: String,
     manifest_count: u32,
     manifests: Vec<changebot_core::ManifestObservation>,
+    update_candidate_count: u32,
+    update_candidates: Vec<UpdateCandidate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1341,6 +1344,7 @@ fn run_scan(args: &[String]) -> Result<String> {
         max_depth: options.u32_value("--max-depth")?.unwrap_or(12),
         max_manifests: options.u32_value("--max-manifests")?.unwrap_or(256),
     };
+    let max_update_candidates = options.u32_value("--max-update-candidates")?.unwrap_or(64);
     let nix_limits = NixFlakeDiscoveryLimits {
         max_depth: cargo_limits.max_depth,
         max_manifests: cargo_limits.max_manifests,
@@ -1351,13 +1355,203 @@ fn run_scan(args: &[String]) -> Result<String> {
     manifests.extend(nix_discovery.discover()?);
     manifests.sort_by(|left, right| left.manifest_path.cmp(&right.manifest_path));
     let manifest_count = bounded_u32(manifests.len())?;
+    let update_candidates = if options.has_flag("--cargo-update-candidates") {
+        discover_cargo_update_candidates(&root, &manifests, max_update_candidates)?
+    } else {
+        Vec::new()
+    };
+    let update_candidate_count = bounded_u32(update_candidates.len())?;
     let report = ScanReport {
         command: "scan".to_owned(),
         root: root.display().to_string(),
         manifest_count,
         manifests,
+        update_candidate_count,
+        update_candidates,
     };
     to_json(&report)
+}
+
+fn discover_cargo_update_candidates(
+    root: &Path,
+    manifests: &[changebot_core::ManifestObservation],
+    max_update_candidates: u32,
+) -> Result<Vec<UpdateCandidate>> {
+    if max_update_candidates == 0 {
+        return Err(changebot_core::Error::InvalidBound {
+            field: "max_update_candidates",
+        });
+    }
+    let dependency_names = cargo_dependency_names(manifests, max_update_candidates)?;
+    let mut latest_versions = BTreeMap::new();
+    for dependency_name in dependency_names {
+        let latest_version = cargo_info_latest_version(root, &dependency_name)?;
+        latest_versions.insert(dependency_name, latest_version);
+    }
+    cargo_update_candidates_from_latest_versions(manifests, &latest_versions, max_update_candidates)
+}
+
+fn cargo_dependency_names(
+    manifests: &[changebot_core::ManifestObservation],
+    max_update_candidates: u32,
+) -> Result<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for manifest in manifests
+        .iter()
+        .filter(|manifest| manifest.ecosystem == changebot_core::Ecosystem::Cargo)
+    {
+        for dependency in &manifest.dependencies {
+            names.insert(dependency.name.value.clone());
+            if bounded_u32(names.len())? > max_update_candidates {
+                return Err(changebot_core::Error::BoundExceeded {
+                    field: "cargo_update_candidate_dependency_count",
+                    actual: bounded_u32(names.len())?,
+                    max: max_update_candidates,
+                });
+            }
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+fn cargo_update_candidates_from_latest_versions(
+    manifests: &[changebot_core::ManifestObservation],
+    latest_versions: &BTreeMap<String, String>,
+    max_update_candidates: u32,
+) -> Result<Vec<UpdateCandidate>> {
+    let mut candidates = Vec::new();
+    for manifest in manifests
+        .iter()
+        .filter(|manifest| manifest.ecosystem == changebot_core::Ecosystem::Cargo)
+    {
+        for dependency in &manifest.dependencies {
+            let Some(target_version) = latest_versions.get(&dependency.name.value) else {
+                continue;
+            };
+            let Some(update_kind) = classify_version_update(
+                &dependency.current_version.value,
+                target_version,
+            ) else {
+                continue;
+            };
+            if matches!(update_kind, UpdateKind::Unknown) {
+                continue;
+            }
+            candidates.push(UpdateCandidate {
+                dependency: dependency.name.clone(),
+                ecosystem: changebot_core::Ecosystem::Cargo,
+                manifest_path: manifest.manifest_path.clone(),
+                current_version: dependency.current_version.clone(),
+                target_version: VersionText {
+                    value: target_version.clone(),
+                },
+                update_kind,
+                risk: cargo_update_risk(update_kind),
+            });
+            if bounded_u32(candidates.len())? > max_update_candidates {
+                return Err(changebot_core::Error::BoundExceeded {
+                    field: "cargo_update_candidate_count",
+                    actual: bounded_u32(candidates.len())?,
+                    max: max_update_candidates,
+                });
+            }
+        }
+    }
+    candidates.sort_by(|left, right| {
+        left.dependency
+            .value
+            .cmp(&right.dependency.value)
+            .then(left.manifest_path.cmp(&right.manifest_path))
+    });
+    Ok(candidates)
+}
+
+fn cargo_info_latest_version(root: &Path, dependency_name: &str) -> Result<String> {
+    let output = Command::new("cargo")
+        .arg("info")
+        .arg(dependency_name)
+        .arg("--quiet")
+        .current_dir(root)
+        .output()
+        .map_err(|error| changebot_core::Error::InvalidPolicy {
+            field: "cargo.info.spawn",
+            reason: error.to_string(),
+        })?;
+    if !output.status.success() {
+        return Err(changebot_core::Error::InvalidPolicy {
+            field: "cargo.info",
+            reason: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    parse_cargo_info_latest_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_cargo_info_latest_version(output: &str) -> Result<String> {
+    for line in output.lines() {
+        let Some(version) = line.trim().strip_prefix("version:") else {
+            continue;
+        };
+        let version = version.trim();
+        if let Some(latest) = version
+            .split("(latest ")
+            .nth(1)
+            .and_then(|value| value.strip_suffix(')'))
+        {
+            let latest = latest.trim();
+            if !latest.is_empty() {
+                return Ok(latest.to_owned());
+            }
+        }
+        if !version.is_empty() {
+            return Ok(version
+                .split_whitespace()
+                .next()
+                .unwrap_or(version)
+                .to_owned());
+        }
+    }
+    Err(changebot_core::Error::InvalidPolicy {
+        field: "cargo.info.version",
+        reason: "cargo info output did not include a version line".to_owned(),
+    })
+}
+
+fn classify_version_update(current: &str, target: &str) -> Option<UpdateKind> {
+    let current = parse_version_triplet(current)?;
+    let target = parse_version_triplet(target)?;
+    if target <= current {
+        return None;
+    }
+    if target.0 > current.0 || (current.0 == 0 && target.1 > current.1) {
+        Some(UpdateKind::Major)
+    } else if target.1 > current.1 {
+        Some(UpdateKind::Minor)
+    } else if target.2 > current.2 {
+        Some(UpdateKind::Patch)
+    } else {
+        Some(UpdateKind::Unknown)
+    }
+}
+
+fn cargo_update_risk(update_kind: UpdateKind) -> RiskLevel {
+    match update_kind {
+        UpdateKind::Patch => RiskLevel::Low,
+        UpdateKind::Minor => RiskLevel::Medium,
+        UpdateKind::Major => RiskLevel::High,
+        UpdateKind::Security | UpdateKind::Unknown => RiskLevel::Unknown,
+    }
+}
+
+fn parse_version_triplet(value: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = value.trim_start_matches(['^', '~', '=', '>', '<', ' ']);
+    let version = trimmed
+        .split(|character: char| !(character.is_ascii_digit() || character == '.'))
+        .find(|part| !part.is_empty())?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
 }
 
 fn run_plan(args: &[String]) -> Result<String> {

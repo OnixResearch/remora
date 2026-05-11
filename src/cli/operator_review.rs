@@ -2458,6 +2458,8 @@ fn run_orchestrate(args: &[String]) -> Result<String> {
             root: scan_root.display().to_string(),
             manifest_count: bounded_u32(manifests.len())?,
             manifests,
+            update_candidate_count: 0,
+            update_candidates: Vec::new(),
         };
         let path = state_dir.join("scan-report.json");
         write_json_file(&path, &report)?;

@@ -1968,6 +1968,96 @@
     }
 
     #[test]
+    fn cargo_scan_candidate_aggregation_classifies_latest_versions() -> Result<()> {
+        let manifests = vec![changebot_core::ManifestObservation {
+            ecosystem: Ecosystem::Cargo,
+            manifest_path: "Cargo.toml".to_owned(),
+            lockfile_path: None,
+            dependencies: vec![
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "snafu".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "0.8.9".to_owned(),
+                    },
+                },
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "serde".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "1.0.200".to_owned(),
+                    },
+                },
+            ],
+            diagnostics: Vec::new(),
+        }];
+        let latest_versions = BTreeMap::from([
+            ("snafu".to_owned(), "0.9.0".to_owned()),
+            ("serde".to_owned(), "1.0.228".to_owned()),
+        ]);
+
+        let candidates =
+            cargo_update_candidates_from_latest_versions(&manifests, &latest_versions, 8)?;
+
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().any(|candidate| {
+            candidate.dependency.value == "snafu"
+                && candidate.update_kind == UpdateKind::Major
+                && candidate.risk == RiskLevel::High
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate.dependency.value == "serde"
+                && candidate.update_kind == UpdateKind::Patch
+                && candidate.risk == RiskLevel::Low
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn cargo_scan_candidate_aggregation_enforces_candidate_bound() {
+        let manifests = vec![changebot_core::ManifestObservation {
+            ecosystem: Ecosystem::Cargo,
+            manifest_path: "Cargo.toml".to_owned(),
+            lockfile_path: None,
+            dependencies: vec![
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "alpha".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "1.0.0".to_owned(),
+                    },
+                },
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "beta".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "1.0.0".to_owned(),
+                    },
+                },
+            ],
+            diagnostics: Vec::new(),
+        }];
+        let latest_versions = BTreeMap::from([
+            ("alpha".to_owned(), "1.0.1".to_owned()),
+            ("beta".to_owned(), "1.0.1".to_owned()),
+        ]);
+
+        let result = cargo_update_candidates_from_latest_versions(&manifests, &latest_versions, 1);
+
+        assert!(matches!(
+            result,
+            Err(changebot_core::Error::BoundExceeded {
+                field: "cargo_update_candidate_count",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn scan_discovers_nix_flake_manifest() -> Result<()> {
         let root = test_temp_path("changebot-cli-scan-nix");
         let _ = fs::remove_dir_all(&root);
