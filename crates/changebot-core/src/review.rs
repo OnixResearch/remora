@@ -81,12 +81,25 @@ pub struct ReviewFinding {
     #[serde(default = "default_review_finding_source")]
     pub source: ReviewFindingSource,
     pub severity: ReviewSeverity,
+    #[serde(default = "default_review_finding_category")]
     pub category: String,
     pub message: String,
+    #[serde(default)]
     pub file_path: Option<String>,
+    #[serde(default)]
     pub line_range: Option<LineRange>,
+    #[serde(default = "default_review_finding_confidence")]
     pub confidence: u8,
+    #[serde(default)]
     pub suggested_remediation: Option<String>,
+}
+
+fn default_review_finding_category() -> String {
+    String::from("reasoning")
+}
+
+const fn default_review_finding_confidence() -> u8 {
+    100
 }
 
 impl ReviewFinding {

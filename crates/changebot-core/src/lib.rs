@@ -717,12 +717,7 @@ mod tests {
         let finding: ReviewFinding = serde_json::from_str(
             r#"{
                 "severity":"blocking",
-                "category":"correctness",
-                "message":"example",
-                "file_path":null,
-                "line_range":null,
-                "confidence":90,
-                "suggested_remediation":null
+                "message":"example"
             }"#,
         )
         .map_err(|error| Error::InvalidPolicy {
@@ -731,6 +726,8 @@ mod tests {
         })?;
         assert_eq!(finding.severity, ReviewSeverity::Blocking);
         assert_eq!(finding.source, ReviewFindingSource::HermesAssisted);
+        assert_eq!(finding.category, "reasoning");
+        assert_eq!(finding.confidence, 100);
         Ok(())
     }
 
