@@ -1,5 +1,4 @@
 use std::env;
-use std::io::{self, Read};
 use std::time::Duration;
 
 use changebot_core::{
@@ -1195,18 +1194,35 @@ impl HttpTransport for UreqHttpTransport {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse> {
         validate_text("github.http_method", &request.method)?;
         validate_text("github.http_url", &request.url)?;
-        let agent = ureq::AgentBuilder::new().timeout(self.timeout).build();
-        let mut outbound = agent.request(&request.method, &request.url);
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(self.timeout))
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let method =
+            ureq::http::Method::from_bytes(request.method.as_bytes()).map_err(|error| {
+                Error::InvalidPolicy {
+                    field: "github.http_method",
+                    reason: error.to_string(),
+                }
+            })?;
+        let mut outbound = ureq::http::Request::builder()
+            .method(method)
+            .uri(request.url.as_str());
         for header in &request.headers {
             validate_text("github.http_header_name", &header.name)?;
-            outbound = outbound.set(&header.name, &header.value);
+            outbound = outbound.header(&header.name, &header.value);
         }
-        match outbound.send_string(&request.body) {
-            Ok(response) => response_to_http_response(response, None, self.max_response_bytes),
-            Err(ureq::Error::Status(status, response)) => {
-                response_to_http_response(response, Some(status), self.max_response_bytes)
-            }
-            Err(ureq::Error::Transport(error)) => Err(Error::InvalidPolicy {
+        let outbound =
+            outbound
+                .body(request.body.clone())
+                .map_err(|error| Error::InvalidPolicy {
+                    field: "github.http_request",
+                    reason: error.to_string(),
+                })?;
+        match ureq::RequestExt::with_agent(outbound, &agent).run() {
+            Ok(response) => response_to_http_response(response, self.max_response_bytes),
+            Err(error) => Err(Error::InvalidPolicy {
                 field: "github.http_transport",
                 reason: format!("provider request failed: {error}"),
             }),
@@ -1215,8 +1231,7 @@ impl HttpTransport for UreqHttpTransport {
 }
 
 fn response_to_http_response(
-    response: ureq::Response,
-    status_override: Option<u16>,
+    mut response: ureq::http::Response<ureq::Body>,
     max_response_bytes: u32,
 ) -> Result<HttpResponse> {
     if max_response_bytes == 0 {
@@ -1224,13 +1239,16 @@ fn response_to_http_response(
             field: "github.max_response_bytes",
         });
     }
-    let status = status_override.unwrap_or_else(|| response.status());
-    let mut body = String::new();
-    response
-        .into_reader()
-        .take(u64::from(max_response_bytes).saturating_add(1))
-        .read_to_string(&mut body)
-        .map_err(|error| map_io_error("github.response_body", error))?;
+    let status = response.status().as_u16();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(u64::from(max_response_bytes).saturating_add(1))
+        .read_to_string()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "github.response_body",
+            reason: error.to_string(),
+        })?;
     if body.len() > max_response_bytes as usize {
         return Err(Error::BoundExceeded {
             field: "github.response_body_bytes",
@@ -1239,13 +1257,6 @@ fn response_to_http_response(
         });
     }
     Ok(HttpResponse { status, body })
-}
-
-fn map_io_error(field: &'static str, error: io::Error) -> Error {
-    Error::InvalidPolicy {
-        field,
-        reason: error.to_string(),
-    }
 }
 
 impl<T> GithubForgeClient<T>
