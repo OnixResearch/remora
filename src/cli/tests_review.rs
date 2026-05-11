@@ -1738,9 +1738,9 @@
         let output = run_cli(&args)?;
         let _ = fs::remove_file(&path);
 
-        assert!(output.contains("\"command\": \"hermes\""));
+        assert!(output.contains("\"command\": \"clankers\""));
         assert!(output.contains("\"mode\": \"dry-run\""));
-        assert!(output.contains("hermes was not invoked"));
+        assert!(output.contains("clankers was not invoked"));
         assert!(output.contains("\"typed_response\": null"));
         Ok(())
     }
@@ -2452,7 +2452,7 @@ version = "2.12.1"
         assert!(requests.contains("\"request_count\": 1"));
         assert!(requests.contains("\"AssessUpdateRisk\""));
         assert!(report.contains("\"mode\": \"dry-run\""));
-        assert!(report.contains("hermes was not invoked"));
+        assert!(report.contains("clankers was not invoked"));
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&state_dir);
         Ok(())

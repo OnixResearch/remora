@@ -98,8 +98,8 @@ in
     github = null,
   },
   reasoning = {
-    cli = "hermes",
-    binary = "hermes",
+    cli = "clankers",
+    binary = "clankers",
     model = null,
     provider = null,
     toolsets = null,

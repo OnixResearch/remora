@@ -1247,9 +1247,10 @@ struct ReasoningOperatorPolicy {
 }
 
 fn default_reasoning_policy() -> ReasoningOperatorPolicy {
+    let (cli, binary) = default_reasoning_cli_and_binary();
     ReasoningOperatorPolicy {
-        cli: "hermes".to_owned(),
-        binary: "hermes".to_owned(),
+        cli: cli.to_owned(),
+        binary: binary.to_owned(),
         model: None,
         provider: None,
         toolsets: None,
@@ -1257,6 +1258,16 @@ fn default_reasoning_policy() -> ReasoningOperatorPolicy {
         max_stdout_bytes: None,
         max_stderr_bytes: None,
     }
+}
+
+fn default_reasoning_cli_and_binary() -> (&'static str, &'static str) {
+    if cfg!(feature = "clankers") {
+        return ("clankers", "clankers");
+    }
+    if cfg!(feature = "hermes") {
+        return ("hermes", "hermes");
+    }
+    ("reasoning-disabled", "reasoning-disabled")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

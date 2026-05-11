@@ -28,9 +28,10 @@ For Hermes cron runs, use `changebot orchestrate --plan-input <plan-input.json>
 `hermes-requests.json`, and `orchestration-report.json`. Add
 `--hermes-dry-run` to also persist `hermes-report.json` after validating
 extracted requests without launching a reasoning CLI, or `--hermes-execute` to
-run the selected bounded reasoning CLI client. Set `reasoning.cli = "clankers"`
-and `reasoning.binary = "./clankers"` in exported config when cron should use
-Clankers by default; per-run `--cli`/`--binary` flags remain explicit overrides.
+run the selected bounded reasoning CLI client. Exported default config now uses
+`reasoning.cli = "clankers"` and `reasoning.binary = "clankers"`; set a Hermes
+profile only when building with the `hermes` Cargo feature. Per-run `--cli` and
+`--binary` flags remain explicit overrides.
 Add `--scan-root`, `--execute`,
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.

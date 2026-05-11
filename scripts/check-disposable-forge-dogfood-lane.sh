@@ -54,8 +54,8 @@ operator = {
     "grouping": {"max_updates_per_change_request": 4, "separate_security_updates": True},
     "publication": {"enabled": True, "forgejo": forgejo, "github": None, "provider": "Forgejo"},
     "reasoning": {
-        "binary": "hermes",
-        "cli": "hermes",
+        "binary": "clankers",
+        "cli": "clankers",
         "max_stderr_bytes": None,
         "max_stdout_bytes": None,
         "model": None,

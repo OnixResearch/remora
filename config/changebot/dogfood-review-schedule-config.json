@@ -37,8 +37,8 @@
     "provider": null
   },
   "reasoning": {
-    "binary": "hermes",
-    "cli": "hermes",
+    "binary": "clankers",
+    "cli": "clankers",
     "max_stderr_bytes": null,
     "max_stdout_bytes": null,
     "model": null,

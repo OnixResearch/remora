@@ -31,11 +31,21 @@ pub enum ReasoningCliProfile {
 impl ReasoningCliProfile {
     pub fn parse(value: &str) -> Result<Self> {
         match value {
-            "hermes" => Ok(Self::Hermes),
-            "clankers" => Ok(Self::Clankers),
+            "hermes" if cfg!(feature = "hermes") => Ok(Self::Hermes),
+            "clankers" if cfg!(feature = "clankers") => Ok(Self::Clankers),
+            "hermes" | "clankers" => Err(Error::InvalidPolicy {
+                field: "reasoning_cli.cli",
+                reason: format!(
+                    "cli `{value}` is not enabled; enabled cli profiles: {}",
+                    enabled_reasoning_profiles()
+                ),
+            }),
             _ => Err(Error::InvalidPolicy {
                 field: "reasoning_cli.cli",
-                reason: String::from("cli must be one of: hermes, clankers"),
+                reason: format!(
+                    "cli must be one of enabled profiles: {}",
+                    enabled_reasoning_profiles()
+                ),
             }),
         }
     }
@@ -67,6 +77,15 @@ impl ReasoningCliProfile {
                 default_tools: Some("none"),
             },
         }
+    }
+}
+
+fn enabled_reasoning_profiles() -> &'static str {
+    match (cfg!(feature = "clankers"), cfg!(feature = "hermes")) {
+        (true, true) => "clankers, hermes",
+        (true, false) => "clankers",
+        (false, true) => "hermes",
+        (false, false) => "none",
     }
 }
 
@@ -154,9 +173,10 @@ pub struct ReasoningCliConfig {
 
 impl ReasoningCliConfig {
     pub fn default_for_bounds(bounds: RunBounds) -> Self {
+        let (binary, command_template) = default_reasoning_cli_template();
         Self {
-            binary: String::from("hermes"),
-            command_template: ReasoningCliProfile::Hermes.command_template(),
+            binary,
+            command_template,
             model: None,
             provider: None,
             toolsets: None,
@@ -190,6 +210,34 @@ impl ReasoningCliConfig {
         validate_positive("reasoning_cli.max_stderr_bytes", self.max_stderr_bytes)?;
         self.bounds.validate()
     }
+}
+
+fn default_reasoning_cli_template() -> (String, ReasoningCommandTemplate) {
+    if cfg!(feature = "clankers") {
+        return (
+            String::from("clankers"),
+            ReasoningCliProfile::Clankers.command_template(),
+        );
+    }
+    if cfg!(feature = "hermes") {
+        return (
+            String::from("hermes"),
+            ReasoningCliProfile::Hermes.command_template(),
+        );
+    }
+    (
+        String::from("reasoning-disabled"),
+        ReasoningCommandTemplate {
+            name: "reasoning-disabled",
+            prompt_prefix_args: Vec::new(),
+            prompt_suffix_args: Vec::new(),
+            prompt_delivery: ReasoningPromptDelivery::Stdin,
+            model_flag: None,
+            provider_flag: None,
+            tools_flag: None,
+            default_tools: None,
+        },
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -961,6 +1009,39 @@ mod tests {
     fn reasoning_cli_profile_rejects_unknown_dialect_before_spawn() {
         assert!(matches!(
             ReasoningCliProfile::parse("assistant-x"),
+            Err(Error::InvalidPolicy {
+                field: "reasoning_cli.cli",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "clankers")]
+    fn default_reasoning_cli_config_uses_clankers_when_enabled() {
+        let config = ReasoningCliConfig::default_for_bounds(RunBounds::conservative_default());
+
+        assert_eq!(config.binary, "clankers");
+        assert_eq!(config.command_template.name, "clankers");
+    }
+
+    #[test]
+    #[cfg(all(feature = "clankers", not(feature = "hermes")))]
+    fn reasoning_cli_profile_rejects_disabled_hermes_before_spawn() {
+        assert!(matches!(
+            ReasoningCliProfile::parse("hermes"),
+            Err(Error::InvalidPolicy {
+                field: "reasoning_cli.cli",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    #[cfg(all(feature = "hermes", not(feature = "clankers")))]
+    fn reasoning_cli_profile_rejects_disabled_clankers_before_spawn() {
+        assert!(matches!(
+            ReasoningCliProfile::parse("clankers"),
             Err(Error::InvalidPolicy {
                 field: "reasoning_cli.cli",
                 ..

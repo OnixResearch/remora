@@ -26,7 +26,7 @@ The system MUST support a Hermes skill or project policy artifact that describes
 - AND the generated description is validated before publication
 
 ### Requirement: Hermes Calls as Validated Effects [r[hermes-orchestration.validated-effects]]
-Hermes interactions MUST be represented as shell-executed effects with bounded inputs, typed request/response schemas, and fail-closed validation before results influence planning; the shell MUST be configurable through explicit operator reasoning CLI defaults that select bounded command templates, while command-line overrides MUST take precedence for one-off runs. Scheduled review repositories MUST be able to provide a complete per-repository reasoning override that replaces the top-level default only for that repository's scheduled items. The shell MUST support both Hermes-compatible and Clankers-compatible one-shot profiles without embedding unbounded shell snippets or bypassing typed JSON validation, and effectful external reasoning execution MUST be exposed through neutral shell/client interfaces that are not named for a single CLI provider while preserving the existing core request/response compatibility contracts.
+Hermes interactions MUST be represented as shell-executed effects with bounded inputs, typed request/response schemas, and fail-closed validation before results influence planning; the shell MUST be configurable through explicit operator reasoning CLI defaults that select bounded command templates, while command-line overrides MUST take precedence for one-off runs. Scheduled review repositories MUST be able to provide a complete per-repository reasoning override that replaces the top-level default only for that repository's scheduled items. The shell MUST support both Hermes-compatible and Clankers-compatible one-shot profiles behind Cargo feature gates, default to the Clankers-compatible profile when default features are enabled, reject configured profiles whose Cargo feature is disabled before spawning a process, and avoid embedding unbounded shell snippets or bypassing typed JSON validation. Effectful external reasoning execution MUST be exposed through neutral shell/client interfaces that are not named for a single CLI provider while preserving the existing core request/response compatibility contracts.
 
 #### Scenario: Configured Clankers reasoning for scheduled runs [r[hermes-orchestration.validated-effects.configured-clankers]]
 - GIVEN an exported operator config with reasoning CLI profile `clankers` and binary `./clankers`
@@ -38,12 +38,12 @@ Hermes interactions MUST be represented as shell-executed effects with bounded i
 - WHEN an operator passes explicit reasoning CLI flags for a run
 - THEN the explicit flags MUST override the config defaults for that run without mutating the saved operator config
 
-#### Scenario: Repository-specific override selects Clankers [r[hermes-orchestration.validated-effects.repository-override]]
-- GIVEN a top-level reasoning config using Hermes
-- AND a scheduled repository config with a complete reasoning override using Clankers and `./clankers`
+#### Scenario: Repository-specific override selects alternate profile [r[hermes-orchestration.validated-effects.repository-override]]
+- GIVEN a top-level reasoning config using Clankers
+- AND a scheduled repository config with a complete reasoning override using another enabled reasoning CLI profile and explicit binary
 - WHEN `review-schedule` prepares that repository's review item
-- THEN the item MUST use the Clankers command template and binary for its reasoning stage
-- AND other scheduled repositories without overrides MUST continue to inherit the top-level Hermes config
+- THEN the item MUST use the override command template and binary for its reasoning stage
+- AND other scheduled repositories without overrides MUST continue to inherit the top-level Clankers config
 
 #### Scenario: Invalid repository override fails before side effects [r[hermes-orchestration.validated-effects.invalid-repository-override]]
 - GIVEN a scheduled repository config with an unsupported reasoning CLI profile
