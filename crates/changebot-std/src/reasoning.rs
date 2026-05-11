@@ -4,8 +4,11 @@ use std::thread::{JoinHandle, sleep, spawn};
 use std::time::{Duration, Instant};
 
 use changebot_core::{
-    Error, HermesRequest, HermesResponse as TypedHermesResponse, Result, RunBounds,
-    validate_hermes_response,
+    ChangeRequestDescriptionResponse, CheckRepairResponse, Error, ExtractionClassificationResponse,
+    HermesPurpose, HermesRequest, HermesResponse as TypedHermesResponse, HermesReviewResponse,
+    RadarCorrelationClassificationResponse, ReleaseNoteSynthesisResponse, Result,
+    RiskAssessmentResponse, RunBounds, SuggestedPatchResponse,
+    TigerstyleFindingClassificationResponse, validate_hermes_response,
 };
 
 use crate::shell::{ReasoningClient, ReasoningResponse};
@@ -15,6 +18,7 @@ const MAX_REASONING_ARG_BYTES: usize = 512;
 const MAX_REASONING_ATTEMPTS: u32 = 4;
 const MAX_REASONING_TIMEOUT_SECS: u64 = 600;
 const MAX_REASONING_STATIC_ARGS: usize = 8;
+const MAX_REASONING_PROMPT_ARG_BYTES: u32 = 1024 * 1024;
 const POLL_INTERVAL_MS: u64 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,7 @@ impl ReasoningCliProfile {
                 name: "hermes",
                 prompt_prefix_args: vec![String::from("--oneshot")],
                 prompt_suffix_args: Vec::new(),
+                prompt_delivery: ReasoningPromptDelivery::ArgAfterPrefix,
                 model_flag: Some("--model"),
                 provider_flag: Some("--provider"),
                 tools_flag: Some("--toolsets"),
@@ -54,6 +59,7 @@ impl ReasoningCliProfile {
                     String::from("plain"),
                     String::from("--no-daemon"),
                 ],
+                prompt_delivery: ReasoningPromptDelivery::Stdin,
                 model_flag: Some("--model"),
                 provider_flag: Some("--provider"),
                 tools_flag: Some("--tools"),
@@ -63,11 +69,18 @@ impl ReasoningCliProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningPromptDelivery {
+    Stdin,
+    ArgAfterPrefix,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReasoningCommandTemplate {
     pub name: &'static str,
     pub prompt_prefix_args: Vec<String>,
     pub prompt_suffix_args: Vec<String>,
+    pub prompt_delivery: ReasoningPromptDelivery,
     pub model_flag: Option<&'static str>,
     pub provider_flag: Option<&'static str>,
     pub tools_flag: Option<&'static str>,
@@ -80,10 +93,26 @@ impl ReasoningCommandTemplate {
         model: Option<&str>,
         provider: Option<&str>,
         tools: Option<&str>,
+        prompt: Option<&str>,
     ) -> Result<Vec<String>> {
         self.validate()?;
         let mut args = Vec::new();
         args.extend(self.prompt_prefix_args.iter().cloned());
+        if matches!(
+            self.prompt_delivery,
+            ReasoningPromptDelivery::ArgAfterPrefix
+        ) {
+            let prompt = prompt.ok_or_else(|| Error::InvalidPolicy {
+                field: "reasoning_cli.prompt_arg",
+                reason: String::from("template requires prompt argument"),
+            })?;
+            validate_text_bytes(
+                "reasoning_cli.prompt_arg_bytes",
+                prompt,
+                MAX_REASONING_PROMPT_ARG_BYTES,
+            )?;
+            args.push(prompt.to_owned());
+        }
         args.extend(self.prompt_suffix_args.iter().cloned());
         push_optional_flagged_arg(
             &mut args,
@@ -273,11 +302,16 @@ impl<R> ReasoningCliClient<R> {
             self.config.model.as_deref(),
             self.config.provider.as_deref(),
             self.config.toolsets.as_deref(),
+            Some(prompt),
         )?;
+        let stdin = match template.prompt_delivery {
+            ReasoningPromptDelivery::Stdin => prompt.to_owned(),
+            ReasoningPromptDelivery::ArgAfterPrefix => String::new(),
+        };
         Ok(ReasoningCommandInvocation {
             program: self.config.binary.clone(),
             args,
-            stdin: prompt.to_owned(),
+            stdin,
             timeout_secs: self.config.timeout_secs,
             max_stdout_bytes: self.config.max_stdout_bytes,
             max_stderr_bytes: self.config.max_stderr_bytes,
@@ -326,11 +360,7 @@ fn validate_command_output(
         &output.stdout,
         bounded_usize_to_u32(output.stdout.len()).min(bounds.max_generated_diff_bytes),
     )?;
-    let typed_response: TypedHermesResponse =
-        serde_json::from_str(output.stdout.trim()).map_err(|error| Error::InvalidPolicy {
-            field: "reasoning_cli.stdout_json",
-            reason: format!("Hermes output was not valid typed JSON: {error}"),
-        })?;
+    let typed_response = parse_typed_response(request, output.stdout.trim())?;
     validate_hermes_response(request.purpose, &typed_response, bounds)?;
     let validated_summary = summarize_typed_response(&typed_response);
     Ok(ReasoningResponse {
@@ -338,6 +368,58 @@ fn validate_command_output(
         validated_summary,
         typed_response,
     })
+}
+
+fn parse_typed_response(request: &HermesRequest, stdout: &str) -> Result<TypedHermesResponse> {
+    match serde_json::from_str(stdout) {
+        Ok(response) => Ok(response),
+        Err(tagged_error) => parse_purpose_response(request.purpose, stdout).map_err(|inner_error| {
+            Error::InvalidPolicy {
+                field: "reasoning_cli.stdout_json",
+                reason: format!(
+                    "Hermes output was not valid typed JSON: {tagged_error}; purpose-shaped fallback also failed: {inner_error}"
+                ),
+            }
+        }),
+    }
+}
+
+fn parse_purpose_response(
+    purpose: HermesPurpose,
+    stdout: &str,
+) -> core::result::Result<TypedHermesResponse, serde_json::Error> {
+    match purpose {
+        HermesPurpose::AssessUpdateRisk => serde_json::from_str::<RiskAssessmentResponse>(stdout)
+            .map(TypedHermesResponse::RiskAssessment),
+        HermesPurpose::SynthesizeReleaseNotes => {
+            serde_json::from_str::<ReleaseNoteSynthesisResponse>(stdout)
+                .map(TypedHermesResponse::ReleaseNoteSynthesis)
+        }
+        HermesPurpose::ReviewDiff => serde_json::from_str::<HermesReviewResponse>(stdout)
+            .map(TypedHermesResponse::DiffReview),
+        HermesPurpose::ExplainCheckFailure | HermesPurpose::RepairFailingChecks => {
+            serde_json::from_str::<CheckRepairResponse>(stdout)
+                .map(TypedHermesResponse::CheckRepair)
+        }
+        HermesPurpose::SuggestPatch => serde_json::from_str::<SuggestedPatchResponse>(stdout)
+            .map(TypedHermesResponse::SuggestedPatch),
+        HermesPurpose::DraftChangeRequestDescription => {
+            serde_json::from_str::<ChangeRequestDescriptionResponse>(stdout)
+                .map(TypedHermesResponse::ChangeRequestDescription)
+        }
+        HermesPurpose::ClassifyExtractionCandidate => {
+            serde_json::from_str::<ExtractionClassificationResponse>(stdout)
+                .map(TypedHermesResponse::ExtractionClassification)
+        }
+        HermesPurpose::ClassifyTigerstyleFinding => {
+            serde_json::from_str::<TigerstyleFindingClassificationResponse>(stdout)
+                .map(TypedHermesResponse::TigerstyleFindingClassification)
+        }
+        HermesPurpose::ClassifyRadarCorrelationCandidate => {
+            serde_json::from_str::<RadarCorrelationClassificationResponse>(stdout)
+                .map(TypedHermesResponse::RadarCorrelationClassification)
+        }
+    }
 }
 
 fn summarize_typed_response(response: &TypedHermesResponse) -> String {
@@ -669,6 +751,34 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_cli_client_accepts_purpose_shaped_review_response() {
+        let output = ReasoningCommandOutput {
+            exit_code: 0,
+            stdout: String::from(
+                r#"{"findings":[],"summary":"lockfile-only update is clean","suggested_patches":[]}"#,
+            ),
+            stderr: String::new(),
+            timed_out: false,
+        };
+        let client = ReasoningCliClient::with_runner(
+            ReasoningCliConfig::default_for_bounds(RunBounds::conservative_default()),
+            FakeRunner::new(vec![Ok(output)]),
+        );
+
+        let result = client.ask(&review_request());
+        assert!(result.is_ok());
+        let Ok(response) = result else {
+            return;
+        };
+
+        assert_eq!(response.validated_summary, "lockfile-only update is clean");
+        assert!(matches!(
+            response.typed_response,
+            TypedHermesResponse::DiffReview(HermesReviewResponse { .. })
+        ));
+    }
+
+    #[test]
     fn reasoning_cli_client_rejects_oversized_context_before_spawn() {
         let client = ReasoningCliClient::with_runner(
             ReasoningCliConfig::default_for_bounds(RunBounds::conservative_default()),
@@ -721,12 +831,18 @@ mod tests {
     #[test]
     fn reasoning_command_template_builds_hermes_shape_without_client_hardcoding() -> Result<()> {
         let template = ReasoningCliProfile::Hermes.command_template();
-        let args = template.build_args(Some("model-a"), Some("provider-a"), Some("web"))?;
+        let args = template.build_args(
+            Some("model-a"),
+            Some("provider-a"),
+            Some("web"),
+            Some("json only"),
+        )?;
 
         assert_eq!(
             args,
             vec![
                 String::from("--oneshot"),
+                String::from("json only"),
                 String::from("--model"),
                 String::from("model-a"),
                 String::from("--provider"),
@@ -741,7 +857,8 @@ mod tests {
     #[test]
     fn reasoning_command_template_builds_clankers_shape_without_client_hardcoding() -> Result<()> {
         let template = ReasoningCliProfile::Clankers.command_template();
-        let args = template.build_args(Some("model-a"), Some("provider-a"), None)?;
+        let args =
+            template.build_args(Some("model-a"), Some("provider-a"), None, Some("json only"))?;
 
         assert_eq!(
             args,
@@ -764,7 +881,7 @@ mod tests {
     #[test]
     fn clankers_template_allows_explicit_tool_override_without_duplicate_default() -> Result<()> {
         let template = ReasoningCliProfile::Clankers.command_template();
-        let args = template.build_args(None, None, Some("search"))?;
+        let args = template.build_args(None, None, Some("search"), Some("json only"))?;
 
         let tool_flag_count = args.iter().filter(|arg| arg.as_str() == "--tools").count();
         assert_eq!(tool_flag_count, 1);
@@ -790,6 +907,25 @@ mod tests {
         assert_eq!(invocation.args.first().map(String::as_str), Some("--stdin"));
         assert!(invocation.args.iter().any(|arg| arg == "--no-daemon"));
         assert!(!invocation.args.iter().any(|arg| arg == "json only"));
+        Ok(())
+    }
+
+    #[test]
+    fn hermes_client_invocation_passes_prompt_as_oneshot_arg() -> Result<()> {
+        let mut config = ReasoningCliConfig::default_for_bounds(RunBounds::conservative_default());
+        config.binary = String::from("hermes");
+        config.command_template = ReasoningCliProfile::Hermes.command_template();
+        let client = ReasoningCliClient::with_runner(config, FakeRunner::new(Vec::new()));
+
+        let invocation = client.build_invocation("json only")?;
+
+        assert_eq!(invocation.program, "hermes");
+        assert_eq!(invocation.stdin, "");
+        assert_eq!(
+            invocation.args.first().map(String::as_str),
+            Some("--oneshot")
+        );
+        assert!(invocation.args.iter().any(|arg| arg == "json only"));
         Ok(())
     }
 
@@ -827,6 +963,17 @@ mod tests {
             prompt: String::from("assess serde update"),
             context: String::from("serde 1.0 to 2.0"),
             response_schema: String::from("RiskAssessment"),
+            max_context_bytes: 1024,
+            max_attempts: 1,
+        }
+    }
+
+    fn review_request() -> HermesRequest {
+        HermesRequest {
+            purpose: HermesPurpose::ReviewDiff,
+            prompt: String::from("review the diff"),
+            context: String::from("diff --git a/Cargo.lock b/Cargo.lock"),
+            response_schema: String::from("DiffReview"),
             max_context_bytes: 1024,
             max_attempts: 1,
         }
