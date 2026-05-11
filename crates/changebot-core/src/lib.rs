@@ -728,6 +728,13 @@ mod tests {
         assert_eq!(finding.source, ReviewFindingSource::HermesAssisted);
         assert_eq!(finding.category, "reasoning");
         assert_eq!(finding.confidence, 100);
+        let review: HermesReviewResponse =
+            serde_json::from_str(r#"{"findings":[{"severity":"blocking","message":"example"}]}"#)
+                .map_err(|error| Error::InvalidPolicy {
+                field: "review_response_json",
+                reason: error.to_string(),
+            })?;
+        assert_eq!(review.suggested_patches.len(), 0);
         Ok(())
     }
 

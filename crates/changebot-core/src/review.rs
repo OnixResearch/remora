@@ -193,8 +193,11 @@ pub struct CodeReviewPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HermesReviewResponse {
+    #[serde(default)]
     pub findings: Vec<ReviewFinding>,
+    #[serde(default)]
     pub summary: Option<String>,
+    #[serde(default)]
     pub suggested_patches: Vec<ReviewPatchDraft>,
 }
 
