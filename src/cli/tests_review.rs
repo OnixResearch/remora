@@ -1808,8 +1808,23 @@
         policy.cli = "clankers".to_owned();
         policy.binary = "./clankers".to_owned();
         policy.model = Some("model-a".to_owned());
+        let override_cli = if cfg!(feature = "hermes") {
+            "hermes"
+        } else {
+            "clankers"
+        };
+        let override_binary = if cfg!(feature = "hermes") {
+            "hermes"
+        } else {
+            "custom-clankers"
+        };
         let args = string_args(&[
-            "--cli", "hermes", "--binary", "hermes", "--model", "model-b",
+            "--cli",
+            override_cli,
+            "--binary",
+            override_binary,
+            "--model",
+            "model-b",
         ]);
         let options = parse_options(&args)?;
 
@@ -1819,8 +1834,8 @@
             Some(&policy),
         )?;
 
-        assert_eq!(config.binary, "hermes");
-        assert_eq!(config.command_template.name, "hermes");
+        assert_eq!(config.binary, override_binary);
+        assert_eq!(config.command_template.name, override_cli);
         assert_eq!(config.model.as_deref(), Some("model-b"));
         assert_eq!(policy.cli, "clankers");
         assert_eq!(policy.binary, "./clankers");
@@ -1865,6 +1880,21 @@
         let mut operator_config = sample_operator_config();
         operator_config.reasoning.cli = "clankers".to_owned();
         operator_config.reasoning.binary = "./clankers".to_owned();
+        let override_cli = if cfg!(feature = "hermes") {
+            "hermes"
+        } else {
+            "clankers"
+        };
+        let override_binary = if cfg!(feature = "hermes") {
+            "hermes"
+        } else {
+            "custom-clankers"
+        };
+        let expected_status = if cfg!(feature = "hermes") {
+            "hermes was not invoked"
+        } else {
+            "clankers was not invoked"
+        };
         let config_path = write_temp_json(
             "changebot-cli-reasoning-override-config.json",
             &operator_config,
@@ -1877,17 +1907,17 @@
             &config_path.display().to_string(),
             "--dry-run",
             "--cli",
-            "hermes",
+            override_cli,
             "--binary",
-            "hermes",
+            override_binary,
         ]);
 
         let output = run_cli(&args)?;
         let _ = fs::remove_file(&request_path);
         let _ = fs::remove_file(&config_path);
 
-        assert!(output.contains("\"command\": \"hermes\""));
-        assert!(output.contains("hermes was not invoked"));
+        assert!(output.contains(&format!("\"command\": \"{override_cli}\"")));
+        assert!(output.contains(expected_status));
         Ok(())
     }
 
