@@ -66,6 +66,10 @@ pub enum ReviewFindingSource {
     HumanEscalation,
 }
 
+const fn default_review_finding_source() -> ReviewFindingSource {
+    ReviewFindingSource::HermesAssisted
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineRange {
     pub start: u32,
@@ -74,6 +78,7 @@ pub struct LineRange {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewFinding {
+    #[serde(default = "default_review_finding_source")]
     pub source: ReviewFindingSource,
     pub severity: ReviewSeverity,
     pub category: String,

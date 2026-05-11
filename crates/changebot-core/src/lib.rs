@@ -716,7 +716,6 @@ mod tests {
     fn review_severity_accepts_lowercase_reasoning_output() -> Result<()> {
         let finding: ReviewFinding = serde_json::from_str(
             r#"{
-                "source":"HermesAssisted",
                 "severity":"blocking",
                 "category":"correctness",
                 "message":"example",
@@ -731,6 +730,7 @@ mod tests {
             reason: error.to_string(),
         })?;
         assert_eq!(finding.severity, ReviewSeverity::Blocking);
+        assert_eq!(finding.source, ReviewFindingSource::HermesAssisted);
         Ok(())
     }
 
