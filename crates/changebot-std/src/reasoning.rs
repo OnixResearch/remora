@@ -20,6 +20,7 @@ const MAX_REASONING_TIMEOUT_SECS: u64 = 600;
 const MAX_REASONING_STATIC_ARGS: usize = 8;
 const MAX_REASONING_PROMPT_ARG_BYTES: u32 = 1024 * 1024;
 const POLL_INTERVAL_MS: u64 = 25;
+const HERMES_ONESHOT_STDIN_BRIDGE: &str = "prompt=$(cat); exec \"$0\" --oneshot \"$prompt\" \"$@\"";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningCliProfile {
@@ -43,9 +44,9 @@ impl ReasoningCliProfile {
         match self {
             Self::Hermes => ReasoningCommandTemplate {
                 name: "hermes",
-                prompt_prefix_args: vec![String::from("--oneshot")],
+                prompt_prefix_args: Vec::new(),
                 prompt_suffix_args: Vec::new(),
-                prompt_delivery: ReasoningPromptDelivery::ArgAfterPrefix,
+                prompt_delivery: ReasoningPromptDelivery::StdinToHermesOneshotBridge,
                 model_flag: Some("--model"),
                 provider_flag: Some("--provider"),
                 tools_flag: Some("--toolsets"),
@@ -72,7 +73,7 @@ impl ReasoningCliProfile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningPromptDelivery {
     Stdin,
-    ArgAfterPrefix,
+    StdinToHermesOneshotBridge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,20 +99,11 @@ impl ReasoningCommandTemplate {
         self.validate()?;
         let mut args = Vec::new();
         args.extend(self.prompt_prefix_args.iter().cloned());
-        if matches!(
-            self.prompt_delivery,
-            ReasoningPromptDelivery::ArgAfterPrefix
-        ) {
-            let prompt = prompt.ok_or_else(|| Error::InvalidPolicy {
-                field: "reasoning_cli.prompt_arg",
-                reason: String::from("template requires prompt argument"),
-            })?;
-            validate_text_bytes(
-                "reasoning_cli.prompt_arg_bytes",
-                prompt,
-                MAX_REASONING_PROMPT_ARG_BYTES,
-            )?;
-            args.push(prompt.to_owned());
+        if matches!(self.prompt_delivery, ReasoningPromptDelivery::Stdin) && prompt.is_none() {
+            return Err(Error::InvalidPolicy {
+                field: "reasoning_cli.prompt_stdin",
+                reason: String::from("template requires prompt stdin"),
+            });
         }
         args.extend(self.prompt_suffix_args.iter().cloned());
         push_optional_flagged_arg(
@@ -298,18 +290,34 @@ impl<R: ReasoningCommandRunner> ReasoningClient for ReasoningCliClient<R> {
 impl<R> ReasoningCliClient<R> {
     fn build_invocation(&self, prompt: &str) -> Result<ReasoningCommandInvocation> {
         let template = &self.config.command_template;
-        let args = template.build_args(
+        let template_args = template.build_args(
             self.config.model.as_deref(),
             self.config.provider.as_deref(),
             self.config.toolsets.as_deref(),
             Some(prompt),
         )?;
+        validate_text_bytes(
+            "reasoning_cli.prompt_stdin_bytes",
+            prompt,
+            MAX_REASONING_PROMPT_ARG_BYTES,
+        )?;
+        let (program, args) = match template.prompt_delivery {
+            ReasoningPromptDelivery::Stdin => (self.config.binary.clone(), template_args),
+            ReasoningPromptDelivery::StdinToHermesOneshotBridge => {
+                let mut args = Vec::with_capacity(template_args.len().saturating_add(3));
+                args.push(String::from("-c"));
+                args.push(String::from(HERMES_ONESHOT_STDIN_BRIDGE));
+                args.push(self.config.binary.clone());
+                args.extend(template_args);
+                (String::from("sh"), args)
+            }
+        };
         let stdin = match template.prompt_delivery {
-            ReasoningPromptDelivery::Stdin => prompt.to_owned(),
-            ReasoningPromptDelivery::ArgAfterPrefix => String::new(),
+            ReasoningPromptDelivery::Stdin
+            | ReasoningPromptDelivery::StdinToHermesOneshotBridge => prompt.to_owned(),
         };
         Ok(ReasoningCommandInvocation {
-            program: self.config.binary.clone(),
+            program,
             args,
             stdin,
             timeout_secs: self.config.timeout_secs,
@@ -841,8 +849,6 @@ mod tests {
         assert_eq!(
             args,
             vec![
-                String::from("--oneshot"),
-                String::from("json only"),
                 String::from("--model"),
                 String::from("model-a"),
                 String::from("--provider"),
@@ -911,7 +917,8 @@ mod tests {
     }
 
     #[test]
-    fn hermes_client_invocation_passes_prompt_as_oneshot_arg() -> Result<()> {
+    fn hermes_client_invocation_bridges_stdin_to_oneshot_without_changebot_argv_prompt()
+    -> Result<()> {
         let mut config = ReasoningCliConfig::default_for_bounds(RunBounds::conservative_default());
         config.binary = String::from("hermes");
         config.command_template = ReasoningCliProfile::Hermes.command_template();
@@ -919,13 +926,17 @@ mod tests {
 
         let invocation = client.build_invocation("json only")?;
 
-        assert_eq!(invocation.program, "hermes");
-        assert_eq!(invocation.stdin, "");
-        assert_eq!(
-            invocation.args.first().map(String::as_str),
-            Some("--oneshot")
+        assert_eq!(invocation.program, "sh");
+        assert_eq!(invocation.stdin, "json only");
+        assert_eq!(invocation.args.first().map(String::as_str), Some("-c"));
+        assert!(
+            invocation
+                .args
+                .iter()
+                .any(|arg| arg == HERMES_ONESHOT_STDIN_BRIDGE)
         );
-        assert!(invocation.args.iter().any(|arg| arg == "json only"));
+        assert!(invocation.args.iter().any(|arg| arg == "hermes"));
+        assert!(!invocation.args.iter().any(|arg| arg == "json only"));
         Ok(())
     }
 
