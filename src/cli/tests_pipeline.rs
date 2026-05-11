@@ -19,7 +19,8 @@
         assert!(output.contains("external-analysis wrap-vericoder"));
         assert!(output.contains("review-schedule --config"));
         assert!(output.contains("review --input"));
-        assert!(output.contains("hermes --request"));
+        assert!(output.contains("hermes --request <reasoning-request.json>"));
+        assert!(output.contains("default CLI is clankers"));
         Ok(())
     }
 

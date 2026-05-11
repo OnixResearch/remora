@@ -38,7 +38,7 @@ A planning run can consume the same exported config:
 changebot plan --input plan-input.json --config /tmp/changebot-config.json
 ```
 
-Hermes cron can use the same config with persisted per-run artifacts:
+Cron or other schedulers can use the same config with persisted per-run artifacts:
 
 ```bash
 changebot orchestrate \

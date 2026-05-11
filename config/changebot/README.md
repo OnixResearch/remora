@@ -36,9 +36,10 @@ Add `--scan-root`, `--execute`,
 `--isolated-worktree`, `--push-remote`, and `--publish-dry-run` only when the
 same guarded execution and publication rules below are satisfied.
 
-Use `changebot hermes --request <hermes-request.json> --config
-<exported-config.json> --dry-run` to validate saved `AskHermes` requests against
-exported bounds before invoking any reasoning CLI. Use `--execute` only for
+Use `changebot hermes --request <reasoning-request.json> --config
+<exported-config.json> --dry-run` to validate saved `AskHermes` reasoning requests
+against exported bounds before invoking any reasoning CLI. The command is a
+legacy-named bounded reasoning shell and defaults to Clankers in normal builds. Use `--execute` only for
 explicit model runs; the shell expands the configured command template
 (`reasoning.cli = "hermes"` or `"clankers"`) and rejects malformed or mismatched
 JSON responses before accepting output. Per-run `--cli`, `--binary`, `--model`,

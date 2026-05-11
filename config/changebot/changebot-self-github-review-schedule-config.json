@@ -1,0 +1,112 @@
+{
+  "bounds": {
+    "max_candidates": 128,
+    "max_ci_log_context_bytes": 65536,
+    "max_generated_diff_bytes": 524288,
+    "max_manifests": 64,
+    "max_queued_change_requests": 8,
+    "max_release_note_context_bytes": 65536,
+    "max_repair_attempts": 1,
+    "max_repositories": 4,
+    "max_retry_attempts": 2,
+    "max_review_comments": 256,
+    "max_review_files": 64,
+    "max_review_hunks": 256,
+    "max_review_lines": 4096,
+    "max_update_batch_size": 4
+  },
+  "forge_capabilities": {
+    "auto_merge": false,
+    "comments": true,
+    "draft_change_requests": true,
+    "inline_review_comments": true,
+    "labels": true,
+    "patch_series": false,
+    "review_submission": true,
+    "reviewers": false,
+    "status_checks": true
+  },
+  "grouping": {
+    "max_updates_per_change_request": 4,
+    "separate_security_updates": true
+  },
+  "publication": {
+    "enabled": false,
+    "forgejo": null,
+    "github": null,
+    "provider": null
+  },
+  "reasoning": {
+    "binary": "../clankers/target/debug/clankers",
+    "cli": "clankers",
+    "max_stderr_bytes": 16384,
+    "max_stdout_bytes": 65536,
+    "model": "openai-codex/gpt-5.3-codex",
+    "provider": "openai-codex",
+    "timeout_secs": 600,
+    "toolsets": "terminal,file"
+  },
+  "review": {
+    "escalate_on_low_confidence": true,
+    "min_confidence_to_comment": 85,
+    "tone": "concise, evidence-backed, Changebot-self-dogfood-aware"
+  },
+  "schedule": {
+    "enabled": true,
+    "max_runs_per_invocation": 2,
+    "repositories": [
+      {
+        "change_requests": [],
+        "discover_open_change_requests": true,
+        "discovery_base_branch": "main",
+        "discovery_limit": 4,
+        "forgejo": null,
+        "github": {
+          "api_base_url": "https://api.github.com",
+          "base_branch": "main",
+          "head_branch": "changebot/self-github-report-only",
+          "max_response_bytes": 131072,
+          "owner": "brittonr",
+          "repository": "changebot",
+          "token_env": "CHANGEBOT_GITHUB_TOKEN"
+        },
+        "provider": "GitHub",
+        "reasoning": {
+          "binary": "../clankers/target/debug/clankers",
+          "cli": "clankers",
+          "max_stderr_bytes": 16384,
+          "max_stdout_bytes": 65536,
+          "model": "openai-codex/gpt-5.3-codex",
+          "provider": "openai-codex",
+          "timeout_secs": 600,
+          "toolsets": "terminal,file"
+        },
+        "summary_fail_on": [
+          "failed",
+          "provider_failure",
+          "child_review_failure"
+        ]
+      }
+    ],
+    "retention_run_count": 8,
+    "summary_fail_on": [
+      "failed",
+      "provider_failure",
+      "child_review_failure",
+      "pre_run_failure"
+    ]
+  },
+  "update_policy": {
+    "isolate_security_updates": true,
+    "publication_mode": "DraftChangeRequest",
+    "require_hermes_for_major": false,
+    "required_checks": [
+      {
+        "command": "nix build .#checks.x86_64-linux.dogfood-review-gaps --no-link -L"
+      },
+      {
+        "command": "nix build .#checks.x86_64-linux.reasoning-feature-matrix --no-link -L"
+      }
+    ]
+  }
+}

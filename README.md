@@ -89,26 +89,29 @@ a reasoning CLI, or `--hermes-execute` to run the bounded reasoning CLI client
 and persist validated typed responses before apply/publish artifacts. The
 reasoning shell is selected with explicit command templates: exported operator
 config supplies the default `reasoning.cli` / `reasoning.binary`, while command-line
-`--cli` and `--binary` flags override it for one run. The default profile
-runs `hermes`, while `--cli clankers --binary ./clankers` uses the Clankers
-one-shot print interface without changing core planning semantics.
+`--cli` and `--binary` flags override it for one run. The default profile is `clankers` when built with default features. Build with the
+`hermes` Cargo feature and set `--cli hermes --binary hermes` only for Hermes-backed
+runs. Clankers uses its stdin command template without changing core planning
+semantics.
 
-Saved `AskHermes` effects can also be validated or executed through the concrete
-reasoning CLI shell client:
+Saved `AskHermes` reasoning effects can also be validated or executed through the
+concrete reasoning CLI shell client. The legacy top-level command is still named
+`hermes`, but it dispatches through the configured `reasoning.cli` template and
+defaults to Clankers in normal builds:
 
 ```bash
 changebot hermes \
-  --request /tmp/changebot-hermes-request.json \
+  --request /tmp/changebot-reasoning-request.json \
   --config /tmp/changebot-config.json \
   --dry-run
 
 changebot hermes \
-  --request /tmp/changebot-hermes-request.json \
+  --request /tmp/changebot-reasoning-request.json \
   --config /tmp/changebot-config.json \
   --execute
 
 changebot hermes \
-  --request /tmp/changebot-hermes-request.json \
+  --request /tmp/changebot-reasoning-request.json \
   --config /tmp/changebot-config.json \
   --execute \
   --cli clankers \
@@ -118,7 +121,8 @@ changebot hermes \
 `--dry-run` validates the request and bounds without launching a reasoning CLI.
 `--execute` invokes the selected command template and accepts only typed JSON that
 matches the request purpose and Changebot's Rust validators. The command-template
-seam keeps Hermes and Clankers-specific flag shapes outside the validated core.
+seam keeps Hermes and Clankers-specific flag shapes outside the validated core;
+Clankers is the default profile and Hermes is opt-in via feature/config.
 
 Extraction-radar runs turn explicit clone-scanner output into bounded, ranked,
 report-only extraction candidates across repositories:

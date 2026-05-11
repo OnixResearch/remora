@@ -22,6 +22,38 @@
         };
         cargoArtifacts = craneLib.buildDepsOnly commonArgs;
         package = craneLib.buildPackage (commonArgs // { inherit cargoArtifacts; });
+        hermesOnlyPackage = craneLib.buildPackage (
+          commonArgs
+          // {
+            inherit cargoArtifacts;
+            cargoExtraArgs = "--no-default-features --features hermes";
+            doCheck = false;
+          }
+        );
+        reasoningFeatureNoDefault = craneLib.buildPackage (
+          commonArgs
+          // {
+            inherit cargoArtifacts;
+            cargoExtraArgs = "-p changebot --no-default-features";
+            doCheck = false;
+          }
+        );
+        reasoningFeatureHermes = craneLib.buildPackage (
+          commonArgs
+          // {
+            inherit cargoArtifacts;
+            cargoExtraArgs = "-p changebot --no-default-features --features hermes";
+            doCheck = false;
+          }
+        );
+        reasoningFeatureAll = craneLib.buildPackage (
+          commonArgs
+          // {
+            inherit cargoArtifacts;
+            cargoExtraArgs = "-p changebot --all-features";
+            doCheck = false;
+          }
+        );
       in
       {
         packages.default = package;
@@ -73,6 +105,56 @@
             fi
             mkdir -p $out
             cp dogfood-review-report.json dogfood-review-cargo-target-report.json dogfood-review-negative-report.json $out/
+          '';
+          reasoning-feature-no-default = reasoningFeatureNoDefault;
+          reasoning-feature-hermes = reasoningFeatureHermes;
+          reasoning-feature-all = reasoningFeatureAll;
+          reasoning-feature-matrix = pkgs.runCommand "changebot-reasoning-feature-matrix" {
+            nativeBuildInputs = [ pkgs.python3 ];
+            noDefaultCheck = reasoningFeatureNoDefault;
+            hermesCheck = reasoningFeatureHermes;
+            allFeaturesCheck = reasoningFeatureAll;
+          } ''
+            mkdir -p reasoning-feature-matrix
+            cat >reasoning-feature-matrix/reasoning-request.json <<'JSON'
+            {
+              "purpose": "AssessUpdateRisk",
+              "prompt": "Assess a low-risk self-dogfood configuration change.",
+              "context": "Feature matrix smoke request for Changebot reasoning profile defaults.",
+              "response_schema": "RiskAssessment",
+              "max_context_bytes": 1024,
+              "max_attempts": 1
+            }
+            JSON
+            ${package}/bin/changebot hermes               --request reasoning-feature-matrix/reasoning-request.json               --dry-run               >reasoning-feature-matrix/default-clankers-dry-run.json
+            ${hermesOnlyPackage}/bin/changebot hermes               --request reasoning-feature-matrix/reasoning-request.json               --dry-run               >reasoning-feature-matrix/hermes-only-dry-run.json
+            python - <<'PY'
+            import json
+            import pathlib
+            root = pathlib.Path('reasoning-feature-matrix')
+            default = json.loads((root / 'default-clankers-dry-run.json').read_text())
+            hermes = json.loads((root / 'hermes-only-dry-run.json').read_text())
+            if default.get('command') != 'clankers' or default.get('mode') != 'dry-run':
+                raise SystemExit(f'default profile was not clankers dry-run: {default!r}')
+            if hermes.get('command') != 'hermes' or hermes.get('mode') != 'dry-run':
+                raise SystemExit(f'hermes-only profile was not hermes dry-run: {hermes!r}')
+            print(json.dumps({
+                'status': 'pass',
+                'default_profile': default['command'],
+                'hermes_only_profile': hermes['command'],
+                'checks': ['reasoning-feature-no-default', 'reasoning-feature-hermes', 'reasoning-feature-all'],
+            }, sort_keys=True))
+            PY
+            mkdir -p $out
+            cp -R reasoning-feature-matrix/. $out/
+          '';
+          changebot-self-github-schedule = pkgs.runCommand "changebot-self-github-schedule" { nativeBuildInputs = [ pkgs.bash pkgs.diffutils pkgs.nickel pkgs.python3 ]; } ''
+            export CHANGEBOT_BIN=${package}/bin/changebot
+            export ROOT=${self}
+            export OUT_DIR=$PWD/changebot-self-github-schedule
+            bash ${self}/scripts/check-changebot-self-github-schedule.sh
+            mkdir -p $out
+            cp -R "$OUT_DIR"/. $out/
           '';
           dogfood-operator-stint = pkgs.runCommand "changebot-dogfood-operator-stint" { nativeBuildInputs = [ pkgs.bash pkgs.python3 ]; } ''
             export CHANGEBOT_BIN=${package}/bin/changebot

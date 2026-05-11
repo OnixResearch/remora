@@ -1081,22 +1081,30 @@ fn parse_hunk_side_start(
             field: "review.diff.hunk",
             reason: format!("missing {side_name} hunk range"),
         })?;
-    let start = range
-        .trim_start_matches(side_prefix)
-        .split(',')
-        .next()
-        .ok_or_else(|| Error::InvalidPolicy {
-            field: "review.diff.hunk",
-            reason: format!("missing {side_name} hunk start"),
-        })?;
+    let mut range_parts = range.trim_start_matches(side_prefix).split(',');
+    let start = range_parts.next().ok_or_else(|| Error::InvalidPolicy {
+        field: "review.diff.hunk",
+        reason: format!("missing {side_name} hunk start"),
+    })?;
     let value = start.parse::<u32>().map_err(|error| Error::InvalidPolicy {
         field: "review.diff.hunk",
         reason: error.to_string(),
     })?;
+    let count = if let Some(text) = range_parts.next() {
+        text.parse::<u32>().map_err(|error| Error::InvalidPolicy {
+            field: "review.diff.hunk",
+            reason: error.to_string(),
+        })?
+    } else {
+        1
+    };
     if value == 0 {
+        if count == 0 {
+            return Ok(None);
+        }
         return invalid_policy(
             "review.diff.hunk",
-            &format!("{side_name} hunk start must be one-based"),
+            &format!("{side_name} hunk start must be one-based unless count is zero"),
         );
     }
     Ok(Some(value))
@@ -2134,6 +2142,36 @@ mod tests {
         assert_eq!(third.side, ReviewInlineSide::Left);
         assert_eq!(fourth.line, 12);
         assert_eq!(fourth.side, ReviewInlineSide::Right);
+        Ok(())
+    }
+
+    #[test]
+    fn forgejo_diff_parser_accepts_zero_count_deleted_file_hunk() -> core::result::Result<(), String>
+    {
+        let parsed = parse_diff_observation_with_inline_anchors(
+            "diff --git a/docs/new.md b/docs/new.md
+--- /dev/null
++++ b/docs/new.md
+@@ -0,0 +1,2 @@
++one
++two
+",
+            RunBounds::conservative_default(),
+            "abc123",
+        )
+        .map_err(|error| error.to_string())?;
+
+        let anchors = &parsed
+            .files
+            .first()
+            .ok_or_else(|| "expected parsed file".to_owned())?
+            .inline_anchors;
+        assert_eq!(anchors.len(), 2);
+        assert!(
+            anchors
+                .iter()
+                .all(|anchor| anchor.side == ReviewInlineSide::Right)
+        );
         Ok(())
     }
 
