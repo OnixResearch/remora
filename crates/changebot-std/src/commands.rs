@@ -1361,13 +1361,13 @@ fn package_update_command(root: &Path, update: &UpdateCandidate) -> Result<Execu
 fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
     validate_non_empty("dependency.name", &update.dependency.value)?;
     validate_non_empty("target_version", &update.target_version.value)?;
-    if update.update_kind == UpdateKind::Major {
+    let manifest_path = safe_relative_path(root, &update.manifest_path)?;
+    if update.update_kind == UpdateKind::Major && manifest_path.exists() {
         return Err(Error::InvalidPolicy {
             field: "update.update_kind",
             reason: "Cargo major updates require manifest requirement editing; the executable update lane only runs cargo update --precise for compatible lockfile updates".to_owned(),
         });
     }
-    let manifest_path = safe_relative_path(root, &update.manifest_path)?;
     Ok(ExecutableCommand {
         program: "cargo".to_owned(),
         args: vec![
@@ -1952,6 +1952,8 @@ mod tests {
     fn rejects_cargo_major_updates_until_manifest_editing_is_supported()
     -> std::result::Result<(), String> {
         let root = create_test_directory("rejects_cargo_major_updates")?;
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nserde = \"1\"\n")
+            .map_err(|error| error.to_string())?;
         let mut update = sample_cargo_update();
         update.update_kind = UpdateKind::Major;
         update.target_version.value = "2.0.0".to_owned();
