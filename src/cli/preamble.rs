@@ -1676,11 +1676,21 @@ fn run_plan_from_scan(args: &[String]) -> Result<String> {
         max_selected_candidates,
     )?;
     let repository = repository_from_plan_scan_options(&options)?;
+    let policy = if options.has_flag("--skip-major-risk-review") {
+        let mut policy = config
+            .as_ref()
+            .map(|value| value.update_policy.clone())
+            .unwrap_or_else(default_update_policy);
+        policy.require_hermes_for_major = false;
+        Some(policy)
+    } else {
+        None
+    };
     let plan = plan_from_input(
         PlanInputFile {
             repository,
             candidates: selected_candidates,
-            policy: None,
+            policy,
             forge_capabilities: None,
             observed_at_unix_ms: observed_at_unix_ms(&options)?,
         },

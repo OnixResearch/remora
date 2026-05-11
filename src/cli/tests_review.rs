@@ -2174,6 +2174,49 @@ version = "2.12.1"
     }
 
     #[test]
+    fn plan_from_scan_can_skip_major_risk_review_for_execution_dogfood() -> Result<()> {
+        let path = test_temp_path("changebot-cli-plan-from-scan-skip-major-risk.json");
+        let scan = ScanReport {
+            command: "scan".to_owned(),
+            root: ".".to_owned(),
+            manifest_count: 0,
+            manifests: Vec::new(),
+            update_candidate_count: 1,
+            update_candidates: vec![sample_major_candidate()],
+        };
+        write_json_file(&path, &scan)?;
+
+        let output = run_cli(&string_args(&[
+            "plan-from-scan",
+            "--scan",
+            &path.display().to_string(),
+            "--skip-major-risk-review",
+            "--observed-at-unix-ms",
+            "1",
+        ]))?;
+        let _ = fs::remove_file(&path);
+        let plan: changebot_core::UpdatePlan = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.plan_from_scan_skip_major_output",
+                reason: error.to_string(),
+            }
+        })?;
+
+        let group = plan.groups.first().ok_or(changebot_core::Error::InvalidPolicy {
+            field: "test.plan_from_scan_skip_major_group",
+            reason: "expected selected update group".to_owned(),
+        })?;
+        assert!(!group.requires_human_review);
+        assert!(
+            !plan
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, changebot_core::Effect::AskHermes { .. }))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn plan_from_scan_rejects_empty_candidate_reports() -> Result<()> {
         let path = test_temp_path("changebot-cli-plan-from-scan-empty.json");
         let scan = ScanReport {
