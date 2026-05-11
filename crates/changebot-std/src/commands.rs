@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use changebot_core::{ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate};
+use changebot_core::{
+    ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate, UpdateKind,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1359,6 +1361,12 @@ fn package_update_command(root: &Path, update: &UpdateCandidate) -> Result<Execu
 fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
     validate_non_empty("dependency.name", &update.dependency.value)?;
     validate_non_empty("target_version", &update.target_version.value)?;
+    if update.update_kind == UpdateKind::Major {
+        return Err(Error::InvalidPolicy {
+            field: "update.update_kind",
+            reason: "Cargo major updates require manifest requirement editing; the executable update lane only runs cargo update --precise for compatible lockfile updates".to_owned(),
+        });
+    }
     let manifest_path = safe_relative_path(root, &update.manifest_path)?;
     Ok(ExecutableCommand {
         program: "cargo".to_owned(),
@@ -1936,6 +1944,41 @@ mod tests {
                 ..
             })
         ));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_cargo_major_updates_until_manifest_editing_is_supported()
+    -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_cargo_major_updates")?;
+        let mut update = sample_cargo_update();
+        update.update_kind = UpdateKind::Major;
+        update.target_version.value = "2.0.0".to_owned();
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "changebot/serde-2".to_owned(),
+            updates: vec![update],
+        }];
+
+        let result = plan_executable_effects(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        );
+
+        assert!(matches!(
+            &result,
+            Err(Error::InvalidPolicy {
+                field: "update.update_kind",
+                ..
+            })
+        ));
+        let message = result
+            .as_ref()
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("manifest requirement editing"));
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
