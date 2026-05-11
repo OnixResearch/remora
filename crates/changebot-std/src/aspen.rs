@@ -599,15 +599,14 @@ printf '%s\n' '{"patch_id":"patch-123","handle":"aspen://aspen-repo-1/patches/pa
     }
 
     #[test]
-    fn command_publisher_rejects_nonzero_exit_without_success_result() {
+    fn command_publisher_rejects_nonzero_exit_without_success_result() -> Result<()> {
         let script = test_script(
             "aspen-publisher-fail",
             r#"#!/usr/bin/env sh
 echo nope >&2
 exit 7
 "#,
-        )
-        .expect("script should be written");
+        )?;
         let publisher = CommandAspenPatchPublisher::new(CommandAspenPatchPublisherConfig::new(
             script.display().to_string(),
         ));
@@ -620,6 +619,7 @@ exit 7
                 ..
             })
         ));
+        Ok(())
     }
 
     #[test]

@@ -403,7 +403,10 @@ mod tests {
                 .map_err(|error| error.to_string())?;
 
         assert_eq!(observations.len(), 1);
-        assert_eq!(observations[0].ecosystem, Ecosystem::Nix);
+        let Some(observation) = observations.first() else {
+            return Err("missing Nix observation".to_owned());
+        };
+        assert_eq!(observation.ecosystem, Ecosystem::Nix);
 
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())

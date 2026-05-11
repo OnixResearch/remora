@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -10,6 +11,11 @@ use changebot_core::{
     ChangeRequestDraft, Ecosystem, Effect, Error, Result, UpdateCandidate, UpdateKind,
 };
 use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item};
+
+use crate::cargo::{CargoDiscoveryLimits, CargoManifestDiscovery};
+
+const MAX_CARGO_MAJOR_MANIFEST_COMMANDS: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutableEffectPlan {
@@ -975,8 +981,8 @@ pub fn build_isolated_git_worktree_execution_plan(
     validate_existing_root(root)?;
     validate_isolation_request(root, &isolation)?;
     let worktree_root = isolation.worktree_root.clone();
-    let effect_plans =
-        plan_executable_effects_for_workspace(&worktree_root, effects, limits, false)?;
+    let source_effect_plans = plan_executable_effects_for_workspace(root, effects, limits, true)?;
+    let effect_plans = remap_effect_plan_paths(&source_effect_plans, root, &worktree_root);
     let setup_commands = git_worktree_setup_commands(root, &isolation)?;
     let cleanup_commands = git_worktree_cleanup_commands(root, &isolation);
     let preflight = preflight_isolated_git_worktree(root, &effect_plans, &isolation, limits)?;
@@ -993,6 +999,44 @@ pub fn build_isolated_git_worktree_execution_plan(
         }),
         git_push: None,
     })
+}
+
+fn remap_effect_plan_paths(
+    effect_plans: &[ExecutableEffectPlan],
+    source_root: &Path,
+    worktree_root: &Path,
+) -> Vec<ExecutableEffectPlan> {
+    let mut remapped = Vec::with_capacity(effect_plans.len());
+    for effect_plan in effect_plans {
+        let mut effect_plan = effect_plan.clone();
+        for command in &mut effect_plan.commands {
+            command.working_directory =
+                remap_path_text(&command.working_directory, source_root, worktree_root);
+            for arg in &mut command.args {
+                *arg = remap_path_text(arg, source_root, worktree_root);
+            }
+            command.description = command.description.replace(
+                &source_root.to_string_lossy().into_owned(),
+                worktree_root.to_string_lossy().as_ref(),
+            );
+        }
+        remapped.push(effect_plan);
+    }
+    remapped
+}
+
+fn remap_path_text(value: &str, source_root: &Path, worktree_root: &Path) -> String {
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        return value.to_owned();
+    }
+    let Ok(relative) = path.strip_prefix(source_root) else {
+        return value.to_owned();
+    };
+    if relative.as_os_str().is_empty() {
+        return worktree_root.to_string_lossy().into_owned();
+    }
+    worktree_root.join(relative).to_string_lossy().into_owned()
 }
 
 pub fn build_isolated_git_worktree_execution_plan_with_push(
@@ -1327,7 +1371,7 @@ fn plan_update_branch(
         mutates_workspace: true,
     });
     for update in updates {
-        commands.push(package_update_command(root, update)?);
+        commands.extend(package_update_commands(root, update)?);
     }
     commands.push(ExecutableCommand {
         program: "git".to_owned(),
@@ -1346,10 +1390,13 @@ fn plan_update_branch(
     })
 }
 
-fn package_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
+fn package_update_commands(
+    root: &Path,
+    update: &UpdateCandidate,
+) -> Result<Vec<ExecutableCommand>> {
     match update.ecosystem {
-        Ecosystem::Cargo => cargo_update_command(root, update),
-        Ecosystem::Nix => nix_flake_update_command(root, update),
+        Ecosystem::Cargo => cargo_update_commands(root, update),
+        Ecosystem::Nix => Ok(vec![nix_flake_update_command(root, update)?]),
         _ => Err(Error::InvalidPolicy {
             field: "update.ecosystem",
             reason: "only Cargo and Nix update commands are executable in this shell slice"
@@ -1358,17 +1405,24 @@ fn package_update_command(root: &Path, update: &UpdateCandidate) -> Result<Execu
     }
 }
 
-fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
+fn cargo_update_commands(root: &Path, update: &UpdateCandidate) -> Result<Vec<ExecutableCommand>> {
     validate_non_empty("dependency.name", &update.dependency.value)?;
     validate_non_empty("target_version", &update.target_version.value)?;
     let manifest_path = safe_relative_path(root, &update.manifest_path)?;
+    let mut commands = Vec::new();
     if update.update_kind == UpdateKind::Major && manifest_path.exists() {
-        return Err(Error::InvalidPolicy {
-            field: "update.update_kind",
-            reason: "Cargo major updates require manifest requirement editing; the executable update lane only runs cargo update --precise for compatible lockfile updates".to_owned(),
-        });
+        commands.extend(cargo_manifest_edit_commands(root, &manifest_path, update)?);
     }
-    Ok(ExecutableCommand {
+    commands.push(cargo_lock_update_command(root, &manifest_path, update));
+    Ok(commands)
+}
+
+fn cargo_lock_update_command(
+    root: &Path,
+    manifest_path: &Path,
+    update: &UpdateCandidate,
+) -> ExecutableCommand {
+    ExecutableCommand {
         program: "cargo".to_owned(),
         args: vec![
             "update".to_owned(),
@@ -1385,7 +1439,138 @@ fn cargo_update_command(root: &Path, update: &UpdateCandidate) -> Result<Executa
             update.dependency.value, update.target_version.value
         ),
         mutates_workspace: true,
+    }
+}
+
+fn cargo_manifest_edit_commands(
+    root: &Path,
+    manifest_path: &Path,
+    update: &UpdateCandidate,
+) -> Result<Vec<ExecutableCommand>> {
+    let manifest_paths =
+        cargo_dependency_manifest_paths(root, manifest_path, &update.dependency.value)?;
+    let mut commands = Vec::with_capacity(manifest_paths.len());
+    for path in manifest_paths {
+        commands.push(cargo_add_command(root, &path, update)?);
+    }
+    Ok(commands)
+}
+
+fn cargo_dependency_manifest_paths(
+    root: &Path,
+    manifest_path: &Path,
+    dependency: &str,
+) -> Result<Vec<PathBuf>> {
+    let discovery = CargoManifestDiscovery::new(
+        root.to_path_buf(),
+        CargoDiscoveryLimits {
+            max_depth: 12,
+            max_manifests: MAX_CARGO_MAJOR_MANIFEST_COMMANDS,
+        },
+    )?;
+    let manifest_path_text = manifest_path
+        .strip_prefix(root)
+        .unwrap_or(manifest_path)
+        .to_string_lossy()
+        .into_owned();
+    let mut manifests = Vec::new();
+    for observation in discovery.discover()? {
+        let has_dependency = observation
+            .dependencies
+            .iter()
+            .any(|declared| declared.name.value == dependency);
+        if !has_dependency {
+            continue;
+        }
+        manifests.push(root.join(observation.manifest_path));
+    }
+    if manifests.is_empty() && manifest_path.exists() {
+        return Err(Error::InvalidPolicy {
+            field: "update.dependency",
+            reason: format!(
+                "Cargo major update dependency `{dependency}` was not found in discovered manifests for `{manifest_path_text}`"
+            ),
+        });
+    }
+    Ok(manifests)
+}
+
+fn cargo_add_command(
+    root: &Path,
+    manifest_path: &Path,
+    update: &UpdateCandidate,
+) -> Result<ExecutableCommand> {
+    let mut args = vec![
+        "add".to_owned(),
+        "--manifest-path".to_owned(),
+        manifest_path.to_string_lossy().into_owned(),
+        format!(
+            "{}@{}",
+            update.dependency.value, update.target_version.value
+        ),
+    ];
+    if manifest_dependency_disables_default_features(manifest_path, &update.dependency.value)? {
+        args.push("--no-default-features".to_owned());
+    }
+    Ok(ExecutableCommand {
+        program: "cargo".to_owned(),
+        args,
+        working_directory: root.to_string_lossy().into_owned(),
+        description: format!(
+            "edit Cargo manifest `{}` requirement for `{}` to `{}`",
+            manifest_path.display(),
+            update.dependency.value,
+            update.target_version.value
+        ),
+        mutates_workspace: true,
     })
+}
+
+fn manifest_dependency_disables_default_features(
+    manifest_path: &Path,
+    dependency: &str,
+) -> Result<bool> {
+    let contents = fs::read_to_string(manifest_path).map_err(|error| Error::InvalidPolicy {
+        field: "manifest_path",
+        reason: format!(
+            "failed to read Cargo manifest `{}`: {error}",
+            manifest_path.display()
+        ),
+    })?;
+    let document = contents
+        .parse::<DocumentMut>()
+        .map_err(|error| Error::InvalidPolicy {
+            field: "manifest_path",
+            reason: format!(
+                "failed to parse Cargo manifest `{}`: {error}",
+                manifest_path.display()
+            ),
+        })?;
+    let direct_dependency_disables_defaults =
+        ["dependencies", "dev-dependencies", "build-dependencies"]
+            .iter()
+            .any(|section| {
+                dependency_item_disables_default_features(document.get(section), dependency)
+            });
+    let workspace_dependency_disables_defaults = document
+        .get("workspace")
+        .and_then(Item::as_table_like)
+        .and_then(|workspace| workspace.get("dependencies"))
+        .is_some_and(|table| dependency_item_disables_default_features(Some(table), dependency));
+    Ok(direct_dependency_disables_defaults || workspace_dependency_disables_defaults)
+}
+
+fn dependency_item_disables_default_features(table: Option<&Item>, dependency: &str) -> bool {
+    let Some(item) = table
+        .and_then(Item::as_table_like)
+        .and_then(|table| table.get(dependency))
+    else {
+        return false;
+    };
+    item.as_table_like()
+        .and_then(|dependency_table| dependency_table.get("default-features"))
+        .and_then(Item::as_bool)
+        == Some(false)
 }
 
 fn nix_flake_update_command(root: &Path, update: &UpdateCandidate) -> Result<ExecutableCommand> {
@@ -1949,16 +2134,104 @@ mod tests {
     }
 
     #[test]
-    fn rejects_cargo_major_updates_until_manifest_editing_is_supported()
+    fn plans_cargo_major_manifest_edit_commands_for_workspace_members()
     -> std::result::Result<(), String> {
-        let root = create_test_directory("rejects_cargo_major_updates")?;
-        fs::write(root.join("Cargo.toml"), "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nserde = \"1\"\n")
-            .map_err(|error| error.to_string())?;
+        let root = create_test_directory("plans_cargo_major_manifest_edit_commands")?;
+        fs::create_dir_all(root.join("crates/core")).map_err(|error| error.to_string())?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nsnafu = \"0.8\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        fs::write(
+            root.join("crates/core/Cargo.toml"),
+            "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nsnafu = { version = \"0.8\", default-features = false }\n",
+        )
+        .map_err(|error| error.to_string())?;
         let mut update = sample_cargo_update();
+        update.dependency.value = "snafu".to_owned();
         update.update_kind = UpdateKind::Major;
-        update.target_version.value = "2.0.0".to_owned();
+        update.target_version.value = "0.9.0".to_owned();
         let effects = vec![Effect::WriteUpdateBranch {
-            branch_name: "changebot/serde-2".to_owned(),
+            branch_name: "changebot/snafu-0.9".to_owned(),
+            updates: vec![update],
+        }];
+
+        let plans = plan_executable_effects(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+        )
+        .map_err(|error| error.to_string())?;
+
+        let Some(plan) = plans.first() else {
+            return Err("missing executable plan".to_owned());
+        };
+        assert_eq!(plan.commands.len(), 5);
+        let cargo_add_count = plan
+            .commands
+            .iter()
+            .filter(|command| {
+                command.program == "cargo" && command.args.iter().any(|arg| arg == "add")
+            })
+            .count();
+        assert_eq!(cargo_add_count, 2);
+        assert!(plan.commands.iter().any(|command| {
+            command.program == "cargo"
+                && command
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--no-default-features")
+                && command
+                    .args
+                    .iter()
+                    .any(|arg| arg.ends_with("crates/core/Cargo.toml"))
+        }));
+        assert!(plan.commands.iter().any(|command| {
+            command.program == "cargo" && command.args.iter().any(|arg| arg == "update")
+        }));
+        initialize_git_repository_with_commit(&root)?;
+        let worktree_root = root.with_extension("major-worktree");
+        let _ = fs::remove_dir_all(&worktree_root);
+        let isolated_plan = build_isolated_git_worktree_execution_plan(
+            &root,
+            &effects,
+            ExecutablePlanLimits::conservative_default(),
+            GitWorktreeIsolationRequest {
+                worktree_root: worktree_root.clone(),
+                base_ref: "HEAD".to_owned(),
+                cleanup_on_completion: true,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let Some(isolated_effect) = isolated_plan.effects.first() else {
+            return Err("missing isolated effect".to_owned());
+        };
+        assert!(isolated_effect.commands.iter().any(|command| {
+            command.program == "cargo"
+                && command.args.iter().any(|arg| arg == "add")
+                && command
+                    .args
+                    .iter()
+                    .any(|arg| arg.ends_with("major-worktree/Cargo.toml"))
+        }));
+        fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_cargo_major_when_dependency_is_not_declared() -> std::result::Result<(), String> {
+        let root = create_test_directory("rejects_cargo_major_when_dependency_is_not_declared")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nserde = \"1\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let mut update = sample_cargo_update();
+        update.dependency.value = "snafu".to_owned();
+        update.update_kind = UpdateKind::Major;
+        let effects = vec![Effect::WriteUpdateBranch {
+            branch_name: "changebot/snafu-0.9".to_owned(),
             updates: vec![update],
         }];
 
@@ -1971,16 +2244,10 @@ mod tests {
         assert!(matches!(
             &result,
             Err(Error::InvalidPolicy {
-                field: "update.update_kind",
+                field: "update.dependency",
                 ..
             })
         ));
-        let message = result
-            .as_ref()
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(message.contains("manifest requirement editing"));
         fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(())
     }
