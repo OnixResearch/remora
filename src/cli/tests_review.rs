@@ -1998,8 +1998,13 @@
             ("serde".to_owned(), "1.0.228".to_owned()),
         ]);
 
-        let candidates =
-            cargo_update_candidates_from_latest_versions(&manifests, &latest_versions, 8)?;
+        let locked_versions = BTreeMap::new();
+        let candidates = cargo_update_candidates_from_latest_versions(
+            &manifests,
+            &latest_versions,
+            &locked_versions,
+            8,
+        )?;
 
         assert_eq!(candidates.len(), 2);
         assert!(candidates.iter().any(|candidate| {
@@ -2046,7 +2051,9 @@
             ("beta".to_owned(), "1.0.1".to_owned()),
         ]);
 
-        let result = cargo_update_candidates_from_latest_versions(&manifests, &latest_versions, 1);
+        let locked_versions = BTreeMap::new();
+        let result =
+            cargo_update_candidates_from_latest_versions(&manifests, &latest_versions, &locked_versions, 1);
 
         assert!(matches!(
             result,
@@ -2055,6 +2062,66 @@
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn cargo_scan_candidate_aggregation_uses_lockfile_versions_to_skip_noops() -> Result<()> {
+        let manifests = vec![changebot_core::ManifestObservation {
+            ecosystem: Ecosystem::Cargo,
+            manifest_path: "Cargo.toml".to_owned(),
+            lockfile_path: None,
+            dependencies: vec![
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "serde".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "1".to_owned(),
+                    },
+                },
+                changebot_core::DependencyDeclaration {
+                    name: changebot_core::DependencyName {
+                        value: "ureq".to_owned(),
+                    },
+                    current_version: VersionText {
+                        value: "2".to_owned(),
+                    },
+                },
+            ],
+            diagnostics: Vec::new(),
+        }];
+        let latest_versions = BTreeMap::from([
+            ("serde".to_owned(), "1.0.228".to_owned()),
+            ("ureq".to_owned(), "3.3.0".to_owned()),
+        ]);
+        let locked_versions = parse_cargo_lock_versions(
+            r#"
+[[package]]
+name = "serde"
+version = "1.0.228"
+
+[[package]]
+name = "ureq"
+version = "2.12.1"
+"#,
+        );
+
+        let candidates = cargo_update_candidates_from_latest_versions(
+            &manifests,
+            &latest_versions,
+            &locked_versions,
+            4,
+        )?;
+
+        assert_eq!(candidates.len(), 1);
+        let candidate = candidates.first().ok_or(changebot_core::Error::InvalidPolicy {
+            field: "test.cargo_candidate",
+            reason: "expected ureq candidate".to_owned(),
+        })?;
+        assert_eq!(candidate.dependency.value, "ureq");
+        assert_eq!(candidate.current_version.value, "2.12.1");
+        assert_eq!(candidate.update_kind, UpdateKind::Major);
+        Ok(())
     }
 
     #[test]

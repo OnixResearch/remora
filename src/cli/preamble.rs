@@ -1384,12 +1384,18 @@ fn discover_cargo_update_candidates(
         });
     }
     let dependency_names = cargo_dependency_names(manifests, max_update_candidates)?;
+    let locked_versions = cargo_locked_versions(root, manifests)?;
     let mut latest_versions = BTreeMap::new();
     for dependency_name in dependency_names {
         let latest_version = cargo_info_latest_version(root, &dependency_name)?;
         latest_versions.insert(dependency_name, latest_version);
     }
-    cargo_update_candidates_from_latest_versions(manifests, &latest_versions, max_update_candidates)
+    cargo_update_candidates_from_latest_versions(
+        manifests,
+        &latest_versions,
+        &locked_versions,
+        max_update_candidates,
+    )
 }
 
 fn cargo_dependency_names(
@@ -1418,6 +1424,7 @@ fn cargo_dependency_names(
 fn cargo_update_candidates_from_latest_versions(
     manifests: &[changebot_core::ManifestObservation],
     latest_versions: &BTreeMap<String, String>,
+    locked_versions: &BTreeMap<String, String>,
     max_update_candidates: u32,
 ) -> Result<Vec<UpdateCandidate>> {
     let mut candidates = Vec::new();
@@ -1429,10 +1436,10 @@ fn cargo_update_candidates_from_latest_versions(
             let Some(target_version) = latest_versions.get(&dependency.name.value) else {
                 continue;
             };
-            let Some(update_kind) = classify_version_update(
-                &dependency.current_version.value,
-                target_version,
-            ) else {
+            let current_version = locked_versions
+                .get(&dependency.name.value)
+                .map_or(&dependency.current_version.value, |version| version);
+            let Some(update_kind) = classify_version_update(current_version, target_version) else {
                 continue;
             };
             if matches!(update_kind, UpdateKind::Unknown) {
@@ -1442,7 +1449,9 @@ fn cargo_update_candidates_from_latest_versions(
                 dependency: dependency.name.clone(),
                 ecosystem: changebot_core::Ecosystem::Cargo,
                 manifest_path: manifest.manifest_path.clone(),
-                current_version: dependency.current_version.clone(),
+                current_version: VersionText {
+                    value: current_version.clone(),
+                },
                 target_version: VersionText {
                     value: target_version.clone(),
                 },
@@ -1465,6 +1474,66 @@ fn cargo_update_candidates_from_latest_versions(
             .then(left.manifest_path.cmp(&right.manifest_path))
     });
     Ok(candidates)
+}
+
+fn cargo_locked_versions(
+    root: &Path,
+    manifests: &[changebot_core::ManifestObservation],
+) -> Result<BTreeMap<String, String>> {
+    let mut lockfiles = BTreeSet::new();
+    for manifest in manifests
+        .iter()
+        .filter(|manifest| manifest.ecosystem == changebot_core::Ecosystem::Cargo)
+    {
+        if let Some(lockfile_path) = &manifest.lockfile_path {
+            lockfiles.insert(lockfile_path.clone());
+        }
+    }
+    let fallback = root.join("Cargo.lock");
+    if lockfiles.is_empty() && fallback.exists() {
+        lockfiles.insert("Cargo.lock".to_owned());
+    }
+    let mut versions = BTreeMap::new();
+    for lockfile in lockfiles {
+        let lock_path = root.join(&lockfile);
+        let Ok(contents) = fs::read_to_string(&lock_path) else {
+            continue;
+        };
+        for (name, version) in parse_cargo_lock_versions(&contents) {
+            versions.entry(name).or_insert(version);
+        }
+    }
+    Ok(versions)
+}
+
+fn parse_cargo_lock_versions(contents: &str) -> BTreeMap<String, String> {
+    let mut versions = BTreeMap::new();
+    let mut current_name: Option<String> = None;
+    for line in contents.lines() {
+        let line = line.trim();
+        if line == "[[package]]" {
+            current_name = None;
+            continue;
+        }
+        if let Some(name) = parse_toml_string_field(line, "name") {
+            current_name = Some(name);
+            continue;
+        }
+        if let Some(version) = parse_toml_string_field(line, "version")
+            && let Some(name) = current_name.take()
+        {
+            versions.entry(name).or_insert(version);
+        }
+    }
+    versions
+}
+
+fn parse_toml_string_field(line: &str, field: &str) -> Option<String> {
+    let value = line.strip_prefix(field)?.trim_start();
+    let value = value.strip_prefix('=')?.trim_start();
+    let value = value.strip_prefix('"')?;
+    let (value, _) = value.split_once('"')?;
+    Some(value.to_owned())
 }
 
 fn cargo_info_latest_version(root: &Path, dependency_name: &str) -> Result<String> {
