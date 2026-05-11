@@ -17,6 +17,7 @@ use crate::shell::{
 
 pub const DEFAULT_MAX_RESPONSE_BYTES: u32 = 16 * 1024;
 const AUTHORIZATION_HEADER: &str = "authorization";
+const CHANGEBOT_SIGNATURE: &str = "\n\n— changebot";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GithubAdapterConfig {
@@ -261,7 +262,7 @@ pub fn build_create_change_request(
 
     let body = GithubCreateChangeRequestBody {
         title: draft.title.clone(),
-        body: draft.body.clone(),
+        body: append_changebot_signature(&draft.body),
         base: config.base_branch.clone(),
         head: draft.branch_name.clone(),
         draft: draft.mode == PublicationMode::DraftChangeRequest,
@@ -322,7 +323,7 @@ pub fn build_review_comment_request(
         return build_inline_review_comment_request(config, comment, token);
     }
     let body = GithubCommentBody {
-        body: format_review_comment_body(comment)?,
+        body: append_changebot_signature(&format_review_comment_body(comment)?),
     };
     build_issue_comment_request(config, &comment.change_request_id, &body, token)
 }
@@ -348,7 +349,7 @@ fn build_inline_review_comment_request(
         reason: "inline review comments require anchor metadata".to_owned(),
     })?;
     let body = GithubInlineReviewCommentBody {
-        body: comment.body.clone(),
+        body: append_changebot_signature(&comment.body),
         commit_id: anchor.commit_id.clone(),
         path: anchor.file_path.clone(),
         line: anchor.line,
@@ -424,10 +425,10 @@ pub fn build_review_summary_request(
     )?;
     validate_text("review_summary.body", &summary.body)?;
     let body = GithubCommentBody {
-        body: format!(
+        body: append_changebot_signature(&format!(
             "Changebot review summary ({} findings)\n\n{}",
             summary.finding_count, summary.body
-        ),
+        )),
     };
     build_issue_comment_request(config, &summary.change_request_id, &body, token)
 }
@@ -605,6 +606,10 @@ fn format_review_comment_body(comment: &ReviewCommentDraft) -> Result<String> {
         "Changebot review comment on `{location}` ({:?})\n\n{}",
         comment.severity, comment.body
     ))
+}
+
+fn append_changebot_signature(body: &str) -> String {
+    format!("{body}{CHANGEBOT_SIGNATURE}")
 }
 
 pub fn send_bounded(
@@ -1643,6 +1648,11 @@ mod tests {
         let body: GithubCreateChangeRequestBody =
             serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
         assert_eq!(body.title, "Update serde");
+        assert!(
+            body.body
+                .contains("Prepared by guarded isolated execution.")
+        );
+        assert!(body.body.ends_with("— changebot"));
         assert_eq!(body.base, "main");
         assert_eq!(body.head, "changebot/update");
         assert!(body.draft);
@@ -1877,6 +1887,7 @@ mod tests {
             serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
         assert!(body.body.contains("src/lib.rs:3-4"));
         assert!(body.body.contains("Preserve the explicit output bound."));
+        assert!(body.body.ends_with("— changebot"));
         Ok(())
     }
 
@@ -1905,7 +1916,10 @@ mod tests {
         );
         let body: GithubInlineReviewCommentBody =
             serde_json::from_str(&request.body).map_err(|error| error.to_string())?;
-        assert_eq!(body.body, "Preserve the explicit output bound.");
+        assert_eq!(
+            body.body,
+            "Preserve the explicit output bound.\n\n— changebot"
+        );
         assert_eq!(body.commit_id, "abc123");
         assert_eq!(body.path, "src/lib.rs");
         assert_eq!(body.line, 4);
@@ -2058,6 +2072,7 @@ mod tests {
             serde_json::from_str(&request.body).map_err(|error| error.to_string())?
         };
         assert!(body.body.contains("Changebot review summary (1 findings)"));
+        assert!(body.body.ends_with("— changebot"));
         Ok(())
     }
 
