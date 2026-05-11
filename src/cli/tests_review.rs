@@ -2058,6 +2058,85 @@
     }
 
     #[test]
+    fn plan_from_scan_selects_lowest_risk_bounded_candidate() -> Result<()> {
+        let path = test_temp_path("changebot-cli-plan-from-scan.json");
+        let mut major = sample_major_candidate();
+        major.dependency.value = "snafu".to_owned();
+        major.current_version.value = "0.8.9".to_owned();
+        major.target_version.value = "0.9.0".to_owned();
+        let scan = ScanReport {
+            command: "scan".to_owned(),
+            root: ".".to_owned(),
+            manifest_count: 0,
+            manifests: Vec::new(),
+            update_candidate_count: 2,
+            update_candidates: vec![major, sample_candidate()],
+        };
+        write_json_file(&path, &scan)?;
+
+        let output = run_cli(&string_args(&[
+            "plan-from-scan",
+            "--scan",
+            &path.display().to_string(),
+            "--max-selected-candidates",
+            "1",
+            "--observed-at-unix-ms",
+            "1",
+        ]))?;
+        let _ = fs::remove_file(&path);
+        let plan: changebot_core::UpdatePlan = serde_json::from_str(&output).map_err(|error| {
+            changebot_core::Error::InvalidPolicy {
+                field: "test.plan_from_scan_output",
+                reason: error.to_string(),
+            }
+        })?;
+
+        assert_eq!(plan.groups.len(), 1);
+        let group = plan.groups.first().ok_or(changebot_core::Error::InvalidPolicy {
+            field: "test.plan_from_scan_group",
+            reason: "expected selected update group".to_owned(),
+        })?;
+        assert_eq!(group.updates.len(), 1);
+        let update = group.updates.first().ok_or(changebot_core::Error::InvalidPolicy {
+            field: "test.plan_from_scan_update",
+            reason: "expected selected update".to_owned(),
+        })?;
+        assert_eq!(update.dependency.value, "serde");
+        assert_eq!(update.update_kind, UpdateKind::Patch);
+        Ok(())
+    }
+
+    #[test]
+    fn plan_from_scan_rejects_empty_candidate_reports() -> Result<()> {
+        let path = test_temp_path("changebot-cli-plan-from-scan-empty.json");
+        let scan = ScanReport {
+            command: "scan".to_owned(),
+            root: ".".to_owned(),
+            manifest_count: 0,
+            manifests: Vec::new(),
+            update_candidate_count: 0,
+            update_candidates: Vec::new(),
+        };
+        write_json_file(&path, &scan)?;
+
+        let output = run_cli(&string_args(&[
+            "plan-from-scan",
+            "--scan",
+            &path.display().to_string(),
+        ]));
+        let _ = fs::remove_file(&path);
+
+        assert!(matches!(
+            output,
+            Err(changebot_core::Error::InvalidPolicy {
+                field: "scan.update_candidates",
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn scan_discovers_nix_flake_manifest() -> Result<()> {
         let root = test_temp_path("changebot-cli-scan-nix");
         let _ = fs::remove_dir_all(&root);

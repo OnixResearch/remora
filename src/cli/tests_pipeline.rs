@@ -2,6 +2,8 @@
     fn help_lists_cron_safe_commands() -> Result<()> {
         let output = run_cli(&string_args(&["help"]))?;
         assert!(output.contains("scan --root"));
+        assert!(output.contains("--cargo-update-candidates"));
+        assert!(output.contains("plan-from-scan --scan"));
         assert!(output.contains("apply --plan"));
         assert!(output.contains("orchestrate --plan-input"));
         assert!(output.contains("review-fetch --config"));

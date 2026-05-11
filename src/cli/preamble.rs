@@ -1311,6 +1311,7 @@ pub fn run_cli(args: &[String]) -> Result<String> {
         "--version" | "-V" | "version" => Ok(version_text()),
         "scan" => run_scan(rest_args(args)?),
         "plan" => run_plan(rest_args(args)?),
+        "plan-from-scan" => run_plan_from_scan(rest_args(args)?),
         "apply" => run_apply(rest_args(args)?),
         "publish" => run_publish(rest_args(args)?),
         "aspen-patch-dry-run" => run_aspen_patch_dry_run(rest_args(args)?),
@@ -1593,6 +1594,131 @@ fn plan_from_input(
         forge_capabilities,
         observed_at_unix_ms: input.observed_at_unix_ms,
     })
+}
+
+fn run_plan_from_scan(args: &[String]) -> Result<String> {
+    let options = parse_options(args)?;
+    let scan_path = require_path(&options, "--scan")?;
+    let config = read_optional_operator_config(&options)?;
+    let max_selected_candidates = options.u32_value("--max-selected-candidates")?.unwrap_or(1);
+    let scan: ScanReport = read_json_file(&scan_path)?;
+    let selected_candidates = select_ranked_update_candidates(
+        &scan.update_candidates,
+        max_selected_candidates,
+    )?;
+    let repository = repository_from_plan_scan_options(&options)?;
+    let plan = plan_from_input(
+        PlanInputFile {
+            repository,
+            candidates: selected_candidates,
+            policy: None,
+            forge_capabilities: None,
+            observed_at_unix_ms: observed_at_unix_ms(&options)?,
+        },
+        config.as_ref(),
+    )?;
+    to_json(&plan)
+}
+
+fn select_ranked_update_candidates(
+    candidates: &[UpdateCandidate],
+    max_selected_candidates: u32,
+) -> Result<Vec<UpdateCandidate>> {
+    if max_selected_candidates == 0 {
+        return Err(changebot_core::Error::InvalidBound {
+            field: "max_selected_candidates",
+        });
+    }
+    let mut ranked = candidates.to_vec();
+    ranked.sort_by(candidate_order);
+    let mut selected = Vec::new();
+    let mut seen = BTreeSet::new();
+    for candidate in ranked {
+        let key = candidate_selection_key(&candidate);
+        if !seen.insert(key) {
+            continue;
+        }
+        selected.push(candidate);
+        if bounded_u32(selected.len())? == max_selected_candidates {
+            break;
+        }
+    }
+    if selected.is_empty() {
+        return invalid_policy(
+            "scan.update_candidates",
+            "scan report did not include any selectable update candidates",
+        );
+    }
+    Ok(selected)
+}
+
+fn candidate_order(left: &UpdateCandidate, right: &UpdateCandidate) -> std::cmp::Ordering {
+    update_kind_rank(left.update_kind)
+        .cmp(&update_kind_rank(right.update_kind))
+        .then(risk_level_rank(left.risk).cmp(&risk_level_rank(right.risk)))
+        .then(left.dependency.value.cmp(&right.dependency.value))
+        .then(left.target_version.value.cmp(&right.target_version.value))
+        .then(left.manifest_path.cmp(&right.manifest_path))
+}
+
+fn update_kind_rank(update_kind: UpdateKind) -> u8 {
+    match update_kind {
+        UpdateKind::Patch => 0,
+        UpdateKind::Minor => 1,
+        UpdateKind::Major => 2,
+        UpdateKind::Security => 3,
+        UpdateKind::Unknown => 4,
+    }
+}
+
+fn risk_level_rank(risk: RiskLevel) -> u8 {
+    match risk {
+        RiskLevel::Low => 0,
+        RiskLevel::Medium => 1,
+        RiskLevel::High => 2,
+        RiskLevel::Unknown => 3,
+    }
+}
+
+fn candidate_selection_key(candidate: &UpdateCandidate) -> (String, &'static str, String) {
+    (
+        candidate.dependency.value.clone(),
+        ecosystem_key(candidate.ecosystem),
+        candidate.target_version.value.clone(),
+    )
+}
+
+fn ecosystem_key(ecosystem: changebot_core::Ecosystem) -> &'static str {
+    match ecosystem {
+        changebot_core::Ecosystem::Cargo => "Cargo",
+        changebot_core::Ecosystem::Nix => "Nix",
+        changebot_core::Ecosystem::Npm => "Npm",
+        changebot_core::Ecosystem::Python => "Python",
+        changebot_core::Ecosystem::Go => "Go",
+        changebot_core::Ecosystem::Unknown => "Unknown",
+    }
+}
+
+fn repository_from_plan_scan_options(options: &ParsedOptions<'_>) -> Result<RepositoryRef> {
+    let mut repository = default_repository();
+    if let Some(forge) = options.string_value("--repository-forge") {
+        repository.forge = parse_forge_kind(forge)?;
+    }
+    if let Some(owner) = options.string_value("--repository-owner") {
+        validate_non_empty_cli("--repository-owner", owner)?;
+        repository.owner = owner.to_owned();
+    }
+    if let Some(name) = options.string_value("--repository-name") {
+        validate_non_empty_cli("--repository-name", name)?;
+        repository.name = name.to_owned();
+    }
+    if let Some(default_branch) = options.string_value("--default-branch") {
+        validate_non_empty_cli("--default-branch", default_branch)?;
+        repository.default_branch = BranchName {
+            value: default_branch.to_owned(),
+        };
+    }
+    Ok(repository)
 }
 
 fn run_apply(args: &[String]) -> Result<String> {
