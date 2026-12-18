@@ -1,0 +1,56 @@
+{
+  "schema_version": "remora.review-product-dashboard-discovery-example.v1",
+  "description": "Minimal dashboard input map: consumers discover paths from Remora receipts, then load the bounded review-product artifacts those receipts name.",
+  "discovery_sources": {
+    "orchestration_report": "review-orchestration-report.json",
+    "template_command": "remora review-product-template",
+    "template_manifest": "nickel export config/remora/review-product-template.ncl --field manifest",
+    "summary_command": "remora review-product summarize --state-dir <state-dir>"
+  },
+  "contract_authority": {
+    "owner": "nickel",
+    "mode": "nickel-only",
+    "prohibited_parallel_formats": [
+      "json-schema"
+    ]
+  },
+  "required_receipt_fields": [
+    "review_dashboard_path",
+    "review_product_report_path",
+    "review_product_template_path"
+  ],
+  "dashboard_inputs": [
+    {
+      "role": "review_dashboard",
+      "source_field": "review_dashboard_path",
+      "schema": "remora.review-dashboard.v1"
+    },
+    {
+      "role": "review_product_report",
+      "source_field": "review_product_report_path",
+      "schema": "remora.review-product.v1"
+    },
+    {
+      "role": "review_product_template",
+      "source_field": "review_product_template_path",
+      "schema": "remora.review-product-template.v1"
+    },
+    {
+      "role": "review_product_summary",
+      "source_field": "state_dir",
+      "schema": "remora.review-product-summary.v1"
+    }
+  ],
+  "bounded_artifact_roles": [
+    "review-report",
+    "review-dashboard",
+    "inline-anchor-coverage",
+    "product-surfaces",
+    "knowledge-base",
+    "walkthrough",
+    "reviewer-lifecycle",
+    "finishing-touches",
+    "analyzer-catalog",
+    "issue-workflow"
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "repository": {
+    "forge": "Aspen",
+    "owner": "aspen-owner",
+    "name": "aspen-repo",
+    "default_branch": {
+      "value": "main"
+    }
+  },
+  "draft": {
+    "title": "Update dependency",
+    "body": "Prepared by Remora token-free Aspen dry-run fixture.",
+    "branch_name": "remora/update",
+    "mode": "DraftChangeRequest"
+  },
+  "config": {
+    "repository_id": "aspen-repo-1",
+    "provider_endpoint": "fixture://aspen",
+    "base_git_sha1": "1111111111111111111111111111111111111111",
+    "head_git_sha1": "2222222222222222222222222222222222222222",
+    "base_mapping": {
+      "repository_id": "aspen-repo-1",
+      "source_kind": "GitSha1",
+      "source_object_id": "1111111111111111111111111111111111111111",
+      "target_kind": "AspenBlake3",
+      "target_object_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "provenance": "fixture bridge mapping for base commit"
+    },
+    "head_mapping": {
+      "repository_id": "aspen-repo-1",
+      "source_kind": "GitSha1",
+      "source_object_id": "2222222222222222222222222222222222222222",
+      "target_kind": "AspenBlake3",
+      "target_object_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "provenance": "fixture bridge mapping for head commit"
+    },
+    "max_patch_handle_bytes": 512,
+    "max_diagnostic_bytes": 512
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "schema_version": "remora.external-analysis.v1",
+  "artifact_id": "external-analysis-adapter-fixture",
+  "provenance": {
+    "tool_kind": "VericoderMvp",
+    "tool_version": "fixture",
+    "invocation_id": "adapter-fixture",
+    "backend_id": "fixture",
+    "profile_id": "docs",
+    "capabilities": ["ReadOnlyAnalysis", "ProofChecking"]
+  },
+  "source_artifacts": [
+    {
+      "artifact_id": "trajectory-fixture",
+      "path": "fixtures/vericoder-trajectory.json",
+      "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "schema_version": "vericoder.trajectory-record.v1"
+    }
+  ],
+  "observations": [
+    {
+      "observation_id": "obs-1",
+      "kind": "ProofTrajectory",
+      "span": {
+        "repository_id": "repo-a",
+        "file_path": "src/lib.rs",
+        "start_line": 3,
+        "end_line": 7,
+        "selected_text_digest": "sha256:abcdef"
+      },
+      "evidence_refs": [
+        {
+          "artifact_id": "trajectory-fixture",
+          "path": "fixtures/vericoder-trajectory.json",
+          "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "schema_version": "vericoder.trajectory-record.v1"
+        }
+      ],
+      "confidence_ppm": 900000,
+      "reason_code": "vericoder_proof_passed",
+      "summary": "bounded proof trajectory evidence",
+      "bounded_snippet": "fn checked() {}"
+    }
+  ],
+  "diagnostics": [
+    {
+      "severity": "Info",
+      "reason_code": "fixture_imported",
+      "message": "fixture artifact imported",
+      "evidence_ref": {
+        "artifact_id": "trajectory-fixture",
+        "path": "fixtures/vericoder-trajectory.json",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "schema_version": "vericoder.trajectory-record.v1"
+      }
+    }
+  ],
+  "no_mutation": {
+    "status": "Verified",
+    "evidence_refs": [
+      {
+        "artifact_id": "trajectory-fixture",
+        "path": "fixtures/vericoder-trajectory.json",
+        "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "schema_version": "vericoder.trajectory-record.v1"
+      }
+    ],
+    "reason_code": null
+  }
+}

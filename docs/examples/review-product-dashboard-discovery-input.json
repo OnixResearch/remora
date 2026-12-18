@@ -1,0 +1,90 @@
+{
+  "repository": {
+    "forge": "PlainGit",
+    "owner": "brittonr",
+    "name": "remora",
+    "default_branch": {
+      "value": "main"
+    }
+  },
+  "change_request": {
+    "id": "dashboard-discovery-fixture",
+    "title": "prove review-product dashboard discovery",
+    "source_branch": "remora/review-product-dashboard-discovery",
+    "target_branch": "main"
+  },
+  "diff": {
+    "files": [
+      {
+        "path": "src/cli/preamble.rs",
+        "hunks": 1,
+        "added_lines": 12,
+        "deleted_lines": 0,
+        "bytes": 768,
+        "inline_anchors": [
+          {
+            "commit_id": "abc123",
+            "file_path": "src/cli/preamble.rs",
+            "line": 42,
+            "side": "Right"
+          }
+        ]
+      }
+    ],
+    "total_hunks": 1,
+    "total_added_lines": 12,
+    "total_deleted_lines": 0,
+    "total_bytes": 768
+  },
+  "deterministic_findings": [
+    {
+      "source": "Deterministic",
+      "severity": "Warning",
+      "category": "artifact-contract",
+      "message": "Dashboard consumers must discover review-product artifacts from receipts rather than hardcoded repo paths.",
+      "file_path": "src/cli/preamble.rs",
+      "line_range": {
+        "start": 42,
+        "end": 42
+      },
+      "confidence": 95,
+      "suggested_remediation": "Read review_product_template_path and review_product_report_path from orchestration/discovery receipts."
+    }
+  ],
+  "ci_failures": [],
+  "policy": {
+    "publish_inline_comments": true,
+    "allow_summary_fallback": true,
+    "request_hermes_for_complex_diff": true,
+    "min_comment_confidence": 80,
+    "max_repair_attempts": 1
+  },
+  "bounds": {
+    "max_repositories": 16,
+    "max_manifests": 64,
+    "max_candidates": 128,
+    "max_update_batch_size": 4,
+    "max_retry_attempts": 2,
+    "max_repair_attempts": 1,
+    "max_release_note_context_bytes": 65536,
+    "max_generated_diff_bytes": 524288,
+    "max_review_files": 64,
+    "max_review_hunks": 256,
+    "max_review_lines": 4096,
+    "max_review_comments": 32,
+    "max_ci_log_context_bytes": 65536,
+    "max_queued_change_requests": 16
+  },
+  "forge_capabilities": {
+    "draft_change_requests": true,
+    "labels": true,
+    "reviewers": true,
+    "status_checks": true,
+    "comments": true,
+    "inline_review_comments": true,
+    "review_submission": true,
+    "auto_merge": true,
+    "patch_series": false
+  },
+  "observed_at_unix_ms": 1
+}

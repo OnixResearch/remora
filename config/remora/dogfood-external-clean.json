@@ -1,0 +1,20 @@
+{
+  "schema_version": "remora.external-analysis.v1",
+  "artifact_id": "dogfood-external-clean",
+  "provenance": {
+    "tool_kind": "VericoderMvp",
+    "tool_version": "fixture",
+    "invocation_id": "dogfood-clean",
+    "backend_id": "fixture",
+    "profile_id": "dogfood",
+    "capabilities": ["ReadOnlyAnalysis", "StaticAnalysis"]
+  },
+  "source_artifacts": [],
+  "observations": [],
+  "diagnostics": [],
+  "no_mutation": {
+    "status": "Verified",
+    "evidence_refs": [],
+    "reason_code": null
+  }
+}

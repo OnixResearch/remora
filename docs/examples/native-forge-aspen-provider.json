@@ -1,0 +1,17 @@
+{
+  "provider_family": "AspenForge",
+  "transport": "AspenRemoteHelper",
+  "forge_kind": "Aspen",
+  "capabilities": {
+    "draft_change_requests": true,
+    "labels": false,
+    "reviewers": false,
+    "status_checks": false,
+    "comments": true,
+    "inline_review_comments": false,
+    "review_submission": false,
+    "auto_merge": false,
+    "patch_series": false
+  },
+  "requires_object_id_mapping": true
+}
